@@ -1375,8 +1375,9 @@ begin
     -- pois a role possui apenas SELECT; o probe local sempre executa como authenticated.
     perform dblink_exec(v_conn, 'rollback');
     perform dblink_exec(v_conn, 'begin');
+    -- FOR NO KEY UPDATE não conflita com KEY SHARE das FKs; assim não mascara o lock da RPC.
     perform dblink_exec(v_conn, format(
-      'select id from public.contract_installments where id = %L::uuid for update',
+      'select id from public.contract_installments where id = %L::uuid for no key update',
       v_installment_id::text
     ));
     perform dblink_exec(v_conn, 'set local role authenticated');
@@ -1439,8 +1440,9 @@ begin
 
     perform dblink_exec(v_conn, 'rollback');
     perform dblink_exec(v_conn, 'begin');
+    -- FOR NO KEY UPDATE não conflita com KEY SHARE das FKs; assim não mascara o lock da RPC.
     perform dblink_exec(v_conn, format(
-      'select id from public.contracts where id = %L::uuid for update',
+      'select id from public.contracts where id = %L::uuid for no key update',
       v_contract_id::text
     ));
     perform dblink_exec(v_conn, 'set local role authenticated');
