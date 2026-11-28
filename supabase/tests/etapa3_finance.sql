@@ -2006,12 +2006,13 @@ begin
     set local lock_timeout = 0;
     perform dblink_exec(v_conn, 'rollback');
 
-    -- B. FKs diretas de financial_expenses, sem inserir atividades e em casos separados.
+    -- B. FKs diretas de financial_expenses, sem atividades e em casos separados.
+    -- Direto: FOR UPDATE remoto ↔ KEY SHARE da FK; inverso: KEY SHARE local ↔ FOR UPDATE funcional da RPC.
     -- B1. Somente project_id: lock remoto direto e KEY SHARE local na direção inversa.
     perform dblink_exec(v_conn, 'rollback');
     perform dblink_exec(v_conn, 'begin');
     perform dblink_exec(v_conn, format(
-      'select id from public.projects where id = %L::uuid and owner_id = %L::uuid for no key update',
+      'select id from public.projects where id = %L::uuid and owner_id = %L::uuid for update',
       v_project_id::text, v_owner::text
     ));
     set local lock_timeout = '1s';
@@ -2021,7 +2022,7 @@ begin
       ) values (
         v_owner, 'FK direta somente de projeto', 10.00, v_today, v_project_id, null
       );
-      raise exception 'A FK direta de projeto não bloqueou contra FOR NO KEY UPDATE.';
+      raise exception 'A FK direta de projeto não bloqueou contra FOR UPDATE.';
     exception when others then
       get stacked diagnostics v_state = returned_sqlstate;
       if v_state <> '55P03' then
@@ -2058,7 +2059,7 @@ begin
     perform dblink_exec(v_conn, 'rollback');
     perform dblink_exec(v_conn, 'begin');
     perform dblink_exec(v_conn, format(
-      'select id from public.contracts where id = %L::uuid and owner_id = %L::uuid for no key update',
+      'select id from public.contracts where id = %L::uuid and owner_id = %L::uuid for update',
       v_contract_id::text, v_owner::text
     ));
     set local lock_timeout = '1s';
@@ -2068,7 +2069,7 @@ begin
       ) values (
         v_owner, 'FK direta somente de contrato', 10.00, v_today, null, v_contract_id
       );
-      raise exception 'A FK direta de contrato não bloqueou contra FOR NO KEY UPDATE.';
+      raise exception 'A FK direta de contrato não bloqueou contra FOR UPDATE.';
     exception when others then
       get stacked diagnostics v_state = returned_sqlstate;
       if v_state <> '55P03' then
