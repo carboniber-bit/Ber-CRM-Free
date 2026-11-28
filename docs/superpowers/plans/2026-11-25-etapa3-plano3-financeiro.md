@@ -1997,6 +1997,8 @@ do $$
 declare
   v_owner uuid;
   v_other uuid;
+  v_owner_contract_count_before int;
+  v_owner_payment_count_before int;
   v_today date := (now() at time zone 'America/Sao_Paulo')::date;
   v_client jsonb;
   v_other_client jsonb;
@@ -2066,6 +2068,84 @@ begin
     from public.financial_payments
     where contract_id = v_contract_id;
   if v_count <> 1 then raise exception 'Pagamento duplicado.'; end if;
+
+  begin
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id,
+      'idempotency_key', 'uuid-invalido',
+      'type', 'receipt',
+      'amount', '1.00',
+      'received_at', now(),
+      'related_payment_id', null,
+      'allocations', '[]'::jsonb
+    ));
+    raise exception 'UUID inválido na chave de idempotência foi aceito.';
+  exception when others then
+    if sqlerrm = 'UUID inválido na chave de idempotência foi aceito.' then raise; end if;
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Chave de idempotência inválida.' then
+      raise;
+    end if;
+  end;
+
+  begin
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', 'uuid-invalido',
+      'idempotency_key', gen_random_uuid(),
+      'type', 'receipt',
+      'amount', '1.00',
+      'received_at', now(),
+      'related_payment_id', null,
+      'allocations', '[]'::jsonb
+    ));
+    raise exception 'UUID inválido no contrato foi aceito.';
+  exception when others then
+    if sqlerrm = 'UUID inválido no contrato foi aceito.' then raise; end if;
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Dados do pagamento inválidos.' then
+      raise;
+    end if;
+  end;
+
+  begin
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id,
+      'idempotency_key', gen_random_uuid(),
+      'type', 'refund',
+      'amount', '1.00',
+      'received_at', now(),
+      'related_payment_id', 'uuid-invalido',
+      'allocations', '[]'::jsonb
+    ));
+    raise exception 'UUID inválido no pagamento relacionado foi aceito.';
+  exception when others then
+    if sqlerrm = 'UUID inválido no pagamento relacionado foi aceito.' then raise; end if;
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Dados do pagamento inválidos.' then
+      raise;
+    end if;
+  end;
+
+  begin
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id,
+      'idempotency_key', gen_random_uuid(),
+      'type', 'receipt',
+      'amount', '1.00',
+      'received_at', now(),
+      'related_payment_id', null,
+      'allocations', jsonb_build_array(
+        jsonb_build_object('installment_id', 'uuid-invalido', 'amount', '1.00')
+      )
+    ));
+    raise exception 'UUID inválido na parcela alocada foi aceito.';
+  exception when others then
+    if sqlerrm = 'UUID inválido na parcela alocada foi aceito.' then raise; end if;
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Alocação inválida.' then
+      raise;
+    end if;
+  end;
 
   v_refund := public.record_payment(jsonb_build_object(
     'contract_id', v_contract_id,
@@ -2173,6 +2253,32 @@ begin
       'contract_id', v_contract_id,
       'idempotency_key', gen_random_uuid(),
       'type', 'receipt',
+      'amount', '100.00',
+      'received_at', now(),
+      'related_payment_id', null,
+      'allocations', jsonb_build_array(
+        jsonb_build_object(
+          'installment_id', lower(v_installment_ids[1]::text), 'amount', '50.00'
+        ),
+        jsonb_build_object(
+          'installment_id', upper(v_installment_ids[1]::text), 'amount', '50.00'
+        )
+      )
+    ));
+    raise exception 'Parcela duplicada com UUID em caixas diferentes foi aceita.';
+  exception when others then
+    if sqlerrm = 'Parcela duplicada com UUID em caixas diferentes foi aceita.' then raise; end if;
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '23514' or sqlerrm <> 'Há parcelas duplicadas nas alocações.' then
+      raise;
+    end if;
+  end;
+
+  begin
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id,
+      'idempotency_key', gen_random_uuid(),
+      'type', 'receipt',
       'amount', '800.00',
       'received_at', now(),
       'related_payment_id', null,
@@ -2205,6 +2311,12 @@ begin
   end;
 
   -- O segundo proprietário é um usuário sintético de auth.users, não apenas um claim.
+  select count(*) into v_owner_contract_count_before
+    from public.contracts
+    where owner_id = v_owner;
+  select count(*) into v_owner_payment_count_before
+    from public.financial_payments
+    where owner_id = v_owner;
   perform set_config('request.jwt.claim.sub', v_other::text, true);
   v_other_client := public.create_client(jsonb_build_object(
     'creation_key', gen_random_uuid(),
@@ -2311,9 +2423,9 @@ begin
     raise exception 'O primeiro proprietário conseguiu ler dados do segundo.';
   end if;
   select count(*) into v_count from public.contracts where owner_id = v_owner;
-  if v_count <> 1 then raise exception 'Chamadas cross-owner alteraram os contratos do proprietário.'; end if;
+  if v_count <> v_owner_contract_count_before then raise exception 'Chamadas cross-owner alteraram os contratos do proprietário.'; end if;
   select count(*) into v_count from public.financial_payments where owner_id = v_owner;
-  if v_count <> 3 then raise exception 'Chamadas cross-owner alteraram os pagamentos do proprietário.'; end if;
+  if v_count <> v_owner_payment_count_before then raise exception 'Chamadas cross-owner alteraram os pagamentos do proprietário.'; end if;
   select total_value into v_total from public.contracts where id = v_contract_id;
   if v_total <> 400.00 then raise exception 'Chamadas cross-owner alteraram o total do contrato.'; end if;
 
@@ -2325,7 +2437,7 @@ $$;
 
 - [ ] **Etapa 2: Confirmar o vermelho**
 
-Esperado: `public.record_payment(jsonb)` não existe.
+Confirmar o RED antes da implementação. Sem PostgreSQL/Supabase runtime autorizado, usar somente evidência estática de que `public.record_payment(jsonb)` e os cenários ainda não existem; nunca chamar isso de PASS runtime. Se um banco descartável for autorizado, aplicar as migrations 0001–0009 completas e executar o teste SQL.
 
 - [ ] **Etapa 3: Inserir a RPC de pagamento antes de `commit;`**
 
@@ -2342,6 +2454,9 @@ declare
   v_client_id uuid;
   v_contract_id uuid;
   v_key uuid;
+  v_key_text text;
+  v_contract_id_text text;
+  v_related_id_text text;
   v_type text;
   v_amount numeric;
   v_amount_text text;
@@ -2365,8 +2480,12 @@ begin
   if p_payload is null or jsonb_typeof(p_payload) <> 'object' then
     raise exception 'Dados do pagamento inválidos.' using errcode = '22023';
   end if;
-  v_key := (p_payload ->> 'idempotency_key')::uuid;
-  if v_key is null then raise exception 'Chave de idempotência inválida.' using errcode = '22023'; end if;
+  v_key_text := p_payload ->> 'idempotency_key';
+  if v_key_text is null
+    or v_key_text !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+    raise exception 'Chave de idempotência inválida.' using errcode = '22023';
+  end if;
+  v_key := v_key_text::uuid;
 
   perform pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(v_owner::text || ':payment:' || v_key::text, 0)
@@ -2385,11 +2504,19 @@ begin
     );
   end if;
 
-  v_contract_id := (p_payload ->> 'contract_id')::uuid;
+  v_contract_id_text := p_payload ->> 'contract_id';
+  v_related_id_text := nullif(p_payload ->> 'related_payment_id', '');
+  if v_contract_id_text is null
+    or v_contract_id_text !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    or (v_related_id_text is not null
+      and v_related_id_text !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') then
+    raise exception 'Dados do pagamento inválidos.' using errcode = '22023';
+  end if;
+  v_contract_id := v_contract_id_text::uuid;
+  v_related_id := v_related_id_text::uuid;
   v_type := p_payload ->> 'type';
   v_amount_text := nullif(pg_catalog.btrim(p_payload ->> 'amount'), '');
   v_received_at := (p_payload ->> 'received_at')::timestamptz;
-  v_related_id := nullif(p_payload ->> 'related_payment_id', '')::uuid;
   if v_contract_id is null or v_type not in ('receipt','refund')
     or v_amount_text is null or v_amount_text !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
     or v_amount_text ~ '^0+(\.0{1,2})?$' or v_received_at is null then
@@ -2413,6 +2540,7 @@ begin
       or (a.value ->> 'amount') !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
       or (a.value ->> 'amount') ~ '^0+(\.0{1,2})?$'
       or nullif(a.value ->> 'installment_id', '') is null
+      or (a.value ->> 'installment_id') !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
   ) then
     raise exception 'Alocação inválida.' using errcode = '22023';
   end if;
@@ -2477,7 +2605,7 @@ begin
     if exists (
       select 1
       from jsonb_array_elements(coalesce(p_payload -> 'allocations','[]'::jsonb)) as a(value)
-      group by a.value ->> 'installment_id'
+      group by (a.value ->> 'installment_id')::uuid
       having count(*) > 1
     ) then
       raise exception 'Há parcelas duplicadas nas alocações.' using errcode = '23514';
@@ -2582,11 +2710,11 @@ grant execute on function public.record_payment(jsonb) to authenticated;
 - [ ] **Etapa 4: Revisar invariantes de pagamento**
 
 Comando: `git diff --check`
-Esperado: lock consultivo por proprietário/chave antes da consulta de idempotência; contrato bloqueado; recebimento limitado ao saldo ativo; estorno limitado ao recebimento original e à alocação líquida; valores por pagamento/alocação limitados a `999999999999.99`; duplicidades de parcelas rejeitadas; nenhuma exclusão financeira é exposta; dois usuários sintéticos de `auth.users` leem somente os próprios dados e chamadas cross-owner às RPCs financeiras falham com `42501`; o harness concorrente prova serialização de `creation_key`/`idempotency_key`, bloqueio de `create_client`, `update_client`, `archive_client` e `convert_lead_to_client` pela advisory `:clients`, `record_payment` contra `:clients`, probes isolados de `update_client`, `cancel_contract` e `adjust_contract` contra somente `:contract:<id>`, os locks entre contrato, parcelas e pagamento e os seis probes bidirecionais entre `adjust_contract` e `create_project`/`update_project`/`set_project_status`, todos com `55P03` e nunca `40P01`.
+Esperado: UUIDs de `idempotency_key`, `contract_id`, `related_payment_id` e `installment_id` validados textualmente antes de todos os casts; duplicidade de parcela normalizada por UUID; lock consultivo por proprietário/chave antes da consulta de idempotência; contrato e parcelas bloqueados; recebimento limitado ao saldo ativo; estorno limitado ao recebimento original e à alocação líquida; valores por pagamento/alocação limitados a `999999999999.99`; nenhuma exclusão financeira exposta; dois usuários sintéticos de `auth.users` leem somente os próprios dados, chamadas cross-owner falham com `42501` e contagens absolutas são substituídas por baselines do proprietário. O harness concorrente mantém 21 probes de lock, todos exigindo exclusivamente `55P03`: serialização de chaves, bloqueios por `:clients`, probes isolados de advisory e probes isolados das linhas de parcela/contrato. Os locks remotos dessas linhas usam `FOR NO KEY UPDATE`, antes de assumir `authenticated`, para conflitar com o `FOR UPDATE` funcional sem conflitar com o `KEY SHARE` das FKs; `pg_locks` prova zero advisory nesses probes.
 
 - [ ] **Etapa 5: Provar idempotência e serialização de contratos/pagamentos**
 
-Execute o bloco abaixo **somente em um banco descartável de teste**, com as migrations 0001–0009 aplicadas e a extensão `dblink` disponível. Nunca execute este harness no projeto Supabase de produção. A conexão `dblink` usa o socket local com o banco e o usuário atuais; ela precisa ser aceita pela configuração de autenticação do banco descartável. O harness cria e remove somente o usuário sintético de ID reservado `00000000-0000-4000-8000-000000000101`; não consulta, altera nem remove usuários reais. Não há `psql`, loop de sincronização nem `pg_sleep`: a sessão remota primeiro confirma os locks e somente depois a sessão local faz probes com `lock_timeout`. O timeout é apenas uma proteção contra bloqueio infinito; como cada lock conflitante já está comprovadamente adquirido, o resultado esperado é sempre `55P03`, nunca `40P01`. Além dos locks de cliente/contrato/parcela/pagamento, o harness isola uma única advisory `:contract:<id>` para `update_client`, `cancel_contract` e `adjust_contract`, e mantém advisories de contrato separadas para cada RPC de projeto. O cleanup dos fixtures e do usuário sintético é tentado em transação remota mesmo quando uma asserção falha; o bloco de exceção também cobre falhas na conexão e na criação do usuário sintético. Rollback, cleanup e disconnect são tentados individualmente nos caminhos normal e de exceção.
+Execute o bloco abaixo **somente em um banco descartável de teste**, com as migrations 0001–0009 aplicadas e a extensão `dblink` disponível. Nunca execute este harness no projeto Supabase de produção. A conexão `dblink` usa o socket local com o banco e o usuário atuais; ela precisa ser aceita pela configuração de autenticação do banco descartável. O harness cria e remove somente o usuário sintético de ID reservado `00000000-0000-4000-8000-000000000101`; não consulta, altera nem remove usuários reais. Não há `psql`, loop de sincronização nem `pg_sleep`: a sessão remota primeiro confirma os locks e somente depois a sessão local faz probes com `lock_timeout`. O timeout é apenas uma proteção contra bloqueio infinito; como cada lock conflitante já está comprovadamente adquirido, o resultado esperado é sempre `55P03`, nunca `40P01`. Além dos locks de cliente/contrato/parcela/pagamento, o harness isola uma única advisory `:contract:<id>` para `update_client`, `cancel_contract` e `adjust_contract`, e mantém advisories de contrato separadas para cada RPC de projeto. O caminho normal de cleanup é fail-fast e verifica a ausência do cliente e do usuário sintético; o handler de exceção permanece best-effort para não mascarar a falha original.
 
 ```sql
 create extension if not exists dblink;
@@ -2893,36 +3021,10 @@ begin
     end;
 
     begin
-      perform public.record_payment(jsonb_build_object(
-        'contract_id', v_contract_id, 'idempotency_key', gen_random_uuid(),
-        'type', 'receipt', 'amount', '100.00', 'received_at', now(),
-        'payment_method', 'pix', 'notes', null, 'related_payment_id', null,
-        'allocations', jsonb_build_array(jsonb_build_object('installment_id', v_installment_id, 'amount', '100.00'))
-      ));
-      raise exception 'record_payment ignorou o lock de replace_contract_installments.';
-    exception when others then
-      get stacked diagnostics v_state = returned_sqlstate;
-      if v_state <> '55P03' then raise; end if;
-    end;
-
-    begin
       perform public.replace_contract_installments(v_payment_contract_id, jsonb_build_array(
         jsonb_build_object('amount', '1000.00', 'due_date', v_today + 30, 'notes', null)
       ));
       raise exception 'replace_contract_installments ignorou o lock de record_payment.';
-    exception when others then
-      get stacked diagnostics v_state = returned_sqlstate;
-      if v_state <> '55P03' then raise; end if;
-    end;
-
-    begin
-      perform public.record_payment(jsonb_build_object(
-        'contract_id', v_adjust_contract_id, 'idempotency_key', gen_random_uuid(),
-        'type', 'receipt', 'amount', '100.00', 'received_at', now(),
-        'payment_method', 'pix', 'notes', null, 'related_payment_id', null,
-        'allocations', '[]'::jsonb
-      ));
-      raise exception 'record_payment ignorou o lock de adjust_contract.';
     exception when others then
       get stacked diagnostics v_state = returned_sqlstate;
       if v_state <> '55P03' then raise; end if;
@@ -3031,6 +3133,109 @@ begin
     )) into v_result;
     if v_result <> '1' then raise exception 'Evento financeiro duplicado na sessão vencedora.'; end if;
 
+    -- O primeiro rollback encerra a transação longa; cada sessão seguinte isola um lock.
+    -- O lock de linha é obtido pelo usuário do harness antes de assumir authenticated,
+    -- pois a role possui apenas SELECT; o probe local sempre executa como authenticated.
+    perform dblink_exec(v_conn, 'rollback');
+    perform dblink_exec(v_conn, 'begin');
+    -- FOR NO KEY UPDATE não conflita com KEY SHARE das FKs; assim não mascara o lock da RPC.
+    perform dblink_exec(v_conn, format(
+      'select id from public.contract_installments where id = %L::uuid for no key update',
+      v_installment_id::text
+    ));
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    select dblink_eval(v_conn, 'select count(*) from pg_catalog.pg_locks'
+      || ' where pid = pg_catalog.pg_backend_pid() and locktype = ''advisory'' and granted') into v_result;
+    if v_result <> '0' then
+      raise exception 'O probe isolado de parcela mantém advisories além de zero.';
+    end if;
+
+    perform set_config('request.jwt.claim.sub', v_owner::text, true);
+    set local role authenticated;
+    set local lock_timeout = '1s';
+    begin
+      perform public.record_payment(jsonb_build_object(
+        'contract_id', v_contract_id, 'idempotency_key', gen_random_uuid(),
+        'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+        'payment_method', 'pix', 'notes', null, 'related_payment_id', null,
+        'allocations', jsonb_build_array(
+          jsonb_build_object('installment_id', v_installment_id, 'amount', '100.00')
+        )
+      ));
+      raise exception 'record_payment ignorou o lock isolado da parcela.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+
+    perform dblink_exec(v_conn, 'rollback');
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    perform dblink_exec(v_conn, 'select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('
+      || quote_literal(v_owner::text || ':contract:' || v_adjust_contract_id::text) || ', 0))');
+    select dblink_eval(v_conn, 'select count(*) from pg_catalog.pg_locks'
+      || ' where pid = pg_catalog.pg_backend_pid() and locktype = ''advisory'' and granted') into v_result;
+    if v_result <> '1' then
+      raise exception 'O probe isolado de adjust_contract mantém advisories além de :contract:<id>.';
+    end if;
+
+    perform set_config('request.jwt.claim.sub', v_owner::text, true);
+    set local role authenticated;
+    set local lock_timeout = '1s';
+    begin
+      perform public.record_payment(jsonb_build_object(
+        'contract_id', v_adjust_contract_id, 'idempotency_key', gen_random_uuid(),
+        'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+        'payment_method', 'pix', 'notes', null, 'related_payment_id', null,
+        'allocations', '[]'::jsonb
+      ));
+      raise exception 'record_payment ignorou a advisory isolada de adjust_contract.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+
+    perform dblink_exec(v_conn, 'rollback');
+    perform dblink_exec(v_conn, 'begin');
+    -- FOR NO KEY UPDATE não conflita com KEY SHARE das FKs; assim não mascara o lock da RPC.
+    perform dblink_exec(v_conn, format(
+      'select id from public.contracts where id = %L::uuid for no key update',
+      v_contract_id::text
+    ));
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    select dblink_eval(v_conn, 'select count(*) from pg_catalog.pg_locks'
+      || ' where pid = pg_catalog.pg_backend_pid() and locktype = ''advisory'' and granted') into v_result;
+    if v_result <> '0' then
+      raise exception 'O probe isolado de contrato mantém advisories além de zero.';
+    end if;
+
+    perform set_config('request.jwt.claim.sub', v_owner::text, true);
+    set local role authenticated;
+    set local lock_timeout = '1s';
+    begin
+      perform public.record_payment(jsonb_build_object(
+        'contract_id', v_contract_id, 'idempotency_key', gen_random_uuid(),
+        'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+        'payment_method', 'pix', 'notes', null, 'related_payment_id', null,
+        'allocations', jsonb_build_array(
+          jsonb_build_object('installment_id', v_installment_id, 'amount', '100.00')
+        )
+      ));
+      raise exception 'record_payment ignorou o lock isolado do contrato.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+
     -- Encerra a transação anterior e isola uma única advisory :contract:<id>.
     -- Não há :clients nem lock de linha nesta sessão remota.
     perform dblink_exec(v_conn, 'rollback');
@@ -3135,28 +3340,20 @@ begin
   end;
 
   if v_conn = any(dblink_get_connections()) then
-    begin
-      perform dblink_exec(v_conn, 'rollback');
-    exception when others then
-      raise notice 'Falha no rollback dblink: %', sqlerrm;
-    end;
+    perform dblink_exec(v_conn, 'rollback');
     if v_setup_committed and v_cleanup_sql is not null then
-      begin
-        perform dblink_exec(v_conn, v_cleanup_sql);
-      exception when others then
-        raise notice 'Falha no cleanup dblink: %', sqlerrm;
-      end;
+      perform dblink_exec(v_conn, v_cleanup_sql);
     end if;
-    begin
-      perform dblink_exec(v_conn, v_user_cleanup_sql);
-    exception when others then
-      raise notice 'Falha no cleanup do usuário sintético: %', sqlerrm;
-    end;
-    begin
-      perform dblink_disconnect(v_conn);
-    exception when others then
-      raise notice 'Falha no disconnect dblink: %', sqlerrm;
-    end;
+    perform dblink_exec(v_conn, v_user_cleanup_sql);
+    perform dblink_disconnect(v_conn);
+  end if;
+  if exists (select 1 from public.clients where id = v_client_id) then
+    raise exception 'Cleanup normal deixou cliente sintético.';
+  end if;
+  if exists (
+    select 1 from auth.users where id = '00000000-0000-4000-8000-000000000101'::uuid
+  ) then
+    raise exception 'Cleanup normal deixou usuário sintético.';
   end if;
   raise notice 'Concorrência de clientes, update_client, creation_key, idempotency_key, locks cliente/contrato/parcela/pagamento, cancelamento/ajuste e ajuste/projetos aprovada.';
 end
