@@ -39,7 +39,7 @@ describe('InstallmentEditor', () => {
     expect(mocks.replaceInstallments).not.toHaveBeenCalled()
   })
 
-  it('salva valores em centavos e preserva erros do servidor', async () => {
+  it('salva valores em centavos', async () => {
     mocks.replaceInstallments.mockResolvedValue(installments)
     const onSaved = vi.fn()
     render(<InstallmentEditor open contract={contract} installments={installments} onClose={vi.fn()} onSaved={onSaved} />)
@@ -48,6 +48,18 @@ describe('InstallmentEditor', () => {
     expect(mocks.replaceInstallments).toHaveBeenCalledWith('contract-1', [
       { amountCents: 100000, dueDate: '2026-12-01', notes: '' },
     ])
+  })
+
+  it('preserva o erro do servidor e não avisa sucesso quando a escrita falha', async () => {
+    mocks.replaceInstallments.mockRejectedValueOnce(new Error('Não foi possível substituir as parcelas.'))
+    const onSaved = vi.fn()
+    const onClose = vi.fn()
+    render(<InstallmentEditor open contract={contract} installments={installments} onClose={onClose} onSaved={onSaved} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar parcelas' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Não foi possível substituir as parcelas.')
+    expect(screen.getByRole('dialog', { name: 'Editar parcelas' })).not.toBeNull()
+    expect(onSaved).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('remove a última parcela e envia array vazio', async () => {

@@ -37,6 +37,10 @@ export function ContractPanel({ clientId, clientName, contracts, onChanged }: Co
 
   const load = useCallback(async () => {
     const version = ++requestVersion.current
+    setEditorId(null)
+    setAdjusting(null)
+    setCancelling(null)
+    setPayment(null)
     setLoading(true)
     setError('')
     try {
@@ -104,11 +108,11 @@ export function ContractPanel({ clientId, clientName, contracts, onChanged }: Co
           </div>}
           {contract.status === 'active' && detail && <div className="mt-4 space-y-2">
             <div className="flex flex-wrap gap-2">
-              {detail.payments.length === 0 && <button type="button" className="rounded-lg border border-line px-3 py-2 text-sm" onClick={() => setEditorId(contract.id)}>Parcelas</button>}
-              <button type="button" className="rounded-lg border border-line px-3 py-2 text-sm" onClick={() => setAdjusting(detail)}>Ajustar total</button>
-              <button type="button" className="rounded-lg border border-line px-3 py-2 text-sm" onClick={() => setPayment({ financials: detail, type: 'receipt' })}>Receber</button>
-              <button type="button" className="rounded-lg border border-line px-3 py-2 text-sm" onClick={() => setPayment({ financials: detail, type: 'refund' })}>Estornar</button>
-              <button type="button" className="rounded-lg border border-danger/40 px-3 py-2 text-sm text-danger" onClick={() => setCancelling(detail)}>Cancelar contrato</button>
+              {detail.payments.length === 0 && <button type="button" className="rounded-lg border border-line px-3 py-2 text-sm" disabled={loading} onClick={() => setEditorId(contract.id)}>Parcelas</button>}
+              <button type="button" className="rounded-lg border border-line px-3 py-2 text-sm" disabled={loading} onClick={() => setAdjusting(detail)}>Ajustar total</button>
+              <button type="button" className="rounded-lg border border-line px-3 py-2 text-sm" disabled={loading} onClick={() => setPayment({ financials: detail, type: 'receipt' })}>Receber</button>
+              <button type="button" className="rounded-lg border border-line px-3 py-2 text-sm" disabled={loading} onClick={() => setPayment({ financials: detail, type: 'refund' })}>Estornar</button>
+              <button type="button" className="rounded-lg border border-danger/40 px-3 py-2 text-sm text-danger" disabled={loading} onClick={() => setCancelling(detail)}>Cancelar contrato</button>
             </div>
             {detail.payments.length > 0 && <p className="text-sm text-muted">As parcelas não podem ser reescritas após o primeiro pagamento.</p>}
           </div>}
@@ -189,42 +193,67 @@ function NewContractDialog({ open, clientId, clientName, onClose, onSaved }: { o
   const [notes, setNotes] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [attempted, setAttempted] = useState(false)
   const creationKeyRef = useRef('')
+  const attemptRef = useRef<CreateContractInput | null>(null)
+  const savingRef = useRef(false)
+  const openRef = useRef(false)
 
   useEffect(() => {
-    if (!open) return
-    creationKeyRef.current = crypto.randomUUID()
-    setSelectedClient(clientId ?? '')
-    setService(''); setTotal(''); setContractedAt(getSaoPauloToday()); setDueDate('')
-    setPaymentMethod('pix'); setPaymentTerms(''); setNotes(''); setError('')
+    if (!open) {
+      openRef.current = false
+      return
+    }
+    if (!openRef.current) {
+      openRef.current = true
+      creationKeyRef.current = crypto.randomUUID()
+      attemptRef.current = null
+      savingRef.current = false
+      setSelectedClient(clientId ?? '')
+      setService(''); setTotal(''); setContractedAt(getSaoPauloToday()); setDueDate('')
+      setPaymentMethod('pix'); setPaymentTerms(''); setNotes(''); setError('')
+      setAttempted(false); setSaving(false)
+      setClients([])
+    }
     if (clientId && clientName) { setClients([{ id: clientId, name: clientName }]); return }
+    let active = true
     void (async () => {
       try {
         const { data, error: cause } = await requireSupabase().from('clients').select('id,name').eq('status', 'active').order('name')
         throwDbError(cause)
         if (!Array.isArray(data)) throw new Error('Não foi possível carregar os clientes.')
+        if (!active) return
         setClients(data as Array<{ id: string; name: string }>)
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : 'Não foi possível carregar os clientes.')
+        if (active) setError(cause instanceof Error ? cause.message : 'Não foi possível carregar os clientes.')
       }
     })()
-  }, [open, clientId])
+    return () => { active = false }
+  }, [open, clientId, clientName])
 
   async function save() {
-    const cents = parseMoneyInput(total)
-    if (!selectedClient || !service.trim() || cents === null || !contractedAt) { setError('Informe cliente, serviço, valor e data da contratação.'); return }
-    if (dueDate && dueDate < contractedAt) { setError('O vencimento não pode anteceder a contratação.'); return }
-    setSaving(true); setError('')
-    const input: CreateContractInput = {
-      creationKey: creationKeyRef.current, clientId: selectedClient, service, totalValueCents: cents,
-      contractedAt, dueDate: dueDate || null, paymentMethod, paymentTerms, notes,
+    if (savingRef.current) return
+    let input = attemptRef.current
+    if (!input) {
+      const cents = parseMoneyInput(total)
+      if (!selectedClient || !service.trim() || cents === null || !contractedAt) { setError('Informe cliente, serviço, valor e data da contratação.'); return }
+      if (dueDate && dueDate < contractedAt) { setError('O vencimento não pode anteceder a contratação.'); return }
+      input = {
+        creationKey: creationKeyRef.current, clientId: selectedClient, service, totalValueCents: cents,
+        contractedAt, dueDate: dueDate || null, paymentMethod, paymentTerms, notes,
+      }
+      attemptRef.current = input
+      setAttempted(true)
     }
+    savingRef.current = true
+    setSaving(true); setError('')
     try { await createContract(input); onSaved(); onClose() }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Não foi possível salvar o contrato.') }
-    finally { setSaving(false) }
+    finally { savingRef.current = false; setSaving(false) }
   }
 
   if (!open) return null
+  const disabled = saving || attempted
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 p-4">
     <form role="dialog" aria-modal="true" aria-label="Novo contrato" aria-describedby={error ? 'new-contract-error' : undefined}
       className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-line bg-surface p-6"
@@ -232,21 +261,21 @@ function NewContractDialog({ open, clientId, clientName, onClose, onSaved }: { o
       <h2 className="text-lg font-semibold">Novo contrato</h2>
       <div className="mt-4 grid gap-3 md:grid-cols-2">
         <label className="text-sm text-muted">Cliente *
-          <select className={fieldClass} value={selectedClient} disabled={Boolean(clientId)} onChange={(event) => setSelectedClient(event.target.value)}>
+          <select className={fieldClass} value={selectedClient} disabled={Boolean(clientId) || disabled} onChange={(event) => setSelectedClient(event.target.value)}>
             <option value="">Selecione</option>{clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
           </select>
         </label>
-        <label className="text-sm text-muted">Serviço *<input className={fieldClass} value={service} onChange={(event) => setService(event.target.value)} /></label>
-        <label className="text-sm text-muted">Valor total (R$) *<input className={fieldClass} inputMode="decimal" value={total} onChange={(event) => setTotal(event.target.value)} /></label>
-        <label className="text-sm text-muted">Data da contratação *<input type="date" className={fieldClass} value={contractedAt} onChange={(event) => setContractedAt(event.target.value)} /></label>
-        <label className="text-sm text-muted">Vencimento geral<input type="date" className={fieldClass} value={dueDate} onChange={(event) => setDueDate(event.target.value)} /></label>
-        <label className="text-sm text-muted">Forma de pagamento<select className={fieldClass} value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}><option value="pix">Pix</option><option value="cartao">Cartão</option><option value="transferencia">Transferência</option></select></label>
-        <label className="text-sm text-muted">Condições de pagamento<input className={fieldClass} value={paymentTerms} onChange={(event) => setPaymentTerms(event.target.value)} /></label>
-        <label className="text-sm text-muted md:col-span-2">Notas<textarea className={fieldClass} value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
+        <label className="text-sm text-muted">Serviço *<input className={fieldClass} value={service} disabled={disabled} onChange={(event) => setService(event.target.value)} /></label>
+        <label className="text-sm text-muted">Valor total (R$) *<input className={fieldClass} inputMode="decimal" value={total} disabled={disabled} onChange={(event) => setTotal(event.target.value)} /></label>
+        <label className="text-sm text-muted">Data da contratação *<input type="date" className={fieldClass} value={contractedAt} disabled={disabled} onChange={(event) => setContractedAt(event.target.value)} /></label>
+        <label className="text-sm text-muted">Vencimento geral<input type="date" className={fieldClass} value={dueDate} disabled={disabled} onChange={(event) => setDueDate(event.target.value)} /></label>
+        <label className="text-sm text-muted">Forma de pagamento<select className={fieldClass} value={paymentMethod} disabled={disabled} onChange={(event) => setPaymentMethod(event.target.value)}><option value="pix">Pix</option><option value="cartao">Cartão</option><option value="transferencia">Transferência</option></select></label>
+        <label className="text-sm text-muted">Condições de pagamento<input className={fieldClass} value={paymentTerms} disabled={disabled} onChange={(event) => setPaymentTerms(event.target.value)} /></label>
+        <label className="text-sm text-muted md:col-span-2">Notas<textarea className={fieldClass} value={notes} disabled={disabled} onChange={(event) => setNotes(event.target.value)} /></label>
       </div>
       {error && <p id="new-contract-error" role="alert" className="mt-3 text-sm text-danger">{error}</p>}
       <div className="mt-6 flex justify-end gap-2"><button type="button" className="rounded-lg border border-line px-4 py-2 text-sm" onClick={onClose}>Fechar</button>
-        <button type="submit" className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-bg" disabled={saving}>{saving ? 'Salvando...' : 'Salvar contrato'}</button></div>
+        <button type="submit" className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-bg" disabled={saving}>{saving ? 'Salvando...' : attempted ? 'Tentar novamente' : 'Salvar contrato'}</button></div>
     </form>
   </div>
 }

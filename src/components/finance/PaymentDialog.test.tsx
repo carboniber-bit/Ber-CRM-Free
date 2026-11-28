@@ -27,6 +27,48 @@ const financials: ContractFinancials = {
   payments: [], allocations: [], receivedCents: 0, pendingCents: 100000,
 }
 
+const withPriorRefund: ContractFinancials = {
+  ...financials,
+  installments: [
+    { ...installment('i1', 0, 60000, '2026-12-01'), allocated_cents: 20000, remaining_cents: 40000, status: 'partial' },
+    { ...installment('i2', 1, 40000, '2026-12-15'), allocated_cents: 10000, remaining_cents: 30000, status: 'partial' },
+  ],
+  payments: [
+    {
+      id: 'receipt-1', owner_id: 'owner', contract_id: 'contract-1', idempotency_key: 'receipt-key',
+      related_payment_id: null, type: 'receipt', amount_cents: 60000,
+      received_at: '2026-11-25T12:00:00-03:00', payment_method: 'pix', notes: null,
+      created_by: 'owner', created_at: '',
+    },
+    {
+      id: 'refund-1', owner_id: 'owner', contract_id: 'contract-1', idempotency_key: 'refund-key',
+      related_payment_id: 'receipt-1', type: 'refund', amount_cents: 30000,
+      received_at: '2026-11-26T12:00:00-03:00', payment_method: 'pix', notes: null,
+      created_by: 'owner', created_at: '',
+    },
+  ],
+  allocations: [
+    {
+      id: 'receipt-i1', owner_id: 'owner', contract_id: 'contract-1', payment_id: 'receipt-1',
+      installment_id: 'i1', amount_cents: 40000, created_at: '',
+    },
+    {
+      id: 'receipt-i2', owner_id: 'owner', contract_id: 'contract-1', payment_id: 'receipt-1',
+      installment_id: 'i2', amount_cents: 20000, created_at: '',
+    },
+    {
+      id: 'refund-i1', owner_id: 'owner', contract_id: 'contract-1', payment_id: 'refund-1',
+      installment_id: 'i1', amount_cents: 20000, created_at: '',
+    },
+    {
+      id: 'refund-i2', owner_id: 'owner', contract_id: 'contract-1', payment_id: 'refund-1',
+      installment_id: 'i2', amount_cents: 10000, created_at: '',
+    },
+  ],
+  receivedCents: 30000,
+  pendingCents: 70000,
+}
+
 afterEach(cleanup)
 
 describe('PaymentDialog', () => {
@@ -109,6 +151,67 @@ describe('PaymentDialog', () => {
     expect((await screen.findByText('O estorno não pode exceder o recebimento original.')).textContent)
       .toBe('O estorno não pode exceder o recebimento original.')
     expect(mocks.recordPayment).not.toHaveBeenCalled()
+  })
+
+  it('rejeita recebimento acima do saldo pendente sem chamar o RPC', async () => {
+    render(<PaymentDialog open financials={{ ...financials, pendingCents: 70000 }} onClose={vi.fn()} onSaved={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Valor (R$) *'), { target: { value: '700,01' } })
+    fireEvent.change(screen.getByLabelText('Alocação parcela 1'), { target: { value: '600,00' } })
+    fireEvent.change(screen.getByLabelText('Alocação parcela 2'), { target: { value: '100,01' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar recebimento' }))
+    expect((await screen.findByText('O recebimento excede o saldo contratado.')).textContent)
+      .toBe('O recebimento excede o saldo contratado.')
+    expect(mocks.recordPayment).not.toHaveBeenCalled()
+  })
+
+  it('desconta estornos anteriores do teto geral do estorno', async () => {
+    render(<PaymentDialog open financials={withPriorRefund} initialType="refund" onClose={vi.fn()} onSaved={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Valor (R$) *'), { target: { value: '300,01' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar estorno' }))
+    expect((await screen.findByText('O estorno não pode exceder o recebimento original.')).textContent)
+      .toBe('O estorno não pode exceder o recebimento original.')
+    expect(mocks.recordPayment).not.toHaveBeenCalled()
+  })
+
+  it('desconta estornos anteriores do teto por parcela', async () => {
+    render(<PaymentDialog open financials={withPriorRefund} initialType="refund" onClose={vi.fn()} onSaved={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Valor (R$) *'), { target: { value: '250,00' } })
+    fireEvent.change(screen.getByLabelText('Alocação parcela 1'), { target: { value: '200,01' } })
+    fireEvent.change(screen.getByLabelText('Alocação parcela 2'), { target: { value: '49,99' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar estorno' }))
+    expect((await screen.findByText('O estorno excede o valor alocado à parcela.')).textContent)
+      .toBe('O estorno excede o valor alocado à parcela.')
+    expect(mocks.recordPayment).not.toHaveBeenCalled()
+  })
+
+  it('envia payload válido com alocação em múltiplas parcelas', async () => {
+    mocks.recordPayment.mockResolvedValueOnce({ id: 'payment-multi' })
+    const onSaved = vi.fn()
+    render(<PaymentDialog open financials={financials} onClose={vi.fn()} onSaved={onSaved} />)
+    fireEvent.change(screen.getByLabelText('Valor (R$) *'), { target: { value: '500,00' } })
+    fireEvent.change(screen.getByLabelText('Alocação parcela 1'), { target: { value: '300,00' } })
+    fireEvent.change(screen.getByLabelText('Alocação parcela 2'), { target: { value: '200,00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar recebimento' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    expect(mocks.recordPayment).toHaveBeenCalledWith('contract-1', expect.objectContaining({
+      type: 'receipt', amountCents: 50000, relatedPaymentId: null,
+      allocations: [
+        { installmentId: 'i1', amountCents: 30000 },
+        { installmentId: 'i2', amountCents: 20000 },
+      ],
+    }))
+  })
+
+  it('envia allocations vazio quando o contrato não tem parcelas', async () => {
+    mocks.recordPayment.mockResolvedValueOnce({ id: 'payment-no-installments' })
+    const onSaved = vi.fn()
+    render(<PaymentDialog open financials={{ ...financials, installments: [] }} onClose={vi.fn()} onSaved={onSaved} />)
+    fireEvent.change(screen.getByLabelText('Valor (R$) *'), { target: { value: '100,00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar recebimento' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    expect(mocks.recordPayment).toHaveBeenCalledWith('contract-1', expect.objectContaining({
+      type: 'receipt', amountCents: 10000, allocations: [],
+    }))
   })
 
   it('oferece no estorno a alocação líquida de parcela já quitada', async () => {
