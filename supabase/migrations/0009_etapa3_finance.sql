@@ -1072,6 +1072,8 @@ declare
   v_category uuid;
   v_project uuid;
   v_contract uuid;
+  v_project_contract uuid;
+  v_lock_contract_id uuid;
   v_client_id uuid;
 begin
   if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
@@ -1088,13 +1090,37 @@ begin
     raise exception 'Informe descrição, valor e data da despesa.' using errcode = '22023';
   end if;
   v_amount := v_amount_text::numeric(14,2);
+  v_client_id := public.resolve_expense_client_id(v_owner, v_project, v_contract);
+  if v_project is not null then
+    select p.contract_id into v_project_contract
+      from public.projects p
+      where p.id = v_project and p.owner_id = v_owner;
+    if not found then raise exception 'Projeto inválido.' using errcode = '42501'; end if;
+  end if;
+
+  -- Nenhuma linha pode ficar retida esperando uma advisory: cliente antes dos contratos.
+  if v_client_id is not null then
+    perform pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended(v_owner::text || ':clients', 0)
+    );
+  end if;
+  for v_lock_contract_id in
+    select distinct c.contract_id
+      from (values (v_contract), (v_project_contract)) as c(contract_id)
+      where c.contract_id is not null
+      order by c.contract_id
+  loop
+    perform pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended(v_owner::text || ':contract:' || v_lock_contract_id::text, 0)
+    );
+  end loop;
+
   if v_category is not null then
     perform c.id from public.expense_categories c
       where c.id = v_category and c.owner_id = v_owner and c.archived_at is null
       for update;
     if not found then raise exception 'Categoria inválida ou arquivada.' using errcode = '42501'; end if;
   end if;
-  v_client_id := public.resolve_expense_client_id(v_owner, v_project, v_contract);
 
   insert into public.financial_expenses (
     owner_id, description, category_id, amount, expense_date, due_date,
@@ -1134,6 +1160,8 @@ declare
   v_category uuid;
   v_project uuid;
   v_contract uuid;
+  v_project_contract uuid;
+  v_lock_contract_id uuid;
   v_client_id uuid;
   v_description text;
   v_expense_date date;
@@ -1146,10 +1174,61 @@ begin
   end if;
   select * into v_expense
     from public.financial_expenses
+    where id = p_expense_id and owner_id = v_owner;
+  if not found then raise exception 'Despesa não encontrada ou acesso negado.' using errcode = '42501'; end if;
+
+  if v_expense.status = 'pending' then
+    v_amount_text := nullif(pg_catalog.btrim(p_payload ->> 'amount'), '');
+    v_category := nullif(p_payload ->> 'category_id', '')::uuid;
+    v_project := nullif(p_payload ->> 'project_id', '')::uuid;
+    v_contract := nullif(p_payload ->> 'contract_id', '')::uuid;
+    v_description := pg_catalog.btrim(p_payload ->> 'description');
+    v_expense_date := nullif(p_payload ->> 'expense_date', '')::date;
+    v_due_date := nullif(p_payload ->> 'due_date', '')::date;
+    if nullif(v_description, '') is null or v_amount_text is null
+      or v_amount_text !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$' or v_expense_date is null then
+      raise exception 'Informe descrição e valor válidos.' using errcode = '22023';
+    end if;
+    v_amount := v_amount_text::numeric(14,2);
+    v_client_id := public.resolve_expense_client_id(v_owner, v_project, v_contract);
+    if v_project is not null then
+      select p.contract_id into v_project_contract
+        from public.projects p
+        where p.id = v_project and p.owner_id = v_owner;
+      if not found then raise exception 'Projeto inválido.' using errcode = '42501'; end if;
+    end if;
+
+    -- A edição de vínculos segue a mesma ordem cliente → contrato(s) → linhas da criação.
+    if v_client_id is not null then
+      perform pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(v_owner::text || ':clients', 0)
+      );
+    end if;
+    for v_lock_contract_id in
+      select distinct c.contract_id
+        from (values (v_contract), (v_project_contract)) as c(contract_id)
+        where c.contract_id is not null
+        order by c.contract_id
+    loop
+      perform pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(v_owner::text || ':contract:' || v_lock_contract_id::text, 0)
+      );
+    end loop;
+
+    if v_category is not null then
+      perform c.id from public.expense_categories c
+        where c.id = v_category and c.owner_id = v_owner and c.archived_at is null
+        for update;
+      if not found then raise exception 'Categoria inválida ou arquivada.' using errcode = '42501'; end if;
+    end if;
+  end if;
+
+  -- A releitura depois de qualquer espera reaplica a imutabilidade ao estado mais recente.
+  select * into v_expense
+    from public.financial_expenses
     where id = p_expense_id and owner_id = v_owner
     for update;
   if not found then raise exception 'Despesa não encontrada ou acesso negado.' using errcode = '42501'; end if;
-
   if v_expense.status <> 'pending' then
     if exists (select 1 from jsonb_object_keys(p_payload) where key <> 'notes') then
       raise exception 'Despesa paga ou cancelada só permite atualizar notas.' using errcode = '23514';
@@ -1164,25 +1243,6 @@ begin
     return to_jsonb(v_expense);
   end if;
 
-  v_amount_text := nullif(pg_catalog.btrim(p_payload ->> 'amount'), '');
-  v_category := nullif(p_payload ->> 'category_id', '')::uuid;
-  v_project := nullif(p_payload ->> 'project_id', '')::uuid;
-  v_contract := nullif(p_payload ->> 'contract_id', '')::uuid;
-  v_description := pg_catalog.btrim(p_payload ->> 'description');
-  v_expense_date := nullif(p_payload ->> 'expense_date', '')::date;
-  v_due_date := nullif(p_payload ->> 'due_date', '')::date;
-  if nullif(v_description, '') is null or v_amount_text is null
-    or v_amount_text !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$' or v_expense_date is null then
-    raise exception 'Informe descrição e valor válidos.' using errcode = '22023';
-  end if;
-  v_amount := v_amount_text::numeric(14,2);
-  if v_category is not null then
-    perform c.id from public.expense_categories c
-      where c.id = v_category and c.owner_id = v_owner and c.archived_at is null
-      for update;
-    if not found then raise exception 'Categoria inválida ou arquivada.' using errcode = '42501'; end if;
-  end if;
-  v_client_id := public.resolve_expense_client_id(v_owner, v_project, v_contract);
   v_before := to_jsonb(v_expense);
   v_changed := v_description is distinct from v_expense.description
     or v_category is distinct from v_expense.category_id

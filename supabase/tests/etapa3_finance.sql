@@ -1886,6 +1886,7 @@ declare
   v_client jsonb;
   v_project jsonb;
   v_expense jsonb;
+  v_direct_expense_id uuid;
   v_result text;
   v_cleanup_sql text;
   v_user_cleanup_sql text := $cleanup$
@@ -1897,18 +1898,18 @@ begin
   begin
     v_owner := '00000000-0000-4000-8000-000000000201'::uuid;
     perform dblink_connect(v_conn, format('dbname=%L user=%L', current_database(), current_user));
-  perform dblink_exec(v_conn, $user$
-    insert into auth.users (
-      id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
-      raw_app_meta_data, raw_user_meta_data, created_at, updated_at
-    ) values (
-      '00000000-0000-4000-8000-000000000201',
-      '00000000-0000-0000-0000-000000000000',
-      'authenticated', 'authenticated', 'finance-project-expense@example.test', '', now(),
-      '{"provider":"email","providers":["email"]}'::jsonb,
-      '{"full_name":"Finance Project Expense Synthetic"}'::jsonb, now(), now()
-    ) on conflict (id) do nothing;
-  $user$);
+    perform dblink_exec(v_conn, $user$
+      insert into auth.users (
+        id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+        raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+      ) values (
+        '00000000-0000-4000-8000-000000000201',
+        '00000000-0000-0000-0000-000000000000',
+        'authenticated', 'authenticated', 'finance-project-expense@example.test', '', now(),
+        '{"provider":"email","providers":["email"]}'::jsonb,
+        '{"full_name":"Finance Project Expense Synthetic"}'::jsonb, now(), now()
+      ) on conflict (id) do nothing;
+    $user$);
 
     perform dblink_exec(v_conn, 'begin');
     perform dblink_exec(v_conn, 'set local role authenticated');
@@ -1950,38 +1951,163 @@ begin
     perform dblink_exec(v_conn, 'commit');
     v_setup_committed := true;
 
-    -- Cancelamento segue a ordem advisory :contract:<id> → projeto → contrato.
-    perform dblink_exec(v_conn, 'begin');
-    perform dblink_exec(v_conn, 'set local role authenticated');
-    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
-    perform dblink_exec(v_conn, format(
-      'select public.set_project_status(%L::uuid, ''cancelled'')', v_project_id::text
-    ));
+    -- A. Advisories isoladas de create_expense: somente 55P03 pode aprovar cada probe.
+    v_payload := jsonb_build_object(
+      'description', 'Despesa sob advisory isolada', 'category_id', null,
+      'amount', '10.00', 'expense_date', v_today, 'due_date', null,
+      'project_id', v_project_id, 'contract_id', v_contract_id, 'notes', null
+    );
 
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('
+      || quote_literal(v_owner::text || ':clients') || ', 0))');
+    select dblink_eval(v_conn, 'select count(*) from pg_catalog.pg_locks'
+      || ' where pid = pg_catalog.pg_backend_pid() and locktype = ''advisory'' and granted') into v_result;
+    if v_result <> '1' then raise exception 'O probe de advisory de cliente mantém locks extras.'; end if;
     perform set_config('request.jwt.claim.sub', v_owner::text, true);
     set local role authenticated;
     set local lock_timeout = '1s';
     begin
-      perform public.create_expense(jsonb_build_object(
-        'description', 'Despesa durante set_project_status', 'category_id', null,
-        'amount', '10.00', 'expense_date', v_today, 'due_date', null,
-        'project_id', v_project_id, 'contract_id', v_contract_id, 'notes', null
+      perform public.create_expense(v_payload);
+      raise exception 'create_expense ignorou a advisory isolada de cliente.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then
+        reset role;
+        set local lock_timeout = 0;
+        raise;
+      end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+    perform dblink_exec(v_conn, 'rollback');
+
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('
+      || quote_literal(v_owner::text || ':contract:' || v_contract_id::text) || ', 0))');
+    select dblink_eval(v_conn, 'select count(*) from pg_catalog.pg_locks'
+      || ' where pid = pg_catalog.pg_backend_pid() and locktype = ''advisory'' and granted') into v_result;
+    if v_result <> '1' then raise exception 'O probe de advisory de contrato mantém locks extras.'; end if;
+    perform set_config('request.jwt.claim.sub', v_owner::text, true);
+    set local role authenticated;
+    set local lock_timeout = '1s';
+    begin
+      perform public.create_expense(v_payload);
+      raise exception 'create_expense ignorou a advisory isolada de contrato.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then
+        reset role;
+        set local lock_timeout = 0;
+        raise;
+      end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+    perform dblink_exec(v_conn, 'rollback');
+
+    -- B. FKs diretas de financial_expenses, sem inserir atividades e em casos separados.
+    -- B1. Somente project_id: lock remoto direto e KEY SHARE local na direção inversa.
+    perform dblink_exec(v_conn, 'rollback');
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, format(
+      'select id from public.projects where id = %L::uuid and owner_id = %L::uuid for no key update',
+      v_project_id::text, v_owner::text
+    ));
+    set local lock_timeout = '1s';
+    begin
+      insert into public.financial_expenses (
+        owner_id, description, amount, expense_date, project_id, contract_id
+      ) values (
+        v_owner, 'FK direta somente de projeto', 10.00, v_today, v_project_id, null
+      );
+      raise exception 'A FK direta de projeto não bloqueou contra FOR NO KEY UPDATE.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then
+        set local lock_timeout = 0;
+        raise;
+      end if;
+    end;
+    set local lock_timeout = 0;
+    perform dblink_exec(v_conn, 'rollback');
+
+    insert into public.financial_expenses (
+      owner_id, description, amount, expense_date, project_id, contract_id
+    ) values (
+      v_owner, 'FK inversa somente de projeto', 10.00, v_today, v_project_id, null
+    ) returning id into v_direct_expense_id;
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    perform dblink_exec(v_conn, 'set local lock_timeout = ''1s''');
+    begin
+      perform dblink_exec(v_conn, format(
+        'select public.set_project_status(%L::uuid, ''cancelled'')', v_project_id::text
       ));
-      raise exception 'Despesa vinculada ignorou os locks de set_project_status.';
+      raise exception 'set_project_status ignorou a FK direta de projeto.';
     exception when others then
       get stacked diagnostics v_state = returned_sqlstate;
       if v_state <> '55P03' then raise; end if;
     end;
-    reset role;
-    set local lock_timeout = 0;
+    perform dblink_exec(v_conn, 'rollback');
+    delete from public.financial_expenses where id = v_direct_expense_id;
+    if not found then raise exception 'A fixture da FK inversa de projeto não foi removida.'; end if;
 
-    -- Depois do commit do status, a mesma despesa deve ser criada normalmente.
-    perform dblink_exec(v_conn, 'commit');
+    -- B2. Somente contract_id: lock remoto direto e KEY SHARE local na direção inversa.
+    perform dblink_exec(v_conn, 'rollback');
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, format(
+      'select id from public.contracts where id = %L::uuid and owner_id = %L::uuid for no key update',
+      v_contract_id::text, v_owner::text
+    ));
+    set local lock_timeout = '1s';
+    begin
+      insert into public.financial_expenses (
+        owner_id, description, amount, expense_date, project_id, contract_id
+      ) values (
+        v_owner, 'FK direta somente de contrato', 10.00, v_today, null, v_contract_id
+      );
+      raise exception 'A FK direta de contrato não bloqueou contra FOR NO KEY UPDATE.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then
+        set local lock_timeout = 0;
+        raise;
+      end if;
+    end;
+    set local lock_timeout = 0;
+    perform dblink_exec(v_conn, 'rollback');
+
+    insert into public.financial_expenses (
+      owner_id, description, amount, expense_date, project_id, contract_id
+    ) values (
+      v_owner, 'FK inversa somente de contrato', 10.00, v_today, null, v_contract_id
+    ) returning id into v_direct_expense_id;
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    perform dblink_exec(v_conn, 'set local lock_timeout = ''1s''');
+    begin
+      perform dblink_exec(v_conn, format(
+        'select public.set_project_status(%L::uuid, ''cancelled'')', v_project_id::text
+      ));
+      raise exception 'set_project_status ignorou a FK direta de contrato.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+    perform dblink_exec(v_conn, 'rollback');
+    delete from public.financial_expenses where id = v_direct_expense_id;
+    if not found then raise exception 'A fixture da FK inversa de contrato não foi removida.'; end if;
+
+    -- C. Fluxo end-to-end depois da liberação das advisories.
+    perform dblink_exec(v_conn, 'rollback');
     perform dblink_exec(v_conn, 'begin');
     perform dblink_exec(v_conn, 'set local role authenticated');
     perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
     v_payload := jsonb_build_object(
-      'description', 'Despesa após set_project_status', 'category_id', null,
+      'description', 'Despesa após liberação das advisories', 'category_id', null,
       'amount', '10.00', 'expense_date', v_today, 'due_date', null,
       'project_id', v_project_id, 'contract_id', v_contract_id, 'notes', null
     );
@@ -1989,23 +2115,23 @@ begin
     v_expense := v_result::jsonb;
     if (v_expense ->> 'project_id') is distinct from v_project_id::text
       or (v_expense ->> 'contract_id') is distinct from v_contract_id::text then
-      raise exception 'Despesa não preservou os dois vínculos após a liberação do status.';
+      raise exception 'Despesa não preservou os dois vínculos no fluxo end-to-end.';
     end if;
-
-    -- A direção inversa também serializa: o INSERT retém KEY SHARE em projeto/contrato.
-    perform set_config('request.jwt.claim.sub', v_owner::text, true);
-    set local role authenticated;
-    set local lock_timeout = '1s';
-    begin
-      perform public.set_project_status(v_project_id, 'not_started');
-      raise exception 'set_project_status ignorou os locks FK da despesa vinculada.';
-    exception when others then
-      get stacked diagnostics v_state = returned_sqlstate;
-      if v_state <> '55P03' then raise; end if;
-    end;
-    reset role;
-    set local lock_timeout = 0;
   exception when others then
+    if v_direct_expense_id is not null then
+      begin
+        delete from public.financial_expenses where id = v_direct_expense_id;
+      exception when others then
+        raise notice 'Falha na remoção da fixture FK local: %', sqlerrm;
+      end;
+    end if;
+    if v_setup_committed and v_conn <> any(dblink_get_connections()) then
+      begin
+        perform dblink_connect(v_conn, format('dbname=%L user=%L', current_database(), current_user));
+      exception when others then
+        raise notice 'Falha na reconexão dblink: %', sqlerrm;
+      end;
+    end if;
     if v_conn = any(dblink_get_connections()) then
       begin
         perform dblink_exec(v_conn, 'rollback');
@@ -2033,31 +2159,26 @@ begin
     raise;
   end;
 
-  if v_conn = any(dblink_get_connections()) then
-    begin
-      perform dblink_exec(v_conn, 'rollback');
-    exception when others then
-      raise notice 'Falha no rollback dblink: %', sqlerrm;
-    end;
-    if v_setup_committed and v_cleanup_sql is not null then
-      begin
-        perform dblink_exec(v_conn, v_cleanup_sql);
-      exception when others then
-        raise notice 'Falha no cleanup dblink: %', sqlerrm;
-      end;
-    end if;
-    begin
-      perform dblink_exec(v_conn, v_user_cleanup_sql);
-    exception when others then
-      raise notice 'Falha no cleanup do usuário sintético: %', sqlerrm;
-    end;
-    begin
-      perform dblink_disconnect(v_conn);
-    exception when others then
-      raise notice 'Falha no disconnect dblink: %', sqlerrm;
-    end;
+  if v_setup_committed and v_conn <> any(dblink_get_connections()) then
+    perform dblink_connect(v_conn, format('dbname=%L user=%L', current_database(), current_user));
   end if;
-  raise notice 'Serialização entre set_project_status e locks FK de despesa vinculada aprovada nas duas direções.';
+  if v_conn = any(dblink_get_connections()) then
+    perform dblink_exec(v_conn, 'rollback');
+    if v_setup_committed and v_cleanup_sql is not null then
+      perform dblink_exec(v_conn, v_cleanup_sql);
+    end if;
+    perform dblink_exec(v_conn, v_user_cleanup_sql);
+    perform dblink_disconnect(v_conn);
+  end if;
+  if exists (select 1 from public.clients where id = v_client_id) then
+    raise exception 'Cleanup normal deixou cliente sintético.';
+  end if;
+  if exists (
+    select 1 from auth.users where id = '00000000-0000-4000-8000-000000000201'::uuid
+  ) then
+    raise exception 'Cleanup normal deixou usuário sintético.';
+  end if;
+  raise notice 'Advisories isoladas, FKs diretas de despesa e fluxo end-to-end aprovados.';
 end
 $$;
 
