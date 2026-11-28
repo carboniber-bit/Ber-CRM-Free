@@ -902,6 +902,47 @@ describe('clientService', () => {
     expect(result).toEqual(client)
   })
 
+  it('updateClient traduz CONTRACT_ADJUST_REQUIRED e preserva a orientação financeira', async () => {
+    rpc.mockResolvedValue({
+      data: null,
+      error: { message: 'CONTRACT_ADJUST_REQUIRED: use o ajuste financeiro do contrato.' },
+    })
+
+    await expect(updateClient('client-1', {
+      ...makeClientWrite(),
+      contractId: 'contract-1',
+      initialContract: makeInitialContract(),
+    })).rejects.toThrow(
+      'O total do contrato não pode ser alterado após a primeira parcela ou pagamento. Use o ajuste financeiro do contrato.',
+    )
+  })
+
+  it('updateClient traduz PROJECT_ALLOCATION_EXCEEDS_CONTRACT', async () => {
+    rpc.mockResolvedValue({
+      data: null,
+      error: { message: 'PROJECT_ALLOCATION_EXCEEDS_CONTRACT: total 700 menor que projetos alocados 800.' },
+    })
+
+    await expect(updateClient('client-1', {
+      ...makeClientWrite(),
+      contractId: 'contract-1',
+      initialContract: makeInitialContract(),
+    })).rejects.toThrow('O valor do contrato não pode ser menor que a soma dos projetos não cancelados.')
+  })
+
+  it('updateClient preserva a mensagem de contrato cancelado', async () => {
+    rpc.mockResolvedValue({
+      data: null,
+      error: { message: 'Contrato cancelado não pode ser alterado.' },
+    })
+
+    await expect(updateClient('client-1', {
+      ...makeClientWrite(),
+      contractId: 'contract-1',
+      initialContract: makeInitialContract(),
+    })).rejects.toThrow('Contrato cancelado não pode ser alterado.')
+  })
+
   it('archiveClient usa a RPC e não chama delete', async () => {
     const client = makeClient({ status: 'inactive', archived_at: '2026-11-25T12:00:00Z' })
     rpc.mockResolvedValue({ data: client, error: null })

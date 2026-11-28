@@ -674,8 +674,7 @@ function ClientFormContent(props: ClientFormProps) {
             value={contractDraft.totalValue}
             error={contractErrors.totalValue}
             onChange={(event) => setContractField('totalValue', event.target.value)}
-            readOnly={mode === 'edit'}
-            aria-describedby={mode === 'edit' ? 'contract-total-readonly' : undefined}
+            aria-describedby="contract-total-rule"
             required
           />
           <Input disabled={busy} label="Data da contratação *" type="date" required value={contractDraft.contractedAt} error={contractErrors.contractedAt} onChange={(event) => setContractField('contractedAt', event.target.value)} />
@@ -683,11 +682,9 @@ function ClientFormContent(props: ClientFormProps) {
           <Input disabled={busy} label="Forma de pagamento" placeholder="Ex.: Pix" value={contractDraft.paymentMethod} onChange={(event) => setContractField('paymentMethod', event.target.value)} />
           <Input disabled={busy} label="Condições de pagamento" placeholder="Ex.: 50% na assinatura" value={contractDraft.paymentTerms} onChange={(event) => setContractField('paymentTerms', event.target.value)} />
         </div>
-        {mode === 'edit' && (
-          <p id="contract-total-readonly" className="text-xs text-muted">
-            O valor total do contrato não pode ser alterado no Plano 1. Use o ajuste financeiro do contrato quando essa operação estiver disponível.
-          </p>
-        )}
+        <p id="contract-total-rule" className="text-xs text-muted">
+          O total pode ser alterado antes da primeira parcela ou pagamento. Depois, use o ajuste financeiro do contrato.
+        </p>
         <Textarea disabled={busy} label="Observações do contrato" value={contractDraft.notes} onChange={(event) => setContractField('notes', event.target.value)} />
       </section>
 

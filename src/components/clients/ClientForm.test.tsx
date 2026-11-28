@@ -245,6 +245,11 @@ describe('ClientForm', () => {
 
   it('exige nome, serviço, valor e data da contratação', async () => {
     render(<ClientForm mode="create" draftScope="owner-1" onCancel={vi.fn()} onSaved={vi.fn()} />)
+    const total = screen.getByLabelText('Valor contratado *')
+    expect(total.getAttribute('aria-describedby')).toContain('contract-total-rule')
+    expect(screen.getByText(
+      'O total pode ser alterado antes da primeira parcela ou pagamento. Depois, use o ajuste financeiro do contrato.',
+    )).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Cadastrar cliente' }))
     expect((await screen.findByText('Nome do cliente é obrigatório.')).textContent).toBe('Nome do cliente é obrigatório.')
     expect(screen.getByText('Informe o serviço contratado.').textContent).toBe('Informe o serviço contratado.')
@@ -600,7 +605,7 @@ describe('ClientForm', () => {
     expect(readDraft().creationKey).toBe(creationKey)
   })
 
-  it('edita com contractId explícito, initialContract completo e total readOnly', async () => {
+  it('edita com contractId explícito, initialContract completo e total alterado', async () => {
     const client = makeClient({ name: 'Empresa A' })
     const contract = makeContract()
     const saved = makeClient({ name: 'Empresa Editada' })
@@ -609,8 +614,10 @@ describe('ClientForm', () => {
     render(<ClientForm mode="edit" client={client} contract={contract} onCancel={vi.fn()} onSaved={onSaved} />)
 
     const total = screen.getByLabelText('Valor contratado *') as HTMLInputElement
-    expect(total.readOnly).toBe(true)
+    expect(total.readOnly).toBe(false)
     expect(total.value).toBe('1000.00')
+    expect(total.getAttribute('aria-describedby')).toContain('contract-total-rule')
+    fireEvent.change(total, { target: { value: '1.250,50' } })
     fireEvent.change(screen.getByLabelText('Nome do cliente *'), { target: { value: 'Empresa Editada' } })
     fireEvent.click(screen.getByRole('button', { name: 'Salvar cliente' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved))
@@ -619,7 +626,7 @@ describe('ClientForm', () => {
       contractId: 'contract-1',
       initialContract: {
         service: 'Site',
-        totalValueCents: 100000,
+        totalValueCents: 125050,
         contractedAt: '2026-11-20',
         dueDate: '2026-12-01',
         paymentMethod: 'pix',
@@ -628,6 +635,23 @@ describe('ClientForm', () => {
       },
     }))
     expect(createClient).not.toHaveBeenCalled()
+  })
+
+  it('preserva o valor e mostra a orientação quando dependências exigem ajuste financeiro', async () => {
+    updateClient.mockRejectedValue(new Error(
+      'O total do contrato não pode ser alterado após a primeira parcela ou pagamento. Use o ajuste financeiro do contrato.',
+    ))
+    const onSaved = vi.fn()
+    render(<ClientForm mode="edit" client={makeClient()} contract={makeContract()} onCancel={vi.fn()} onSaved={onSaved} />)
+
+    fireEvent.change(screen.getByLabelText('Valor contratado *'), { target: { value: '900,00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar cliente' }))
+
+    expect((await screen.findByText(
+      'O total do contrato não pode ser alterado após a primeira parcela ou pagamento. Use o ajuste financeiro do contrato.',
+    )).textContent).toContain('Use o ajuste financeiro do contrato.')
+    expect((screen.getByLabelText('Valor contratado *') as HTMLInputElement).value).toBe('900,00')
+    expect(onSaved).not.toHaveBeenCalled()
   })
 
   it('exige revisão explícita antes de salvar outros possíveis duplicados', async () => {

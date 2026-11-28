@@ -247,6 +247,15 @@ export async function updateClient(id: string, input: UpdateClientInput): Promis
   if (error?.message.includes('CLIENT_CNPJ_DUPLICATE:')) {
     throw new Error(`Já existe um cliente com este CNPJ: ${error.message.split(':')[1]}.`)
   }
+  if (error?.message.includes('CONTRACT_ADJUST_REQUIRED:')) {
+    throw new Error('O total do contrato não pode ser alterado após a primeira parcela ou pagamento. Use o ajuste financeiro do contrato.')
+  }
+  if (error?.message.includes('PROJECT_ALLOCATION_EXCEEDS_CONTRACT:')) {
+    throw new Error('O valor do contrato não pode ser menor que a soma dos projetos não cancelados.')
+  }
+  if (error?.message.includes('Contrato cancelado não pode ser alterado.')) {
+    throw new Error('Contrato cancelado não pode ser alterado.')
+  }
   throwDbError(error)
   return parseClient(data)
 }

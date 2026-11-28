@@ -275,6 +275,13 @@ begin
     raise exception 'Editar cliente convertido alterou o snapshot financeiro do lead.';
   end if;
 
+  -- A restrição provisória de total readonly acabou; a dependência financeira passa a explicar a rejeição.
+  perform public.replace_contract_installments(
+    ((v_manual ->> 'contract')::jsonb ->> 'id')::uuid,
+    jsonb_build_array(jsonb_build_object(
+      'amount', '750.50', 'due_date', current_date + 30, 'notes', null
+    ))
+  );
   begin
     perform public.update_client(
       ((v_manual ->> 'client')::jsonb ->> 'id')::uuid,
