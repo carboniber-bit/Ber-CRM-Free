@@ -1627,27 +1627,40 @@ $$;
 
 create or replace function public.get_expense_category_totals(p_start date, p_end date)
 returns jsonb
-language sql
+language plpgsql
 stable
 security invoker
 set search_path = ''
 as $$
-  select coalesce(jsonb_agg(jsonb_build_object(
-    'category_id', category_id,
-    'name', name,
-    'amount_cents', amount_cents
-  ) order by amount_cents desc, name), '[]'::jsonb)
-  from (
-    select e.category_id, coalesce(c.name, 'Sem categoria') as name,
-      public.financial_to_cents(sum(e.amount)) as amount_cents
-    from public.financial_expenses e
-    left join public.expense_categories c on c.id = e.category_id
-    where e.status = 'paid'
-      and e.paid_at is not null
-      and (e.paid_at at time zone 'America/Sao_Paulo') >= p_start::timestamp
-      and (e.paid_at at time zone 'America/Sao_Paulo') < p_end::timestamp
-    group by e.category_id, coalesce(c.name, 'Sem categoria')
-  ) as totals
+declare
+  v_owner uuid := auth.uid();
+begin
+  if v_owner is null then
+    raise exception 'Sessão autenticada necessária.' using errcode = '42501';
+  end if;
+  if p_start is null or p_end is null or p_end <= p_start then
+    raise exception 'Período inválido.' using errcode = '22023';
+  end if;
+
+  return (
+    select coalesce(jsonb_agg(jsonb_build_object(
+      'category_id', category_id,
+      'name', name,
+      'amount_cents', amount_cents
+    ) order by amount_cents desc, name), '[]'::jsonb)
+    from (
+      select e.category_id, coalesce(c.name, 'Sem categoria') as name,
+        public.financial_to_cents(sum(e.amount)) as amount_cents
+      from public.financial_expenses e
+      left join public.expense_categories c on c.id = e.category_id
+      where e.status = 'paid'
+        and e.paid_at is not null
+        and (e.paid_at at time zone 'America/Sao_Paulo') >= p_start::timestamp
+        and (e.paid_at at time zone 'America/Sao_Paulo') < p_end::timestamp
+      group by e.category_id, coalesce(c.name, 'Sem categoria')
+    ) as totals
+  );
+end;
 $$;
 
 revoke all on function public.financial_to_cents(numeric) from public, anon, authenticated;
