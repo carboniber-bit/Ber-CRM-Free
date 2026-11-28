@@ -517,6 +517,8 @@ do $$
 declare
   v_owner uuid;
   v_other uuid;
+  v_owner_contract_count_before int;
+  v_owner_payment_count_before int;
   v_today date := (now() at time zone 'America/Sao_Paulo')::date;
   v_client jsonb;
   v_other_client jsonb;
@@ -725,6 +727,12 @@ begin
   end;
 
   -- O segundo proprietário é um usuário sintético de auth.users, não apenas um claim.
+  select count(*) into v_owner_contract_count_before
+    from public.contracts
+    where owner_id = v_owner;
+  select count(*) into v_owner_payment_count_before
+    from public.financial_payments
+    where owner_id = v_owner;
   perform set_config('request.jwt.claim.sub', v_other::text, true);
   v_other_client := public.create_client(jsonb_build_object(
     'creation_key', gen_random_uuid(),
@@ -831,9 +839,9 @@ begin
     raise exception 'O primeiro proprietário conseguiu ler dados do segundo.';
   end if;
   select count(*) into v_count from public.contracts where owner_id = v_owner;
-  if v_count <> 1 then raise exception 'Chamadas cross-owner alteraram os contratos do proprietário.'; end if;
+  if v_count <> v_owner_contract_count_before then raise exception 'Chamadas cross-owner alteraram os contratos do proprietário.'; end if;
   select count(*) into v_count from public.financial_payments where owner_id = v_owner;
-  if v_count <> 3 then raise exception 'Chamadas cross-owner alteraram os pagamentos do proprietário.'; end if;
+  if v_count <> v_owner_payment_count_before then raise exception 'Chamadas cross-owner alteraram os pagamentos do proprietário.'; end if;
   select total_value into v_total from public.contracts where id = v_contract_id;
   if v_total <> 400.00 then raise exception 'Chamadas cross-owner alteraram o total do contrato.'; end if;
 
