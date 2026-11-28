@@ -6,29 +6,20 @@ import { ModulePlaceholderPage } from './ModulePlaceholderPage'
 
 const modules = [
   {
-    moduleKey: 'financeiro',
-    title: 'Financeiro',
-    stage: 'Etapa 3',
-    description: 'Valores contratados e recebidos, separados dos estimados, chegam na Etapa 3, pelo Plano 3.',
-    actionLabel: 'Voltar ao dashboard',
-    actionTo: '/',
-  },
-  {
     moduleKey: 'relatorios',
     title: 'Relatórios',
     stage: 'Etapa 3',
-    description: 'Relatórios de conversão, nichos e desempenho chegam na Etapa 3, no plano de finalização.',
+    description: 'Relatórios de conversão, nichos e desempenho serão entregues no plano incremental de finalização desta Etapa 3.',
     actionLabel: 'Ir para Financeiro',
     actionTo: '/financeiro',
   },
 ] as const
 
-function renderModule(moduleKey: typeof modules[number]['moduleKey']) {
+function renderModule() {
   return render(
-    <MemoryRouter initialEntries={[`/modulos/${moduleKey}`]}>
+    <MemoryRouter initialEntries={['/modulos/relatorios']}>
       <Routes>
-        <Route path="/modulos/:moduleKey" element={<ModulePlaceholderPage moduleKey={moduleKey} />} />
-        <Route path="/" element={<h1>Dashboard</h1>} />
+        <Route path="/modulos/:moduleKey" element={<ModulePlaceholderPage moduleKey="relatorios" />} />
         <Route path="/financeiro" element={<h1>Módulo financeiro</h1>} />
       </Routes>
     </MemoryRouter>,
@@ -52,8 +43,8 @@ afterEach(() => {
 })
 
 describe('ModulePlaceholderPage', () => {
-  it.each(modules)('$title usa a chave $moduleKey, explica a $stage e possui o CTA correto', ({ moduleKey, title, stage, description, actionLabel, actionTo }) => {
-    const { container } = renderModule(moduleKey)
+  it.each(modules)('$title usa a chave $moduleKey, explica a $stage e possui o CTA correto', ({ title, stage, description, actionLabel, actionTo }) => {
+    const { container } = renderModule()
     expect(screen.getByRole('heading', { level: 1, name: title })).toBeTruthy()
     expect(screen.getByRole('heading', { level: 3, name: `${title} — disponível na ${stage}` })).toBeTruthy()
     expect(screen.getByText(description)).toBeTruthy()
@@ -65,20 +56,8 @@ describe('ModulePlaceholderPage', () => {
     expect(container.querySelectorAll('a button, a a, button a, a input, a select, a textarea')).toHaveLength(0)
   })
 
-  it('o CTA financeiro volta ao dashboard em vez de apontar para si mesmo', () => {
-    renderModule('financeiro')
-    expect(screen.getByRole('link', { name: 'Voltar ao dashboard' }).getAttribute('href')).toBe('/')
-    expect(screen.queryByRole('link', { name: 'Ir para Financeiro' })).toBeNull()
-  })
-
-  it('o CTA financeiro navega para o dashboard', async () => {
-    renderModule('financeiro')
-    fireEvent.click(screen.getByRole('link', { name: 'Voltar ao dashboard' }))
-    expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeTruthy()
-  })
-
   it('somente Relatórios possui CTA para o módulo financeiro', async () => {
-    renderModule('relatorios')
+    renderModule()
     fireEvent.click(screen.getByRole('link', { name: 'Ir para Financeiro' }))
     expect(await screen.findByRole('heading', { name: 'Módulo financeiro' })).toBeTruthy()
   })

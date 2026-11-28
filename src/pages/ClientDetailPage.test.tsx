@@ -50,6 +50,12 @@ vi.mock('react', async (importOriginal) => {
   }
 })
 
+vi.mock('../components/clients/ClientFinancePanel', () => ({
+  ClientFinancePanel: ({ clientId, clientName }: { clientId: string; clientName: string }) => (
+    <div>Financeiro de {clientName} ({clientId})</div>
+  ),
+}))
+
 import { ClientDetailPage } from './ClientDetailPage'
 
 function makeClient(overrides: Partial<Client> = {}): Client {
@@ -193,8 +199,8 @@ describe('ClientDetailPage', () => {
     expect(screen.getByText('R$ 1.234,56').textContent).toBe('R$ 1.234,56')
     expect(screen.getByText('Pix')).toBeTruthy()
     expect(screen.getByText('Valor contratado').textContent).toBe('Valor contratado')
-    expect(screen.getByText('Pagamentos, estornos e despesas serão exibidos no módulo Financeiro.').textContent)
-      .toBe('Pagamentos, estornos e despesas serão exibidos no módulo Financeiro.')
+    expect(screen.queryByText('Pagamentos, estornos e despesas serão exibidos no módulo Financeiro.')).toBeNull()
+    expect(await screen.findByText('Financeiro de Empresa A (client-1)')).toBeTruthy()
     expect(screen.queryByText('Total recebido')).toBeNull()
   })
 
@@ -335,6 +341,7 @@ describe('ClientDetailPage', () => {
     expect(screen.getByText('R$ 1.234,56').textContent).toBe('R$ 1.234,56')
     expect(screen.queryByRole('link', { name: 'Site institucional' })).toBeNull()
     expect(screen.queryByText(/\/projetos\//)).toBeNull()
+    expect(screen.queryByText('Tarefas, revisões e entregas serão disponibilizadas no Plano 2 da Etapa 3.')).toBeNull()
   })
 
   it('preserva o último detalhe válido quando o refresh falha', async () => {

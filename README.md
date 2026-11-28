@@ -2,13 +2,16 @@
 
 CRM profissional construído por etapas, 100% em planos gratuitos.
 
-**Etapa atual: 3 — Planos 1 (Clientes) e 2 (Projetos) implementados; Plano 3 (Financeiro) pendente.**
+**Etapa atual: 3 — Planos 1 (Clientes), 2 (Projetos) e 3 (Financeiro) implementados.**
 O CRM inclui Leads / Prospecção, Oportunidades, Pipeline Kanban, Follow-ups, Dashboard,
-Configurações, Clientes com contratos e Projetos com tarefas, revisões, histórico e entrega.
-Financeiro e Relatórios continuam como placeholders. As migrations `0001`–`0008` já foram
-aplicadas no ambiente Supabase atual. A validação SQL autenticada completa das migrations
-`0006`–`0008` e o isolamento RLS entre dois usuários permanecem pendentes até execução real
-com as contas de teste.
+Configurações, Clientes com contratos, Projetos com tarefas, revisões, histórico e entrega,
+e Financeiro com contratos, parcelas, recebimentos, estornos, despesas, categorias e fluxo de caixa.
+Relatórios continua como placeholder temporário desta Etapa 3 até os planos incrementais de finalização.
+As migrations `0006_etapa3_clients.sql`, `0007_lead_maps_url.sql`, `0008_etapa3_projects.sql`
+e `0009_etapa3_finance.sql` e seus testes SQL estão no repositório. O histórico anterior registra
+as migrations `0001`–`0008` como aplicadas no ambiente Supabase atual; a migration `0009` não foi
+aplicada nem validada autenticadamente nesta tarefa. A validação SQL autenticada completa e o
+isolamento RLS entre dois usuários continuam pendentes até execução real, com evidência registrada.
 
 ## Stack
 
@@ -62,17 +65,22 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
    [`0004_followup_atomic.sql`](supabase/migrations/0004_followup_atomic.sql),
    [`0005_followup_rpc_json.sql`](supabase/migrations/0005_followup_rpc_json.sql),
    [`0006_etapa3_clients.sql`](supabase/migrations/0006_etapa3_clients.sql),
-   [`0007_lead_maps_url.sql`](supabase/migrations/0007_lead_maps_url.sql) e
-   [`0008_etapa3_projects.sql`](supabase/migrations/0008_etapa3_projects.sql).
+   [`0007_lead_maps_url.sql`](supabase/migrations/0007_lead_maps_url.sql),
+   [`0008_etapa3_projects.sql`](supabase/migrations/0008_etapa3_projects.sql) e
+   [`0009_etapa3_finance.sql`](supabase/migrations/0009_etapa3_finance.sql).
    As migrations criam tabelas privadas, índices, políticas RLS, triggers e RPCs transacionais.
-   No ambiente Supabase atual do projeto, as migrations `0001`–`0008` já foram aplicadas.
+   A migration `0009` está incluída no schema, mas não há reivindicação de que ela já tenha sido
+   aplicada ou validada autenticadamente no ambiente atual.
 4. **Crie seu usuário**: Dashboard → Authentication → Users → *Add user* →
    informe e-mail e senha (marque *Auto Confirm User*). Não há cadastro público.
 5. Acesse `/status` no app para validar configuração, conexão, sessão e schema de perfis; depois faça login em `/login`.
 6. Com uma sessão autenticada, execute os testes SQL
-   [`etapa3_clients.sql`](supabase/tests/etapa3_clients.sql) e
-   [`etapa3_projects.sql`](supabase/tests/etapa3_projects.sql). Só marque a validação
-   de RLS entre dois usuários como concluída após testar duas sessões distintas.
+   [`etapa3_clients.sql`](supabase/tests/etapa3_clients.sql),
+   [`etapa3_projects.sql`](supabase/tests/etapa3_projects.sql),
+   [`etapa3_task_concurrency.sql`](supabase/tests/etapa3_task_concurrency.sql) e
+   [`etapa3_finance.sql`](supabase/tests/etapa3_finance.sql). Os harnesses com `dblink` só devem
+   rodar em um banco Supabase descartável. Só marque a validação de RLS entre dois usuários
+   como concluída após testar duas sessões distintas e registrar data, ambiente e resultado.
 
 ### Segurança
 
@@ -92,30 +100,33 @@ src/
     auth/         telas de autenticação
     leads/        LeadForm, LeadFiltersBar, LeadChecklist, OpportunityPanel, LeadTimeline,
                   LeadFollowups, FollowupDialog, ContactDialog, WhatsAppDialog, CsvImportModal
-    clients/      ClientForm e componentes do módulo de clientes
+    clients/      ClientForm, ClientHistory e ClientFinancePanel
     projects/     ProjectForm, badges, cards, Kanban, tarefas, revisões e entrega
+    finance/      ContractPanel, ExpensePanel, categorias, pagamentos e gráficos financeiros
     pipeline/     KanbanCard e KanbanColumn
     followups/    FollowupItem
   pages/          LoginPage, DashboardPage, StatusPage, NotFoundPage, LeadsPage,
                   LeadNewPage, LeadDetailPage, LeadEditPage, OpportunitiesPage,
                   PipelinePage, FollowUpsPage, SettingsPage, ClientsPage, ClientNewPage,
                   ClientDetailPage, ProjectsPage, ProjectNewPage, ProjectDetailPage,
-                  ModulePlaceholderPage
+                  FinancePage, ModulePlaceholderPage
   layouts/        AuthLayout (login) e AppLayout (app autenticado, sidebar + drawer mobile)
   hooks/          useAuth, useToast, useProjectStatusQueue
   services/       authService, leadService, activityService, followupService,
                   digitalCheckService, dashboardService, settingsService, clientService,
-                  projectService, projectTaskService, projectRevisionService
+                  projectService, projectTaskService, projectRevisionService,
+                  contractService, expenseService, financialService
   lib/            supabase.ts (cliente único), db.ts, csv.ts, format.ts, leadForm.ts,
                   opportunity.ts, whatsapp.ts, dashboard.ts, pipeline.ts, money.ts,
-                  projectProgress.ts (+ testes próprios)
+                  finance.ts, projectProgress.ts (+ testes próprios)
   types/          Profile, Lead, Activity, Followup, Check, Settings, Client, Contract,
-                  Project, ProjectTask, ProjectRevision, ClientActivity
+                  Project, ProjectTask, ProjectRevision, ClientActivity, finance
   utils/          helpers
   routes/         AppRoutes + ProtectedRoute
 supabase/
-  migrations/   0001–0008 (profiles, leads, follow-ups, clientes e projetos)
-  tests/        etapa3_clients.sql, etapa3_projects.sql e etapa3_task_concurrency.sql
+  migrations/   0001–0009 (profiles, leads, follow-ups, clientes, projetos e financeiro)
+  tests/        etapa3_clients.sql, etapa3_projects.sql, etapa3_task_concurrency.sql
+               e etapa3_finance.sql
 ```
 
 Rotas protegidas: `/` (dashboard) · `/leads` · `/leads/novo` · `/leads/:id` ·
@@ -142,6 +153,20 @@ rotas desconhecidas exibem a página 404.
    ficam fora do denominador; sem tarefas ativas o progresso é `null` (“Sem tarefas ativas”).
 9. **Registre revisões e entregas** com confirmação explícita. Concluir ou entregar um projeto
    não cria receita e não altera contrato ou pagamento.
+10. **Acompanhe o Financeiro** em `/financeiro` ou na aba Financeiro do cliente. Contratos,
+    parcelas, recebimentos, estornos e despesas são independentes da execução dos projetos.
+
+## Semântica financeira
+
+- **Contratado ativo** soma somente o valor total de contratos ativos.
+- **Recebido líquido histórico** subtrai estornos dos recebimentos e preserva o histórico,
+  inclusive de contratos cancelados; não é sinônimo de valor contratado.
+- **Pendente ativo** considera apenas o saldo pendente de contratos ativos.
+- **Despesas pagas** inclui somente despesas com status pago; pendentes e canceladas não entram nesse total.
+- **Fluxo de caixa e lucro** são resultados do período selecionado, com datas em
+  `America/Sao_Paulo` e fim exclusivo; não recebem estimativas de projetos.
+- **Parcelas vencidas** são parcelas atrasadas de contratos ativos, com seu saldo restante.
+- Conclusão, entrega ou confirmação de entrega de projeto **não cria receita** nem grava pagamento.
 
 Limites atuais dos planos gratuitos:
 
@@ -157,7 +182,7 @@ Limites atuais dos planos gratuitos:
 - Projetos usam 24 itens por página na lista. O Kanban carrega até 500 projetos não
   arquivados e não cancelados e avisa explicitamente quando o resultado é parcial.
 - Valores estimados, contratados e recebidos são conceitos distintos. O módulo Financeiro
-  será implementado no Plano 3 da Etapa 3; projetos não efetuam mutações financeiras.
+  está implementado, e projetos não efetuam mutações financeiras.
 
 ## Deploy na Vercel (plano Hobby, gratuito)
 
@@ -183,5 +208,5 @@ Limites atuais dos planos gratuitos:
 | 2 · Plano 3 | Oportunidades, pipeline Kanban, follow-ups, dashboard, configurações | implementado; validação RLS entre 2 usuários pendente |
 | 3 · Plano 1 | Clientes, contratos, conversão e histórico | implementado; validação SQL autenticada/RLS pendente |
 | 3 · Plano 2 | Projetos, tarefas, revisões, Kanban e entrega | implementado; validação SQL autenticada/RLS pendente |
-| 3 · Plano 3 | Financeiro | pendente |
+| 3 · Plano 3 | Financeiro | implementado; validação SQL autenticada/RLS pendente |
 | 3 · Finalização | Relatórios, configurações, backup, segurança e auditoria | pendente |

@@ -19,6 +19,7 @@ import { ClientDetailPage } from '../pages/ClientDetailPage'
 import { ProjectsPage } from '../pages/ProjectsPage'
 import { ProjectNewPage } from '../pages/ProjectNewPage'
 import { ProjectDetailPage } from '../pages/ProjectDetailPage'
+import { FinancePage } from '../pages/FinancePage'
 import { ModulePlaceholderPage } from '../pages/ModulePlaceholderPage'
 import { NotFoundPage } from '../pages/NotFoundPage'
 
@@ -41,7 +42,7 @@ export function AppRoutes() {
           <Route path="/projetos" element={<ProjectsPage />} />
           <Route path="/projetos/novo" element={<ProjectNewPage />} />
           <Route path="/projetos/:id" element={<ProjectDetailPage />} />
-          <Route path="/financeiro" element={<ModulePlaceholderPage moduleKey="financeiro" />} />
+          <Route path="/financeiro" element={<FinancePage />} />
           <Route path="/relatorios" element={<ModulePlaceholderPage moduleKey="relatorios" />} />
           <Route path="/configuracoes" element={<SettingsPage />} />
           <Route path="/followups" element={<FollowUpsPage />} />

@@ -1,19 +1,11 @@
 import { Link } from 'react-router-dom'
-import { ArrowRight, BarChart3, Wallet, type LucideIcon } from 'lucide-react'
+import { ArrowRight, BarChart3, type LucideIcon } from 'lucide-react'
 import { EmptyState } from '../components/ui/EmptyState'
 
 const MODULES = {
-  financeiro: {
-    title: 'Financeiro',
-    description: 'Valores contratados e recebidos, separados dos estimados, chegam na Etapa 3, pelo Plano 3.',
-    stage: 'Etapa 3',
-    icon: Wallet,
-    actionLabel: 'Voltar ao dashboard',
-    actionTo: '/',
-  },
   relatorios: {
     title: 'Relatórios',
-    description: 'Relatórios de conversão, nichos e desempenho chegam na Etapa 3, no plano de finalização.',
+    description: 'Relatórios de conversão, nichos e desempenho serão entregues no plano incremental de finalização desta Etapa 3.',
     stage: 'Etapa 3',
     icon: BarChart3,
     actionLabel: 'Ir para Financeiro',

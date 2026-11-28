@@ -46,6 +46,7 @@ vi.mock('../pages/ClientDetailPage', () => ({ ClientDetailPage: () => <h1>Detalh
 vi.mock('../pages/ProjectsPage', () => ({ ProjectsPage: () => <h1>Projetos</h1> }))
 vi.mock('../pages/ProjectNewPage', () => ({ ProjectNewPage: () => <h1>Novo projeto</h1> }))
 vi.mock('../pages/ProjectDetailPage', () => ({ ProjectDetailPage: () => <h1>Detalhe do projeto</h1> }))
+vi.mock('../pages/FinancePage', () => ({ FinancePage: () => <h1>Página financeira</h1> }))
 vi.mock('../pages/ModulePlaceholderPage', () => ({
   ModulePlaceholderPage: ({ moduleKey }: { moduleKey: string }) => <h1>Módulo {moduleKey}</h1>,
 }))
@@ -93,7 +94,6 @@ describe('AppRoutes', () => {
     ['/projetos', 'Projetos'],
     ['/projetos/novo', 'Novo projeto'],
     ['/projetos/project-1', 'Detalhe do projeto'],
-    ['/financeiro', 'Módulo financeiro'],
     ['/relatorios', 'Módulo relatorios'],
   ])('%s renderiza %s dentro do layout protegido', (path, heading) => {
     renderPath(path)
@@ -102,6 +102,13 @@ describe('AppRoutes', () => {
     expect(screen.getByText('Layout do aplicativo')).toBeTruthy()
     expect(screen.getByRole('heading', { name: heading })).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Módulo clientes' })).toBeNull()
+  })
+
+  it('/financeiro renderiza FinancePage dentro do layout protegido', () => {
+    render(<MemoryRouter initialEntries={['/financeiro']}><AppRoutes /></MemoryRouter>)
+    expect(screen.getByText('Rota protegida')).toBeTruthy()
+    expect(screen.getByText('Layout do aplicativo')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Página financeira' })).toBeTruthy()
   })
 
   it.each([

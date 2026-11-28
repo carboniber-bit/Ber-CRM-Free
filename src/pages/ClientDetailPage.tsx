@@ -17,6 +17,7 @@ import { Modal } from '../components/ui/Modal'
 import { Select } from '../components/ui/Select'
 import { Skeleton } from '../components/ui/Skeleton'
 import { ClientForm } from '../components/clients/ClientForm'
+import { ClientFinancePanel } from '../components/clients/ClientFinancePanel'
 import { ClientHistory } from '../components/clients/ClientHistory'
 
 const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
@@ -349,7 +350,6 @@ function ClientDetailContent({ clientId }: { clientId: string }) {
                 </dl>
               </Card>
             ))}
-            <p className="text-xs text-muted">Tarefas, revisões e entregas serão disponibilizadas no Plano 2 da Etapa 3.</p>
           </div>
         )}
 
@@ -385,9 +385,9 @@ function ClientDetailContent({ clientId }: { clientId: string }) {
                   </dl>
                   {selectedContract.notes && <p className="mt-3 whitespace-pre-wrap text-sm text-muted">{selectedContract.notes}</p>}
                 </Card>
-                <p className="text-xs text-muted">Pagamentos, estornos e despesas serão exibidos no módulo Financeiro.</p>
               </>
             )}
+            <ClientFinancePanel clientId={detail.client.id} clientName={detail.client.name} />
           </div>
         )}
 
