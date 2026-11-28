@@ -3388,274 +3388,281 @@ declare
   v_owner uuid;
   v_today date := (now() at time zone 'America/Sao_Paulo')::date;
   v_client jsonb;
-  v_other_client jsonb;
+  v_contract jsonb;
   v_contract_id uuid;
-  v_other_contract_id uuid;
-  v_project_id uuid;
-  v_category jsonb;
-  v_category_repeat jsonb;
-  v_expense jsonb;
-  v_linked_expense jsonb;
-  v_pending_expense jsonb;
-  v_paid jsonb;
-  v_unlinked_paid jsonb;
-  v_unlinked_offset jsonb;
-  v_unlinked_cancelled jsonb;
-  v_events int;
+  v_repeat jsonb;
+  v_project_contract_id uuid;
+  v_empty_contract_id uuid;
+  v_empty_installments jsonb;
+  v_original_installment_id uuid;
+  v_invalid_amount text;
+  v_sum numeric;
+  v_last_amount numeric;
   v_state text;
 begin
   select id into v_owner from auth.users where id = '00000000-0000-4000-8000-000000000001';
   if v_owner is null then raise exception 'Fixture sintética do proprietário financeiro não foi criada.'; end if;
   perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  set local role authenticated;
+
   v_client := public.create_client(jsonb_build_object(
     'creation_key', gen_random_uuid(),
-    'name', 'Cliente de despesas',
+    'name', 'Cliente financeiro',
     'service', 'Site',
     'total_value', '1000.00',
     'contracted_at', v_today
   ));
-  v_contract_id := ((v_client ->> 'contract')::jsonb ->> 'id')::uuid;
-  v_other_client := public.create_client(jsonb_build_object(
+
+  v_contract := public.create_contract(jsonb_build_object(
     'creation_key', gen_random_uuid(),
-    'name', 'Outro cliente de despesas',
-    'service', 'Site',
-    'total_value', '1000.00',
-    'contracted_at', v_today
-  ));
-  v_other_contract_id := ((v_other_client ->> 'contract')::jsonb ->> 'id')::uuid;
-  v_project_id := (public.create_project(jsonb_build_object(
     'client_id', (v_client ->> 'client')::jsonb ->> 'id',
-    'contract_id', v_contract_id,
-    'name', 'Projeto da despesa',
+    'service', 'Consultoria',
+    'total_value', '1000.00',
+    'contracted_at', v_today,
+    'due_date', v_today + 30,
+    'payment_method', 'pix',
+    'payment_terms', 'À vista',
+    'notes', null
+  ));
+  v_contract_id := (v_contract ->> 'id')::uuid;
+
+  if not has_table_privilege('authenticated', 'public.contracts', 'SELECT')
+    or has_table_privilege('authenticated', 'public.contracts', 'UPDATE')
+    or has_table_privilege('authenticated', 'public.contracts', 'INSERT')
+    or has_table_privilege('authenticated', 'public.contracts', 'DELETE') then
+    raise exception 'Privilégios de contracts não estão restritos a SELECT.';
+  end if;
+  begin
+    update public.contracts
+      set total_value = 1.00
+      where id = v_contract_id and owner_id = v_owner;
+    raise exception 'UPDATE direto em contracts.total_value foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '42501' then raise; end if;
+  end;
+  select total_value into v_sum from public.contracts where id = v_contract_id;
+  if v_sum <> 1000.00 then raise exception 'UPDATE negado alterou o total do contrato.'; end if;
+
+  v_repeat := public.create_contract(jsonb_build_object(
+    'creation_key', v_contract ->> 'creation_key',
+    'client_id', (v_client ->> 'client')::jsonb ->> 'id',
+    'service', 'Outro serviço',
+    'total_value', '9999.00',
+    'contracted_at', v_today - 1
+  ));
+  if (v_contract ->> 'id') is distinct from (v_repeat ->> 'id') then
+    raise exception 'create_contract repetido alterou o contrato.';
+  end if;
+
+  perform public.replace_contract_installments(v_contract_id, jsonb_build_array(
+    jsonb_build_object('amount', '600.00', 'due_date', v_today + 7, 'notes', null),
+    jsonb_build_object('amount', '400.00', 'due_date', v_today + 30, 'notes', null)
+  ));
+  select sum(amount) into v_sum
+    from public.contract_installments
+    where contract_id = v_contract_id;
+  if v_sum <> 1000.00 then raise exception 'Soma das parcelas difere do contrato.'; end if;
+
+  perform public.adjust_contract(v_contract_id, 900.00);
+  select amount into v_last_amount
+    from public.contract_installments
+    where contract_id = v_contract_id
+    order by position desc
+    limit 1;
+  if v_last_amount <> 300.00 then raise exception 'Ajuste não reduziu a última parcela corretamente.'; end if;
+
+  v_project_contract_id := (public.create_contract(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'client_id', (v_client ->> 'client')::jsonb ->> 'id',
+    'service', 'Projeto reservado',
+    'total_value', '1000.00',
+    'contracted_at', v_today,
+    'due_date', v_today + 30
+  )) ->> 'id')::uuid;
+  perform public.create_project(jsonb_build_object(
+    'client_id', (v_client ->> 'client')::jsonb ->> 'id',
+    'contract_id', v_project_contract_id,
+    'name', 'Projeto com valor alocado',
     'service', 'Site',
-    'contracted_value', '1000.00',
+    'contracted_value', '800.00',
     'description', null,
     'start_date', v_today,
     'due_date', v_today + 7,
     'responsible_name', null,
     'priority', 'medium'
+  ));
+
+  begin
+    perform public.adjust_contract(v_project_contract_id, 700.00);
+    raise exception 'Total abaixo dos projetos foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '23514'
+      or sqlerrm not like 'PROJECT_ALLOCATION_EXCEEDS_CONTRACT:%' then
+      raise;
+    end if;
+  end;
+
+  v_empty_contract_id := (public.create_contract(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'client_id', (v_client ->> 'client')::jsonb ->> 'id',
+    'service', 'Contrato sem parcelas',
+    'total_value', '250.00',
+    'contracted_at', v_today,
+    'due_date', v_today + 45
   )) ->> 'id')::uuid;
-
-  v_category := public.create_expense_category('Hospedagem');
-  v_category_repeat := public.create_expense_category('  hospedagem  ');
-  if (v_category ->> 'id') is distinct from (v_category_repeat ->> 'id') then
-    raise exception 'Categoria duplicada foi criada.';
+  perform public.replace_contract_installments(v_empty_contract_id, jsonb_build_array(
+    jsonb_build_object('amount', '250.00', 'due_date', v_today + 45, 'notes', null)
+  ));
+  select id into v_original_installment_id
+    from public.contract_installments
+    where contract_id = v_empty_contract_id and owner_id = v_owner;
+  if v_original_installment_id is null then
+    raise exception 'Parcela original de 250.00 não foi criada.';
   end if;
 
-  v_expense := public.create_expense(jsonb_build_object(
-    'description', 'Hospedagem do site',
-    'category_id', (v_category ->> 'id')::uuid,
-    'amount', '120.00',
-    'expense_date', v_today,
-    'due_date', v_today + 5,
-    'project_id', null,
-    'contract_id', null,
-    'notes', null
-  ));
-  select count(*) into v_events
-    from public.client_activities
-    where metadata ->> 'expense_id' = v_expense ->> 'id';
-  if v_events <> 0 then raise exception 'Despesa sem vínculo criou atividade.'; end if;
+  begin
+    perform public.replace_contract_installments(v_empty_contract_id, null::jsonb);
+    raise exception 'Parcelas NULL foram aceitas.';
+  exception when others then
+    if sqlerrm = 'Parcelas NULL foram aceitas.' then raise; end if;
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023'
+      or sqlerrm <> 'Parcelas devem ser uma lista.' then
+      raise;
+    end if;
+  end;
+  if not exists (
+    select 1 from public.contract_installments
+    where id = v_original_installment_id
+      and contract_id = v_empty_contract_id and owner_id = v_owner and amount = 250.00
+  ) or (
+    select count(*) from public.contract_installments
+    where contract_id = v_empty_contract_id and owner_id = v_owner
+  ) <> 1 then
+    raise exception 'Parcelas NULL alteraram a parcela preexistente de 250.00.';
+  end if;
 
-  v_linked_expense := public.create_expense(jsonb_build_object(
-    'description', 'Despesa vinculada',
-    'category_id', (v_category ->> 'id')::uuid,
-    'amount', '100.00',
-    'expense_date', v_today,
-    'due_date', v_today + 5,
-    'project_id', v_project_id,
-    'contract_id', v_contract_id,
-    'notes', null
+  v_empty_installments := public.replace_contract_installments(v_empty_contract_id, '[]'::jsonb);
+  if jsonb_array_length(v_empty_installments) <> 0
+    or exists (
+      select 1 from public.contract_installments
+      where contract_id = v_empty_contract_id and owner_id = v_owner
+    ) then
+    raise exception 'Array vazio não removeu todas as parcelas.';
+  end if;
+
+  perform public.replace_contract_installments(v_empty_contract_id, jsonb_build_array(
+    jsonb_build_object('amount', '250.00', 'due_date', v_today + 45, 'notes', null)
   ));
-  select count(*) into v_events
-    from public.client_activities
-    where metadata ->> 'expense_id' = v_linked_expense ->> 'id';
-  if v_events <> 1 then raise exception 'Despesa vinculada não registrou atividade.'; end if;
+  select id into v_original_installment_id
+    from public.contract_installments
+    where contract_id = v_empty_contract_id and owner_id = v_owner;
+  if v_original_installment_id is null then
+    raise exception 'Parcela original de 250.00 não foi recriada.';
+  end if;
 
   begin
-    perform public.create_expense(jsonb_build_object(
-      'description', 'Vínculos incompatíveis',
-      'amount', '10.00',
-      'expense_date', v_today,
-      'project_id', v_project_id,
-      'contract_id', v_other_contract_id
+    perform public.replace_contract_installments(v_empty_contract_id, jsonb_build_array(
+      jsonb_build_object('amount', '250.00', 'due_date', v_today + 45, 'notes', null),
+      jsonb_build_object('amount', 'abc', 'due_date', v_today + 45, 'notes', null)
     ));
-    raise exception 'Projeto e contrato de clientes diferentes foram aceitos.';
+    raise exception 'Lista com parcela válida seguida de inválida foi aceita.';
   exception when others then
+    if sqlerrm = 'Lista com parcela válida seguida de inválida foi aceita.' then raise; end if;
     get stacked diagnostics v_state = returned_sqlstate;
-    if v_state <> '22023' or sqlerrm <> 'Projeto e contrato pertencem a clientes diferentes.' then
+    if v_state <> '22023'
+      or sqlerrm <> 'Cada parcela exige valor positivo com duas casas e vencimento.' then
       raise;
     end if;
   end;
-
-  v_paid := public.pay_expense((v_linked_expense ->> 'id')::uuid, jsonb_build_object(
-    'paid_at', now(),
-    'payment_method', 'pix'
-  ));
-  if (v_paid ->> 'status') <> 'paid' or (v_paid ->> 'paid_at') is null then
-    raise exception 'Despesa não foi marcada como paga.';
+  if not exists (
+    select 1 from public.contract_installments
+    where id = v_original_installment_id
+      and contract_id = v_empty_contract_id and owner_id = v_owner and amount = 250.00
+  ) or (
+    select count(*) from public.contract_installments
+    where contract_id = v_empty_contract_id and owner_id = v_owner
+  ) <> 1 then
+    raise exception 'Lista parcialmente inválida alterou a parcela original de 250.00.';
   end if;
-  v_paid := public.update_expense((v_linked_expense ->> 'id')::uuid, jsonb_build_object(
-    'notes', 'Nota complementar'
-  ));
-  if (v_paid ->> 'notes') <> 'Nota complementar' then raise exception 'Nota da despesa paga não foi salva.'; end if;
-  v_paid := public.update_expense((v_linked_expense ->> 'id')::uuid, '{}'::jsonb);
-  if (v_paid ->> 'notes') <> 'Nota complementar' then
-    raise exception 'update_expense({}) apagou notas de despesa paga.';
+
+  foreach v_invalid_amount in array array[
+    'abc', '1e3', 'NaN', 'Infinity', '1.234', '1000000000000.00'
+  ] loop
+    begin
+      perform public.replace_contract_installments(v_empty_contract_id, jsonb_build_array(
+        jsonb_build_object('amount', '250.00', 'due_date', v_today + 45, 'notes', null),
+        jsonb_build_object('amount', v_invalid_amount, 'due_date', v_today + 45, 'notes', null)
+      ));
+      raise exception 'Parcela com amount textual inválido foi aceita: %.', v_invalid_amount;
+    exception when others then
+      if sqlerrm like 'Parcela com amount textual inválido foi aceita:%' then raise; end if;
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '22023'
+        or sqlerrm <> 'Cada parcela exige valor positivo com duas casas e vencimento.' then
+        raise;
+      end if;
+    end;
+  end loop;
+  if not exists (
+    select 1 from public.contract_installments
+    where id = v_original_installment_id
+      and contract_id = v_empty_contract_id and owner_id = v_owner and amount = 250.00
+  ) or (
+    select count(*) from public.contract_installments
+    where contract_id = v_empty_contract_id and owner_id = v_owner
+  ) <> 1 then
+    raise exception 'Uma parcela inválida alterou a parcela original de 250.00.';
+  end if;
+
+  perform public.cancel_contract(v_empty_contract_id);
+  select total_value into v_sum from public.contracts where id = v_empty_contract_id;
+  if v_sum <> 250.00 then
+    raise exception 'Cancelamento alterou o total do contrato.';
   end if;
 
   begin
-    perform public.update_expense((v_linked_expense ->> 'id')::uuid, jsonb_build_object(
-      'description', 'Alterar paga',
-      'category_id', (v_category ->> 'id')::uuid,
-      'amount', '999.00',
-      'expense_date', v_today,
-      'due_date', v_today + 5,
-      'project_id', v_project_id,
-      'contract_id', v_contract_id,
-      'notes', 'Alteração indevida'
-    ));
-    raise exception 'Despesa paga foi alterada.';
+    perform public.replace_contract_installments(v_empty_contract_id, '[]'::jsonb);
+    raise exception 'Parcelas de contrato cancelado foram alteradas.';
   exception when others then
+    if sqlerrm = 'Parcelas de contrato cancelado foram alteradas.' then raise; end if;
     get stacked diagnostics v_state = returned_sqlstate;
-    if v_state <> '23514' or sqlerrm <> 'Despesa paga ou cancelada só permite atualizar notas.' then
+    if v_state <> '23514'
+      or sqlerrm <> 'Contrato cancelado não pode ter parcelas alteradas.' then
       raise;
     end if;
   end;
-
-  v_pending_expense := public.create_expense(jsonb_build_object(
-    'description', 'Despesa pendente vinculada',
-    'category_id', (v_category ->> 'id')::uuid,
-    'amount', '100.00',
-    'expense_date', v_today,
-    'due_date', v_today + 5,
-    'project_id', v_project_id,
-    'contract_id', v_contract_id,
-    'notes', null
-  ));
-  select count(*) into v_events
-    from public.client_activities
-    where metadata ->> 'expense_id' = v_pending_expense ->> 'id';
-  perform public.update_expense((v_pending_expense ->> 'id')::uuid, jsonb_build_object(
-    'description', 'Despesa pendente vinculada',
-    'category_id', (v_category ->> 'id')::uuid,
-    'amount', '150.00',
-    'expense_date', v_today + 1,
-    'due_date', v_today + 6,
-    'project_id', v_project_id,
-    'contract_id', v_contract_id,
-    'notes', null
-  ));
-  select count(*) into v_events
-    from public.client_activities
-    where metadata ->> 'expense_id' = v_pending_expense ->> 'id';
-  if v_events <> 2 then raise exception 'Alteração financeira da despesa não registrou evento.'; end if;
-
-  perform public.archive_expense_category((v_category ->> 'id')::uuid);
-  begin
-    perform public.create_expense(jsonb_build_object(
-      'description', 'Despesa com categoria arquivada',
-      'category_id', (v_category ->> 'id')::uuid,
-      'amount', '10.00',
-      'expense_date', v_today
-    ));
-    raise exception 'Categoria arquivada foi aceita na criação.';
-  exception when others then
-    get stacked diagnostics v_state = returned_sqlstate;
-    if v_state <> '42501' or sqlerrm <> 'Categoria inválida ou arquivada.' then
-      raise;
-    end if;
-  end;
-  begin
-    perform public.update_expense((v_pending_expense ->> 'id')::uuid, jsonb_build_object(
-      'description', 'Despesa pendente vinculada',
-      'category_id', (v_category ->> 'id')::uuid,
-      'amount', '150.00',
-      'expense_date', v_today + 1,
-      'due_date', v_today + 6,
-      'project_id', v_project_id,
-      'contract_id', v_contract_id,
-      'notes', null
-    ));
-    raise exception 'Categoria arquivada foi aceita na edição.';
-  exception when others then
-    get stacked diagnostics v_state = returned_sqlstate;
-    if v_state <> '42501' or sqlerrm <> 'Categoria inválida ou arquivada.' then
-      raise;
-    end if;
-  end;
-
-  v_unlinked_paid := public.create_expense(jsonb_build_object(
-    'description', 'Despesa paga sem cliente',
-    'amount', '20.00',
-    'expense_date', v_today,
-    'due_date', v_today + 1,
-    'notes', null
-  ));
-  set local timezone = 'Pacific/Kiritimati';
-  perform public.pay_expense((v_unlinked_paid ->> 'id')::uuid, jsonb_build_object(
-    'paid_at', v_today::text,
-    'payment_method', 'pix'
-  ));
-  if (select (paid_at at time zone 'America/Sao_Paulo')::date
-      from public.financial_expenses where id = (v_unlinked_paid ->> 'id')::uuid) <> v_today
-    or (select (paid_at at time zone 'America/Sao_Paulo')::time
-      from public.financial_expenses where id = (v_unlinked_paid ->> 'id')::uuid) <> '00:00:00'::time then
-    raise exception 'paid_at sem offset não foi normalizado em America/Sao_Paulo.';
-  end if;
-
-  set local timezone = 'UTC';
-  v_unlinked_offset := public.create_expense(jsonb_build_object(
-    'description', 'Despesa paga com offset',
-    'amount', '25.00',
-    'expense_date', v_today,
-    'due_date', v_today + 1,
-    'notes', null
-  ));
-  perform public.pay_expense((v_unlinked_offset ->> 'id')::uuid, jsonb_build_object(
-    'paid_at', v_today::text || 'T12:00:00-03:00',
-    'payment_method', 'pix'
-  ));
-  if (select paid_at from public.financial_expenses where id = (v_unlinked_offset ->> 'id')::uuid)
-      <> (v_today::text || 'T15:00:00Z')::timestamptz then
-    raise exception 'paid_at com ISO offset foi reinterpretado no fuso da sessão.';
-  end if;
-
-  v_unlinked_cancelled := public.create_expense(jsonb_build_object(
-    'description', 'Despesa cancelada sem cliente',
-    'amount', '30.00',
-    'expense_date', v_today,
-    'due_date', v_today + 1,
-    'notes', null
-  ));
-  perform public.cancel_expense((v_unlinked_cancelled ->> 'id')::uuid);
-  perform public.update_expense((v_unlinked_cancelled ->> 'id')::uuid, jsonb_build_object(
-    'notes', 'Cancelada com observação'
-  ));
-  v_unlinked_cancelled := public.update_expense(
-    (v_unlinked_cancelled ->> 'id')::uuid, '{}'::jsonb
-  );
-  if (v_unlinked_cancelled ->> 'notes') <> 'Cancelada com observação' then
-    raise exception 'update_expense({}) apagou notas de despesa cancelada.';
-  end if;
-  if (select count(*) from public.client_activities
-      where metadata ->> 'expense_id' in (
-        v_unlinked_paid ->> 'id', v_unlinked_offset ->> 'id', v_unlinked_cancelled ->> 'id'
-      )) <> 0 then
-    raise exception 'Despesa sem vínculo registrou atividade ao pagar/cancelar.';
-  end if;
 
   begin
-    perform public.cancel_expense((v_linked_expense ->> 'id')::uuid);
-    raise exception 'Despesa paga foi cancelada.';
+    perform public.adjust_contract(v_empty_contract_id, 200.00);
+    raise exception 'Total de contrato cancelado foi ajustado.';
   exception when others then
+    if sqlerrm = 'Total de contrato cancelado foi ajustado.' then raise; end if;
     get stacked diagnostics v_state = returned_sqlstate;
-    if v_state <> '23514' or sqlerrm <> 'Somente despesas pendentes podem ser canceladas.' then
+    if v_state <> '23514'
+      or sqlerrm <> 'Contrato cancelado não pode ter o valor ajustado.' then
       raise;
     end if;
   end;
 
-  raise notice 'Contrato SQL de despesas e categorias aprovado.';
+  select total_value into v_sum from public.contracts where id = v_empty_contract_id;
+  if v_sum <> 250.00
+    or not exists (
+      select 1 from public.contract_installments
+      where id = v_original_installment_id
+        and contract_id = v_empty_contract_id and owner_id = v_owner and amount = 250.00
+    )
+    or (
+      select count(*) from public.contract_installments
+      where contract_id = v_empty_contract_id and owner_id = v_owner
+    ) <> 1 then
+    raise exception 'Mutações negadas alteraram o total ou a parcela do contrato cancelado.';
+  end if;
+
+  reset role;
+  raise notice 'Contrato SQL de contratos, parcelas e validação textual aprovado.';
 end
 $$;
 ```
@@ -3773,6 +3780,8 @@ declare
   v_category uuid;
   v_project uuid;
   v_contract uuid;
+  v_project_contract uuid;
+  v_lock_contract_id uuid;
   v_client_id uuid;
 begin
   if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
@@ -3789,13 +3798,37 @@ begin
     raise exception 'Informe descrição, valor e data da despesa.' using errcode = '22023';
   end if;
   v_amount := v_amount_text::numeric(14,2);
+  v_client_id := public.resolve_expense_client_id(v_owner, v_project, v_contract);
+  if v_project is not null then
+    select p.contract_id into v_project_contract
+      from public.projects p
+      where p.id = v_project and p.owner_id = v_owner;
+    if not found then raise exception 'Projeto inválido.' using errcode = '42501'; end if;
+  end if;
+
+  -- Nenhuma linha pode ficar retida esperando uma advisory: cliente antes dos contratos.
+  if v_client_id is not null then
+    perform pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended(v_owner::text || ':clients', 0)
+    );
+  end if;
+  for v_lock_contract_id in
+    select distinct c.contract_id
+      from (values (v_contract), (v_project_contract)) as c(contract_id)
+      where c.contract_id is not null
+      order by c.contract_id
+  loop
+    perform pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended(v_owner::text || ':contract:' || v_lock_contract_id::text, 0)
+    );
+  end loop;
+
   if v_category is not null then
     perform c.id from public.expense_categories c
       where c.id = v_category and c.owner_id = v_owner and c.archived_at is null
       for update;
     if not found then raise exception 'Categoria inválida ou arquivada.' using errcode = '42501'; end if;
   end if;
-  v_client_id := public.resolve_expense_client_id(v_owner, v_project, v_contract);
 
   insert into public.financial_expenses (
     owner_id, description, category_id, amount, expense_date, due_date,
@@ -3835,6 +3868,8 @@ declare
   v_category uuid;
   v_project uuid;
   v_contract uuid;
+  v_project_contract uuid;
+  v_lock_contract_id uuid;
   v_client_id uuid;
   v_description text;
   v_expense_date date;
@@ -3847,10 +3882,61 @@ begin
   end if;
   select * into v_expense
     from public.financial_expenses
+    where id = p_expense_id and owner_id = v_owner;
+  if not found then raise exception 'Despesa não encontrada ou acesso negado.' using errcode = '42501'; end if;
+
+  if v_expense.status = 'pending' then
+    v_amount_text := nullif(pg_catalog.btrim(p_payload ->> 'amount'), '');
+    v_category := nullif(p_payload ->> 'category_id', '')::uuid;
+    v_project := nullif(p_payload ->> 'project_id', '')::uuid;
+    v_contract := nullif(p_payload ->> 'contract_id', '')::uuid;
+    v_description := pg_catalog.btrim(p_payload ->> 'description');
+    v_expense_date := nullif(p_payload ->> 'expense_date', '')::date;
+    v_due_date := nullif(p_payload ->> 'due_date', '')::date;
+    if nullif(v_description, '') is null or v_amount_text is null
+      or v_amount_text !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$' or v_expense_date is null then
+      raise exception 'Informe descrição e valor válidos.' using errcode = '22023';
+    end if;
+    v_amount := v_amount_text::numeric(14,2);
+    v_client_id := public.resolve_expense_client_id(v_owner, v_project, v_contract);
+    if v_project is not null then
+      select p.contract_id into v_project_contract
+        from public.projects p
+        where p.id = v_project and p.owner_id = v_owner;
+      if not found then raise exception 'Projeto inválido.' using errcode = '42501'; end if;
+    end if;
+
+    -- A edição de vínculos segue a mesma ordem cliente → contrato(s) → linhas da criação.
+    if v_client_id is not null then
+      perform pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(v_owner::text || ':clients', 0)
+      );
+    end if;
+    for v_lock_contract_id in
+      select distinct c.contract_id
+        from (values (v_contract), (v_project_contract)) as c(contract_id)
+        where c.contract_id is not null
+        order by c.contract_id
+    loop
+      perform pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(v_owner::text || ':contract:' || v_lock_contract_id::text, 0)
+      );
+    end loop;
+
+    if v_category is not null then
+      perform c.id from public.expense_categories c
+        where c.id = v_category and c.owner_id = v_owner and c.archived_at is null
+        for update;
+      if not found then raise exception 'Categoria inválida ou arquivada.' using errcode = '42501'; end if;
+    end if;
+  end if;
+
+  -- A releitura depois de qualquer espera reaplica a imutabilidade ao estado mais recente.
+  select * into v_expense
+    from public.financial_expenses
     where id = p_expense_id and owner_id = v_owner
     for update;
   if not found then raise exception 'Despesa não encontrada ou acesso negado.' using errcode = '42501'; end if;
-
   if v_expense.status <> 'pending' then
     if exists (select 1 from jsonb_object_keys(p_payload) where key <> 'notes') then
       raise exception 'Despesa paga ou cancelada só permite atualizar notas.' using errcode = '23514';
@@ -3865,25 +3951,6 @@ begin
     return to_jsonb(v_expense);
   end if;
 
-  v_amount_text := nullif(pg_catalog.btrim(p_payload ->> 'amount'), '');
-  v_category := nullif(p_payload ->> 'category_id', '')::uuid;
-  v_project := nullif(p_payload ->> 'project_id', '')::uuid;
-  v_contract := nullif(p_payload ->> 'contract_id', '')::uuid;
-  v_description := pg_catalog.btrim(p_payload ->> 'description');
-  v_expense_date := nullif(p_payload ->> 'expense_date', '')::date;
-  v_due_date := nullif(p_payload ->> 'due_date', '')::date;
-  if nullif(v_description, '') is null or v_amount_text is null
-    or v_amount_text !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$' or v_expense_date is null then
-    raise exception 'Informe descrição e valor válidos.' using errcode = '22023';
-  end if;
-  v_amount := v_amount_text::numeric(14,2);
-  if v_category is not null then
-    perform c.id from public.expense_categories c
-      where c.id = v_category and c.owner_id = v_owner and c.archived_at is null
-      for update;
-    if not found then raise exception 'Categoria inválida ou arquivada.' using errcode = '42501'; end if;
-  end if;
-  v_client_id := public.resolve_expense_client_id(v_owner, v_project, v_contract);
   v_before := to_jsonb(v_expense);
   v_changed := v_description is distinct from v_expense.description
     or v_category is distinct from v_expense.category_id
@@ -4040,11 +4107,11 @@ grant execute on function public.cancel_expense(uuid) to authenticated;
 - [ ] **Etapa 4: Revisar invariantes de despesa**
 
 Comando: `git diff --check`
-Esperado: categoria única por proprietário/nome em minúsculas; criação/edição pendente travam a categoria ativa `FOR UPDATE` antes de validar vínculos do proprietário; projeto e contrato devem apontar para o mesmo cliente; `update_expense({})` preserva notas de despesa paga/cancelada e somente uma chave `notes` explícita as altera; `paid_at` sem offset é interpretado em `America/Sao_Paulo` e ISO com offset é preservado; evento financeiro só é gravado com cliente resolvido; o helper não cria locks inversos; o harness prova `create_expense` contra os locks de `set_project_status` e a direção inversa contra os locks FK da despesa, ambas com `55P03`; não existe RPC de exclusão.
+Esperado: categoria única por proprietário/nome em minúsculas; criação/edição pendente resolvem os vínculos sem lock, adquirem `:clients` e depois todas as advisories `:contract:<id>` aplicáveis em ordem UUID antes de travar categoria/despesa ou disparar FKs; projeto e contrato devem apontar para o mesmo cliente; `update_expense` relê a despesa após a espera e, se ela foi paga/cancelada concorrentemente, aplica somente a regra de notas ao estado mais recente; `update_expense({})` preserva notas de despesa paga/cancelada e somente uma chave `notes` explícita as altera; `paid_at` sem offset é interpretado em `America/Sao_Paulo` e ISO com offset é preservado; evento financeiro só é gravado com cliente resolvido; o helper não cria locks inversos; o harness separa advisories isoladas, FKs diretas de `financial_expenses` sem `client_activities` e fluxo end-to-end; as direções de bloqueio exigem exclusivamente `55P03`, nunca `40P01`; não existe RPC de exclusão.
 
 - [ ] **Etapa 5: Provar serialização entre `set_project_status` e despesa vinculada**
 
-Execute o bloco abaixo **somente em um banco descartável de teste**, após as migrations 0001–0009 e com `dblink` disponível. Nunca execute no projeto Supabase de produção. Assim como no harness anterior, a conexão remota usa o socket local e depende da autenticação configurada no banco descartável. O harness cria e remove somente o usuário sintético de ID reservado `00000000-0000-4000-8000-000000000201`; não consulta, altera nem remove usuários reais. O fixture é commitado para que as duas sessões o vejam; em seguida, locks já confirmados são usados em probes determinísticos com `lock_timeout`. `set_project_status(project_id,status)` adquire `:contract:<id>` antes de travar projeto e contrato; a despesa criada carrega ambos os vínculos. O teste cobre a criação da despesa durante o status, a criação normal após a liberação e a direção inversa contra os locks FK; os dois probes de bloqueio esperam `55P03`, sem loops, `pg_sleep`, `psql` ou comandos meta. O bloco de exceção cobre também falhas na conexão e na criação do usuário sintético. Rollback, cleanup dos fixtures, cleanup do usuário sintético e disconnect são tentados individualmente nos caminhos normal e de exceção.
+Execute o bloco abaixo **somente em um banco descartável de teste**, após as migrations 0001–0009 e com `dblink` disponível. Nunca execute no projeto Supabase de produção. Assim como no harness anterior, a conexão remota usa o socket local e depende da autenticação configurada no banco descartável. O harness cria e remove somente o usuário sintético de ID reservado `00000000-0000-4000-8000-000000000201`; não consulta, altera nem remove usuários reais. O fixture é commitado para que as duas sessões o vejam. Os probes A retêm isoladamente `:clients` ou `:contract:<id>` e exigem `55P03` em `create_expense`; os probes B usam inserts diretos privilegiados em `financial_expenses`, sem `client_activities`, com casos separados de projeto e contrato — na direção direta, `FOR UPDATE` remoto conflita com `FOR KEY SHARE` da FK, e na inversa o INSERT local retém `KEY SHARE` contra o `FOR UPDATE` funcional de `set_project_status`; o fluxo C confirma `create_expense` com os dois vínculos após liberar as advisories. Nenhum probe aceita `40P01`; não há loops ou `pg_sleep`. O bloco de exceção cobre também falhas na conexão e na criação do usuário sintético. No caminho normal, o harness tenta reconectar quando as fixtures já foram commitadas, executa rollback/cleanup/delete/disconnect sem suprimir erros como NOTICE e verifica ausência do cliente e do usuário sintético; no caminho de exceção, preserva o erro original e mantém cleanup best-effort.
 
 ```sql
 create extension if not exists dblink;
@@ -4061,6 +4128,7 @@ declare
   v_client jsonb;
   v_project jsonb;
   v_expense jsonb;
+  v_direct_expense_id uuid;
   v_result text;
   v_cleanup_sql text;
   v_user_cleanup_sql text := $cleanup$
@@ -4072,18 +4140,18 @@ begin
   begin
     v_owner := '00000000-0000-4000-8000-000000000201'::uuid;
     perform dblink_connect(v_conn, format('dbname=%L user=%L', current_database(), current_user));
-  perform dblink_exec(v_conn, $user$
-    insert into auth.users (
-      id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
-      raw_app_meta_data, raw_user_meta_data, created_at, updated_at
-    ) values (
-      '00000000-0000-4000-8000-000000000201',
-      '00000000-0000-0000-0000-000000000000',
-      'authenticated', 'authenticated', 'finance-project-expense@example.test', '', now(),
-      '{"provider":"email","providers":["email"]}'::jsonb,
-      '{"full_name":"Finance Project Expense Synthetic"}'::jsonb, now(), now()
-    ) on conflict (id) do nothing;
-  $user$);
+    perform dblink_exec(v_conn, $user$
+      insert into auth.users (
+        id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+        raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+      ) values (
+        '00000000-0000-4000-8000-000000000201',
+        '00000000-0000-0000-0000-000000000000',
+        'authenticated', 'authenticated', 'finance-project-expense@example.test', '', now(),
+        '{"provider":"email","providers":["email"]}'::jsonb,
+        '{"full_name":"Finance Project Expense Synthetic"}'::jsonb, now(), now()
+      ) on conflict (id) do nothing;
+    $user$);
 
     perform dblink_exec(v_conn, 'begin');
     perform dblink_exec(v_conn, 'set local role authenticated');
@@ -4125,38 +4193,164 @@ begin
     perform dblink_exec(v_conn, 'commit');
     v_setup_committed := true;
 
-    -- Cancelamento segue a ordem advisory :contract:<id> → projeto → contrato.
-    perform dblink_exec(v_conn, 'begin');
-    perform dblink_exec(v_conn, 'set local role authenticated');
-    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
-    perform dblink_exec(v_conn, format(
-      'select public.set_project_status(%L::uuid, ''cancelled'')', v_project_id::text
-    ));
+    -- A. Advisories isoladas de create_expense: somente 55P03 pode aprovar cada probe.
+    v_payload := jsonb_build_object(
+      'description', 'Despesa sob advisory isolada', 'category_id', null,
+      'amount', '10.00', 'expense_date', v_today, 'due_date', null,
+      'project_id', v_project_id, 'contract_id', v_contract_id, 'notes', null
+    );
 
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('
+      || quote_literal(v_owner::text || ':clients') || ', 0))');
+    select dblink_eval(v_conn, 'select count(*) from pg_catalog.pg_locks'
+      || ' where pid = pg_catalog.pg_backend_pid() and locktype = ''advisory'' and granted') into v_result;
+    if v_result <> '1' then raise exception 'O probe de advisory de cliente mantém locks extras.'; end if;
     perform set_config('request.jwt.claim.sub', v_owner::text, true);
     set local role authenticated;
     set local lock_timeout = '1s';
     begin
-      perform public.create_expense(jsonb_build_object(
-        'description', 'Despesa durante set_project_status', 'category_id', null,
-        'amount', '10.00', 'expense_date', v_today, 'due_date', null,
-        'project_id', v_project_id, 'contract_id', v_contract_id, 'notes', null
+      perform public.create_expense(v_payload);
+      raise exception 'create_expense ignorou a advisory isolada de cliente.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then
+        reset role;
+        set local lock_timeout = 0;
+        raise;
+      end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+    perform dblink_exec(v_conn, 'rollback');
+
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('
+      || quote_literal(v_owner::text || ':contract:' || v_contract_id::text) || ', 0))');
+    select dblink_eval(v_conn, 'select count(*) from pg_catalog.pg_locks'
+      || ' where pid = pg_catalog.pg_backend_pid() and locktype = ''advisory'' and granted') into v_result;
+    if v_result <> '1' then raise exception 'O probe de advisory de contrato mantém locks extras.'; end if;
+    perform set_config('request.jwt.claim.sub', v_owner::text, true);
+    set local role authenticated;
+    set local lock_timeout = '1s';
+    begin
+      perform public.create_expense(v_payload);
+      raise exception 'create_expense ignorou a advisory isolada de contrato.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then
+        reset role;
+        set local lock_timeout = 0;
+        raise;
+      end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+    perform dblink_exec(v_conn, 'rollback');
+
+    -- B. FKs diretas de financial_expenses, sem atividades e em casos separados.
+    -- Direto: FOR UPDATE remoto ↔ KEY SHARE da FK; inverso: KEY SHARE local ↔ FOR UPDATE funcional da RPC.
+    -- B1. Somente project_id: lock remoto direto e KEY SHARE local na direção inversa.
+    perform dblink_exec(v_conn, 'rollback');
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, format(
+      'select id from public.projects where id = %L::uuid and owner_id = %L::uuid for update',
+      v_project_id::text, v_owner::text
+    ));
+    set local lock_timeout = '1s';
+    begin
+      insert into public.financial_expenses (
+        owner_id, description, amount, expense_date, project_id, contract_id
+      ) values (
+        v_owner, 'FK direta somente de projeto', 10.00, v_today, v_project_id, null
+      );
+      raise exception 'A FK direta de projeto não bloqueou contra FOR UPDATE.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then
+        set local lock_timeout = 0;
+        raise;
+      end if;
+    end;
+    set local lock_timeout = 0;
+    perform dblink_exec(v_conn, 'rollback');
+
+    insert into public.financial_expenses (
+      owner_id, description, amount, expense_date, project_id, contract_id
+    ) values (
+      v_owner, 'FK inversa somente de projeto', 10.00, v_today, v_project_id, null
+    ) returning id into v_direct_expense_id;
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    perform dblink_exec(v_conn, 'set local lock_timeout = ''1s''');
+    begin
+      perform dblink_exec(v_conn, format(
+        'select public.set_project_status(%L::uuid, ''cancelled'')', v_project_id::text
       ));
-      raise exception 'Despesa vinculada ignorou os locks de set_project_status.';
+      raise exception 'set_project_status ignorou a FK direta de projeto.';
     exception when others then
       get stacked diagnostics v_state = returned_sqlstate;
       if v_state <> '55P03' then raise; end if;
     end;
-    reset role;
-    set local lock_timeout = 0;
+    perform dblink_exec(v_conn, 'rollback');
+    delete from public.financial_expenses where id = v_direct_expense_id;
+    if not found then raise exception 'A fixture da FK inversa de projeto não foi removida.'; end if;
 
-    -- Depois do commit do status, a mesma despesa deve ser criada normalmente.
-    perform dblink_exec(v_conn, 'commit');
+    -- B2. Somente contract_id: lock remoto direto e KEY SHARE local na direção inversa.
+    perform dblink_exec(v_conn, 'rollback');
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, format(
+      'select id from public.contracts where id = %L::uuid and owner_id = %L::uuid for update',
+      v_contract_id::text, v_owner::text
+    ));
+    set local lock_timeout = '1s';
+    begin
+      insert into public.financial_expenses (
+        owner_id, description, amount, expense_date, project_id, contract_id
+      ) values (
+        v_owner, 'FK direta somente de contrato', 10.00, v_today, null, v_contract_id
+      );
+      raise exception 'A FK direta de contrato não bloqueou contra FOR UPDATE.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then
+        set local lock_timeout = 0;
+        raise;
+      end if;
+    end;
+    set local lock_timeout = 0;
+    perform dblink_exec(v_conn, 'rollback');
+
+    insert into public.financial_expenses (
+      owner_id, description, amount, expense_date, project_id, contract_id
+    ) values (
+      v_owner, 'FK inversa somente de contrato', 10.00, v_today, null, v_contract_id
+    ) returning id into v_direct_expense_id;
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    perform dblink_exec(v_conn, 'set local lock_timeout = ''1s''');
+    begin
+      perform dblink_exec(v_conn, format(
+        'select public.set_project_status(%L::uuid, ''cancelled'')', v_project_id::text
+      ));
+      raise exception 'set_project_status ignorou a FK direta de contrato.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+    perform dblink_exec(v_conn, 'rollback');
+    delete from public.financial_expenses where id = v_direct_expense_id;
+    if not found then raise exception 'A fixture da FK inversa de contrato não foi removida.'; end if;
+
+    -- C. Fluxo end-to-end depois da liberação das advisories.
+    perform dblink_exec(v_conn, 'rollback');
     perform dblink_exec(v_conn, 'begin');
     perform dblink_exec(v_conn, 'set local role authenticated');
     perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
     v_payload := jsonb_build_object(
-      'description', 'Despesa após set_project_status', 'category_id', null,
+      'description', 'Despesa após liberação das advisories', 'category_id', null,
       'amount', '10.00', 'expense_date', v_today, 'due_date', null,
       'project_id', v_project_id, 'contract_id', v_contract_id, 'notes', null
     );
@@ -4164,23 +4358,23 @@ begin
     v_expense := v_result::jsonb;
     if (v_expense ->> 'project_id') is distinct from v_project_id::text
       or (v_expense ->> 'contract_id') is distinct from v_contract_id::text then
-      raise exception 'Despesa não preservou os dois vínculos após a liberação do status.';
+      raise exception 'Despesa não preservou os dois vínculos no fluxo end-to-end.';
     end if;
-
-    -- A direção inversa também serializa: o INSERT retém KEY SHARE em projeto/contrato.
-    perform set_config('request.jwt.claim.sub', v_owner::text, true);
-    set local role authenticated;
-    set local lock_timeout = '1s';
-    begin
-      perform public.set_project_status(v_project_id, 'not_started');
-      raise exception 'set_project_status ignorou os locks FK da despesa vinculada.';
-    exception when others then
-      get stacked diagnostics v_state = returned_sqlstate;
-      if v_state <> '55P03' then raise; end if;
-    end;
-    reset role;
-    set local lock_timeout = 0;
   exception when others then
+    if v_direct_expense_id is not null then
+      begin
+        delete from public.financial_expenses where id = v_direct_expense_id;
+      exception when others then
+        raise notice 'Falha na remoção da fixture FK local: %', sqlerrm;
+      end;
+    end if;
+    if v_setup_committed and v_conn <> any(dblink_get_connections()) then
+      begin
+        perform dblink_connect(v_conn, format('dbname=%L user=%L', current_database(), current_user));
+      exception when others then
+        raise notice 'Falha na reconexão dblink: %', sqlerrm;
+      end;
+    end if;
     if v_conn = any(dblink_get_connections()) then
       begin
         perform dblink_exec(v_conn, 'rollback');
@@ -4208,34 +4402,28 @@ begin
     raise;
   end;
 
-  if v_conn = any(dblink_get_connections()) then
-    begin
-      perform dblink_exec(v_conn, 'rollback');
-    exception when others then
-      raise notice 'Falha no rollback dblink: %', sqlerrm;
-    end;
-    if v_setup_committed and v_cleanup_sql is not null then
-      begin
-        perform dblink_exec(v_conn, v_cleanup_sql);
-      exception when others then
-        raise notice 'Falha no cleanup dblink: %', sqlerrm;
-      end;
-    end if;
-    begin
-      perform dblink_exec(v_conn, v_user_cleanup_sql);
-    exception when others then
-      raise notice 'Falha no cleanup do usuário sintético: %', sqlerrm;
-    end;
-    begin
-      perform dblink_disconnect(v_conn);
-    exception when others then
-      raise notice 'Falha no disconnect dblink: %', sqlerrm;
-    end;
+  if v_setup_committed and v_conn <> any(dblink_get_connections()) then
+    perform dblink_connect(v_conn, format('dbname=%L user=%L', current_database(), current_user));
   end if;
-  raise notice 'Serialização entre set_project_status e locks FK de despesa vinculada aprovada nas duas direções.';
+  if v_conn = any(dblink_get_connections()) then
+    perform dblink_exec(v_conn, 'rollback');
+    if v_setup_committed and v_cleanup_sql is not null then
+      perform dblink_exec(v_conn, v_cleanup_sql);
+    end if;
+    perform dblink_exec(v_conn, v_user_cleanup_sql);
+    perform dblink_disconnect(v_conn);
+  end if;
+  if exists (select 1 from public.clients where id = v_client_id) then
+    raise exception 'Cleanup normal deixou cliente sintético.';
+  end if;
+  if exists (
+    select 1 from auth.users where id = '00000000-0000-4000-8000-000000000201'::uuid
+  ) then
+    raise exception 'Cleanup normal deixou usuário sintético.';
+  end if;
+  raise notice 'Advisories isoladas, FKs diretas de despesa e fluxo end-to-end aprovados.';
 end
 $$;
-
 ```
 
 - [ ] **Etapa 6: Criar commit**
