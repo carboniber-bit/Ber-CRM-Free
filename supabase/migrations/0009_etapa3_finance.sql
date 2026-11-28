@@ -702,4 +702,252 @@ $$;
 revoke all on function public.update_client(uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.update_client(uuid, jsonb) to authenticated;
 
+create or replace function public.record_payment(p_payload jsonb)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_client_id uuid;
+  v_contract_id uuid;
+  v_key uuid;
+  v_type text;
+  v_amount numeric;
+  v_amount_text text;
+  v_received_at timestamptz;
+  v_related_id uuid;
+  v_payment public.financial_payments;
+  v_related public.financial_payments;
+  v_contract public.contracts;
+  v_net numeric;
+  v_related_refunded numeric;
+  v_installment_count int;
+  v_allocation_sum numeric;
+  v_allocation jsonb;
+  v_installment public.contract_installments;
+  v_installment_net numeric;
+  v_related_allocation numeric;
+  v_related_refund_allocation numeric;
+  v_allocation_amount numeric;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if p_payload is null or jsonb_typeof(p_payload) <> 'object' then
+    raise exception 'Dados do pagamento inválidos.' using errcode = '22023';
+  end if;
+  v_key := (p_payload ->> 'idempotency_key')::uuid;
+  if v_key is null then raise exception 'Chave de idempotência inválida.' using errcode = '22023'; end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(v_owner::text || ':payment:' || v_key::text, 0)
+  );
+  select * into v_payment
+    from public.financial_payments
+    where owner_id = v_owner and idempotency_key = v_key;
+  if found then
+    return to_jsonb(v_payment) || jsonb_build_object(
+      'allocations', coalesce((
+        select jsonb_agg(to_jsonb(a) order by a.created_at, a.id)
+        from public.financial_payment_allocations a
+        where a.payment_id = v_payment.id and a.owner_id = v_owner
+      ), '[]'::jsonb),
+      'already_existed', true
+    );
+  end if;
+
+  v_contract_id := (p_payload ->> 'contract_id')::uuid;
+  v_type := p_payload ->> 'type';
+  v_amount_text := nullif(pg_catalog.btrim(p_payload ->> 'amount'), '');
+  v_received_at := (p_payload ->> 'received_at')::timestamptz;
+  v_related_id := nullif(p_payload ->> 'related_payment_id', '')::uuid;
+  if v_contract_id is null or v_type not in ('receipt','refund')
+    or v_amount_text is null or v_amount_text !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
+    or v_amount_text ~ '^0+(\.0{1,2})?$' or v_received_at is null then
+    raise exception 'Dados do pagamento inválidos.' using errcode = '22023';
+  end if;
+  v_amount := v_amount_text::numeric(14,2);
+  if v_type = 'receipt' and v_related_id is not null then
+    raise exception 'Recebimento não pode ter pagamento relacionado.' using errcode = '22023';
+  end if;
+  if v_type = 'refund' and v_related_id is null then
+    raise exception 'Estorno exige o recebimento original.' using errcode = '22023';
+  end if;
+  if p_payload -> 'allocations' is not null and jsonb_typeof(p_payload -> 'allocations') <> 'array' then
+    raise exception 'Alocações devem ser uma lista.' using errcode = '22023';
+  end if;
+  if exists (
+    select 1
+    from jsonb_array_elements(coalesce(p_payload -> 'allocations', '[]'::jsonb)) as a(value)
+    where jsonb_typeof(a.value) <> 'object'
+      or nullif(a.value ->> 'amount', '') is null
+      or (a.value ->> 'amount') !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
+      or (a.value ->> 'amount') ~ '^0+(\.0{1,2})?$'
+      or nullif(a.value ->> 'installment_id', '') is null
+  ) then
+    raise exception 'Alocação inválida.' using errcode = '22023';
+  end if;
+
+  -- A leitura sem lock descobre o cliente; nenhuma linha fica retida enquanto se espera outra advisory.
+  select * into v_contract
+    from public.contracts
+    where id = v_contract_id and owner_id = v_owner;
+  if not found then raise exception 'Contrato não encontrado ou acesso negado.' using errcode = '42501'; end if;
+  v_client_id := v_contract.client_id;
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(v_owner::text || ':clients', 0)
+  );
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(v_owner::text || ':contract:' || v_contract_id::text, 0)
+  );
+  select * into v_contract
+    from public.contracts
+    where id = v_contract_id and owner_id = v_owner
+    for update;
+  if not found then raise exception 'Contrato não encontrado ou acesso negado.' using errcode = '42501'; end if;
+  if v_type = 'receipt' and v_contract.status <> 'active' then
+    raise exception 'Não é possível receber em contrato cancelado.' using errcode = '23514';
+  end if;
+  select coalesce(sum(case when p.type = 'receipt' then p.amount else -p.amount end), 0)
+    into v_net
+    from public.financial_payments p
+    where p.contract_id = v_contract_id and p.owner_id = v_owner;
+
+  if v_type = 'receipt' then
+    if v_net + v_amount > v_contract.total_value then
+      raise exception 'O recebimento excede o saldo contratado.' using errcode = '23514';
+    end if;
+  else
+    select * into v_related
+      from public.financial_payments p
+      where p.id = v_related_id and p.contract_id = v_contract_id
+        and p.owner_id = v_owner and p.type = 'receipt'
+      for update;
+    if not found then raise exception 'Recebimento original não encontrado.' using errcode = '42501'; end if;
+    select coalesce(sum(p.amount), 0) into v_related_refunded
+      from public.financial_payments p
+      where p.owner_id = v_owner and p.related_payment_id = v_related.id and p.type = 'refund';
+    if v_related_refunded + v_amount > v_related.amount then
+      raise exception 'O estorno excede o recebimento original.' using errcode = '23514';
+    end if;
+    if v_net - v_amount < 0 then
+      raise exception 'O estorno tornaria o recebido líquido negativo.' using errcode = '23514';
+    end if;
+  end if;
+
+  select count(*) into v_installment_count
+    from public.contract_installments
+    where contract_id = v_contract_id and owner_id = v_owner;
+  select coalesce(sum((value ->> 'amount')::numeric), 0) into v_allocation_sum
+    from jsonb_array_elements(coalesce(p_payload -> 'allocations', '[]'::jsonb));
+
+  if v_installment_count > 0 then
+    if v_allocation_sum <> v_amount then
+      raise exception 'A soma das alocações deve ser igual ao valor do pagamento.' using errcode = '23514';
+    end if;
+    if exists (
+      select 1
+      from jsonb_array_elements(coalesce(p_payload -> 'allocations','[]'::jsonb)) as a(value)
+      group by a.value ->> 'installment_id'
+      having count(*) > 1
+    ) then
+      raise exception 'Há parcelas duplicadas nas alocações.' using errcode = '23514';
+    end if;
+
+    for v_allocation in
+      select value from jsonb_array_elements(coalesce(p_payload -> 'allocations', '[]'::jsonb))
+    loop
+      v_allocation_amount := (v_allocation ->> 'amount')::numeric;
+      select * into v_installment
+        from public.contract_installments i
+        where i.id = (v_allocation ->> 'installment_id')::uuid
+          and i.contract_id = v_contract_id and i.owner_id = v_owner
+        for update;
+      if not found then raise exception 'Parcela não encontrada neste contrato.' using errcode = '42501'; end if;
+      select coalesce(sum(case when p.type = 'receipt' then a.amount else -a.amount end), 0)
+        into v_installment_net
+        from public.financial_payment_allocations a
+        join public.financial_payments p on p.id = a.payment_id
+        where a.installment_id = v_installment.id and a.owner_id = v_owner;
+
+      if v_type = 'receipt' then
+        if v_installment_net + v_allocation_amount > v_installment.amount then
+          raise exception 'A alocação excede o saldo da parcela.' using errcode = '23514';
+        end if;
+      else
+        select coalesce(sum(a.amount), 0) into v_related_allocation
+          from public.financial_payment_allocations a
+          where a.payment_id = v_related.id
+            and a.installment_id = v_installment.id and a.owner_id = v_owner;
+        select coalesce(sum(a.amount), 0) into v_related_refund_allocation
+          from public.financial_payment_allocations a
+          join public.financial_payments p on p.id = a.payment_id
+          where p.type = 'refund' and p.related_payment_id = v_related.id
+            and a.installment_id = v_installment.id and a.owner_id = v_owner;
+        if v_related_allocation = 0
+          or v_allocation_amount > v_related_allocation - v_related_refund_allocation
+          or v_allocation_amount > v_installment_net then
+          raise exception 'O estorno excede o valor alocado à parcela.' using errcode = '23514';
+        end if;
+      end if;
+    end loop;
+  elsif coalesce(jsonb_array_length(coalesce(p_payload -> 'allocations', '[]'::jsonb)), 0) <> 0 then
+    raise exception 'Contrato sem parcelas não aceita alocações.' using errcode = '23514';
+  end if;
+
+  insert into public.financial_payments (
+    owner_id, contract_id, idempotency_key, related_payment_id, type, amount,
+    received_at, payment_method, notes
+  ) values (
+    v_owner, v_contract_id, v_key, v_related_id, v_type, v_amount, v_received_at,
+    nullif(pg_catalog.btrim(p_payload ->> 'payment_method'), ''), nullif(p_payload ->> 'notes', '')
+  ) on conflict (idempotency_key) do nothing
+  returning * into v_payment;
+
+  if not found then
+    select * into v_payment
+      from public.financial_payments
+      where owner_id = v_owner and idempotency_key = v_key;
+    if not found then
+      raise exception 'Chave de idempotência já utilizada.' using errcode = '23505';
+    end if;
+    return to_jsonb(v_payment) || jsonb_build_object(
+      'allocations', coalesce((
+        select jsonb_agg(to_jsonb(a) order by a.created_at, a.id)
+        from public.financial_payment_allocations a
+        where a.payment_id = v_payment.id and a.owner_id = v_owner
+      ), '[]'::jsonb),
+      'already_existed', true
+    );
+  end if;
+
+  insert into public.financial_payment_allocations (
+    owner_id, contract_id, payment_id, installment_id, amount
+  )
+  select v_owner, v_contract_id, v_payment.id,
+    (value ->> 'installment_id')::uuid, (value ->> 'amount')::numeric
+  from jsonb_array_elements(coalesce(p_payload -> 'allocations', '[]'::jsonb));
+
+  insert into public.client_activities (
+    owner_id, client_id, contract_id, type, description, metadata
+  ) values (
+    v_owner, v_contract.client_id, v_contract_id, 'financial',
+    case when v_type = 'receipt' then 'Recebimento registrado.' else 'Estorno registrado.' end,
+    jsonb_build_object('payment_id', v_payment.id, 'amount', v_amount, 'payment_type', v_type)
+  );
+  return to_jsonb(v_payment) || jsonb_build_object(
+    'allocations', coalesce((
+      select jsonb_agg(to_jsonb(a) order by a.created_at, a.id)
+      from public.financial_payment_allocations a
+      where a.payment_id = v_payment.id and a.owner_id = v_owner
+    ), '[]'::jsonb),
+    'already_existed', false
+  );
+end;
+$$;
+
+revoke all on function public.record_payment(jsonb) from public, anon, authenticated;
+grant execute on function public.record_payment(jsonb) to authenticated;
+
 commit;

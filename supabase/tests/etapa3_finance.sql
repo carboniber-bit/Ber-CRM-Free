@@ -513,4 +513,906 @@ begin
 end
 $$;
 
+do $$
+declare
+  v_owner uuid;
+  v_other uuid;
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_client jsonb;
+  v_other_client jsonb;
+  v_contract_id uuid;
+  v_other_contract_id uuid;
+  v_installment_ids uuid[];
+  v_payment jsonb;
+  v_repeat jsonb;
+  v_refund jsonb;
+  v_count int;
+  v_net numeric;
+  v_total numeric;
+  v_last_amount numeric;
+  v_state text;
+begin
+  select id into v_owner from auth.users where id = '00000000-0000-4000-8000-000000000001';
+  select id into v_other from auth.users where id = '00000000-0000-4000-8000-000000000002';
+  if v_owner is null or v_other is null then raise exception 'Fixtures de auth.users não foram criadas.'; end if;
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  set local role authenticated;
+  v_client := public.create_client(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'name', 'Cliente de pagamento',
+    'service', 'Site',
+    'total_value', '1000.00',
+    'contracted_at', v_today
+  ));
+  v_contract_id := ((v_client ->> 'contract')::jsonb ->> 'id')::uuid;
+  perform public.replace_contract_installments(v_contract_id, jsonb_build_array(
+    jsonb_build_object('amount', '600.00', 'due_date', v_today + 7, 'notes', null),
+    jsonb_build_object('amount', '400.00', 'due_date', v_today + 30, 'notes', null)
+  ));
+  select array_agg(id order by position) into v_installment_ids
+    from public.contract_installments
+    where contract_id = v_contract_id;
+
+  v_payment := public.record_payment(jsonb_build_object(
+    'contract_id', v_contract_id,
+    'idempotency_key', gen_random_uuid(),
+    'type', 'receipt',
+    'amount', '300.00',
+    'received_at', now(),
+    'payment_method', 'pix',
+    'notes', 'Entrada',
+    'related_payment_id', null,
+    'allocations', jsonb_build_array(
+      jsonb_build_object('installment_id', v_installment_ids[1], 'amount', '200.00'),
+      jsonb_build_object('installment_id', v_installment_ids[2], 'amount', '100.00')
+    )
+  ));
+  v_repeat := public.record_payment(jsonb_build_object(
+    'contract_id', v_contract_id,
+    'idempotency_key', v_payment ->> 'idempotency_key',
+    'type', 'receipt',
+    'amount', '999.00',
+    'received_at', now(),
+    'payment_method', 'cartao',
+    'notes', 'Different',
+    'related_payment_id', null,
+    'allocations', '[]'::jsonb
+  ));
+  if (v_payment ->> 'id') is distinct from (v_repeat ->> 'id')
+    or (v_repeat ->> 'already_existed') is distinct from 'true' then
+    raise exception 'Pagamento idempotente não retornou o existente.';
+  end if;
+  select count(*) into v_count
+    from public.financial_payments
+    where contract_id = v_contract_id;
+  if v_count <> 1 then raise exception 'Pagamento duplicado.'; end if;
+
+  v_refund := public.record_payment(jsonb_build_object(
+    'contract_id', v_contract_id,
+    'idempotency_key', gen_random_uuid(),
+    'type', 'refund',
+    'amount', '50.00',
+    'received_at', now(),
+    'payment_method', 'pix',
+    'notes', 'Estorno',
+    'related_payment_id', (v_payment ->> 'id')::uuid,
+    'allocations', jsonb_build_array(
+      jsonb_build_object('installment_id', v_installment_ids[1], 'amount', '50.00')
+    )
+  ));
+  select coalesce(sum(case when type = 'receipt' then amount else -amount end), 0)
+    into v_net
+    from public.financial_payments
+    where contract_id = v_contract_id;
+  if v_net <> 250.00 then raise exception 'Recebido líquido incorreto após estorno.'; end if;
+
+  perform public.adjust_contract(v_contract_id, 900.00);
+  select total_value into v_total from public.contracts where id = v_contract_id;
+  if v_total <> 900.00 then raise exception 'Ajuste após pagamento falhou.'; end if;
+
+  begin
+    perform public.adjust_contract(v_contract_id, 200.00);
+    raise exception 'Total abaixo do recebido foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '23514' or sqlerrm <> 'O novo total não pode ser menor que o recebido líquido.' then
+      raise;
+    end if;
+  end;
+
+  perform public.record_payment(jsonb_build_object(
+    'contract_id', v_contract_id,
+    'idempotency_key', gen_random_uuid(),
+    'type', 'refund',
+    'amount', '250.00',
+    'received_at', now(),
+    'payment_method', 'pix',
+    'notes', 'Estorno integral do saldo restante',
+    'related_payment_id', (v_payment ->> 'id')::uuid,
+    'allocations', jsonb_build_array(
+      jsonb_build_object('installment_id', v_installment_ids[1], 'amount', '150.00'),
+      jsonb_build_object('installment_id', v_installment_ids[2], 'amount', '100.00')
+    )
+  ));
+  select coalesce(sum(case when type = 'receipt' then amount else -amount end), 0)
+    into v_net
+    from public.financial_payments
+    where contract_id = v_contract_id;
+  if v_net <> 0 then raise exception 'Estorno integral não zerou o recebido líquido.'; end if;
+
+  -- A última parcela possui alocações históricas e não pode ser excluída, embora seu
+  -- saldo líquido seja zero; a redução deve recuar e reduzir a outra parcela.
+  perform public.adjust_contract(v_contract_id, 400.00);
+  select count(*) into v_count from public.contract_installments where contract_id = v_contract_id;
+  if v_count <> 2 then raise exception 'Ajuste excluiu parcela com alocação histórica.'; end if;
+  select amount into v_last_amount from public.contract_installments
+    where contract_id = v_contract_id and position = 0;
+  if v_last_amount <> 100.00 then raise exception 'Redução não preservou a parcela alocada.'; end if;
+  select amount into v_last_amount from public.contract_installments
+    where contract_id = v_contract_id and position = 1;
+  if v_last_amount <> 300.00 then raise exception 'Redução eliminou a última parcela alocada.'; end if;
+  select count(*) into v_count from public.financial_payment_allocations
+    where contract_id = v_contract_id;
+  if v_count <> 5 then raise exception 'Alocações históricas não foram preservadas.'; end if;
+
+  begin
+    perform public.adjust_contract(v_contract_id, 0);
+    raise exception 'Ajuste eliminou todas as parcelas com alocações.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '23514' or sqlerrm not like 'INSTALLMENT_HAS_ALLOCATIONS:%' then
+      raise;
+    end if;
+  end;
+  select total_value into v_total from public.contracts where id = v_contract_id;
+  if v_total <> 400.00 then raise exception 'Falha de ajuste não preservou o total.'; end if;
+
+  begin
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id,
+      'idempotency_key', gen_random_uuid(),
+      'type', 'receipt',
+      'amount', '100.00',
+      'received_at', now(),
+      'related_payment_id', null,
+      'allocations', jsonb_build_array(
+        jsonb_build_object('installment_id', v_installment_ids[1], 'amount', '50.00'),
+        jsonb_build_object('installment_id', v_installment_ids[1], 'amount', '50.00')
+      )
+    ));
+    raise exception 'Alocação duplicada foi aceita.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '23514' or sqlerrm <> 'Há parcelas duplicadas nas alocações.' then
+      raise;
+    end if;
+  end;
+
+  begin
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id,
+      'idempotency_key', gen_random_uuid(),
+      'type', 'receipt',
+      'amount', '800.00',
+      'received_at', now(),
+      'related_payment_id', null,
+      'allocations', '[]'::jsonb
+    ));
+    raise exception 'Recebimento acima do saldo foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '23514' or sqlerrm <> 'O recebimento excede o saldo contratado.' then
+      raise;
+    end if;
+  end;
+
+  begin
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id,
+      'idempotency_key', gen_random_uuid(),
+      'type', 'refund',
+      'amount', '300.00',
+      'received_at', now(),
+      'related_payment_id', (v_payment ->> 'id')::uuid,
+      'allocations', '[]'::jsonb
+    ));
+    raise exception 'Estorno excessivo foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '23514' or sqlerrm <> 'O estorno excede o recebimento original.' then
+      raise;
+    end if;
+  end;
+
+  -- O segundo proprietário é um usuário sintético de auth.users, não apenas um claim.
+  perform set_config('request.jwt.claim.sub', v_other::text, true);
+  v_other_client := public.create_client(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'name', 'Cliente do segundo proprietário',
+    'service', 'Consultoria',
+    'total_value', '500.00',
+    'contracted_at', v_today
+  ));
+  v_other_contract_id := ((v_other_client ->> 'contract')::jsonb ->> 'id')::uuid;
+  perform public.replace_contract_installments(v_other_contract_id, jsonb_build_array(
+    jsonb_build_object('amount', '500.00', 'due_date', v_today + 30, 'notes', null)
+  ));
+  perform public.record_payment(jsonb_build_object(
+    'contract_id', v_other_contract_id,
+    'idempotency_key', gen_random_uuid(),
+    'type', 'receipt',
+    'amount', '100.00',
+    'received_at', now(),
+    'payment_method', 'pix',
+    'notes', 'Recebimento do segundo proprietário',
+    'related_payment_id', null,
+    'allocations', jsonb_build_array(
+      jsonb_build_object(
+        'installment_id', (select id from public.contract_installments where contract_id = v_other_contract_id),
+        'amount', '100.00'
+      )
+    )
+  ));
+
+  if exists (select 1 from public.clients where owner_id = v_owner)
+    or exists (select 1 from public.contracts where owner_id = v_owner)
+    or exists (select 1 from public.contract_installments where owner_id = v_owner)
+    or exists (select 1 from public.financial_payments where owner_id = v_owner)
+    or exists (select 1 from public.financial_payment_allocations where owner_id = v_owner) then
+    raise exception 'O segundo proprietário conseguiu ler dados do primeiro.';
+  end if;
+  select count(*) into v_count from public.clients where owner_id = v_other;
+  if v_count <> 1 then raise exception 'O segundo proprietário não lê o próprio cliente.'; end if;
+  select count(*) into v_count from public.contracts where owner_id = v_other;
+  if v_count <> 1 then raise exception 'O segundo proprietário não lê o próprio contrato.'; end if;
+  select count(*) into v_count from public.contract_installments where owner_id = v_other;
+  if v_count <> 1 then raise exception 'O segundo proprietário não lê a própria parcela.'; end if;
+  select count(*) into v_count from public.financial_payments where owner_id = v_other;
+  if v_count <> 1 then raise exception 'O segundo proprietário não lê o próprio pagamento.'; end if;
+  select count(*) into v_count from public.financial_payment_allocations where owner_id = v_other;
+  if v_count <> 1 then raise exception 'O segundo proprietário não lê a própria alocação.'; end if;
+
+  begin
+    perform public.create_contract(jsonb_build_object(
+      'creation_key', gen_random_uuid(),
+      'client_id', ((v_client ->> 'client')::jsonb ->> 'id')::uuid,
+      'service', 'Acesso indevido',
+      'total_value', '1.00',
+      'contracted_at', v_today
+    ));
+    raise exception 'create_foreign_contract';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '42501' or sqlerrm <> 'Cliente não encontrado ou acesso negado.' then raise; end if;
+  end;
+  begin
+    perform public.replace_contract_installments(v_contract_id, '[]'::jsonb);
+    raise exception 'replace_foreign_installments';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '42501' or sqlerrm <> 'Contrato não encontrado ou acesso negado.' then raise; end if;
+  end;
+  begin
+    perform public.adjust_contract(v_contract_id, 1.00);
+    raise exception 'adjust_foreign_contract';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '42501' or sqlerrm <> 'Contrato não encontrado ou acesso negado.' then raise; end if;
+  end;
+  begin
+    perform public.cancel_contract(v_contract_id);
+    raise exception 'cancel_foreign_contract';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '42501' or sqlerrm <> 'Contrato não encontrado ou acesso negado.' then raise; end if;
+  end;
+  begin
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id,
+      'idempotency_key', gen_random_uuid(),
+      'type', 'receipt',
+      'amount', '1.00',
+      'received_at', now(),
+      'related_payment_id', null,
+      'allocations', '[]'::jsonb
+    ));
+    raise exception 'pay_foreign_contract';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '42501' or sqlerrm <> 'Contrato não encontrado ou acesso negado.' then raise; end if;
+  end;
+
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  if exists (select 1 from public.clients where owner_id = v_other)
+    or exists (select 1 from public.contracts where owner_id = v_other)
+    or exists (select 1 from public.contract_installments where owner_id = v_other)
+    or exists (select 1 from public.financial_payments where owner_id = v_other)
+    or exists (select 1 from public.financial_payment_allocations where owner_id = v_other) then
+    raise exception 'O primeiro proprietário conseguiu ler dados do segundo.';
+  end if;
+  select count(*) into v_count from public.contracts where owner_id = v_owner;
+  if v_count <> 1 then raise exception 'Chamadas cross-owner alteraram os contratos do proprietário.'; end if;
+  select count(*) into v_count from public.financial_payments where owner_id = v_owner;
+  if v_count <> 3 then raise exception 'Chamadas cross-owner alteraram os pagamentos do proprietário.'; end if;
+  select total_value into v_total from public.contracts where id = v_contract_id;
+  if v_total <> 400.00 then raise exception 'Chamadas cross-owner alteraram o total do contrato.'; end if;
+
+  reset role;
+  raise notice 'Contrato SQL de pagamentos, estornos e isolamento entre proprietários aprovado.';
+end
+$$;
+
+create extension if not exists dblink;
+
+do $$
+declare
+  v_conn text := 'finance_concurrency';
+  v_owner uuid;
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_client_id uuid;
+  v_lead_id uuid;
+  v_contract_id uuid;
+  v_created_contract_id uuid;
+  v_payment_contract_id uuid;
+  v_adjust_contract_id uuid;
+  v_adjust_payment_contract_id uuid;
+  v_cancel_contract_id uuid;
+  v_cancel_adjust_contract_id uuid;
+  v_create_project_contract_id uuid;
+  v_update_project_contract_id uuid;
+  v_status_contract_id uuid;
+  v_adjust_project_id uuid;
+  v_update_project_id uuid;
+  v_status_project_id uuid;
+  v_installment_id uuid;
+  v_creation_key uuid := gen_random_uuid();
+  v_payment_key uuid := gen_random_uuid();
+  v_base_payload jsonb;
+  v_payload jsonb;
+  v_client jsonb;
+  v_project jsonb;
+  v_created jsonb;
+  v_repeat jsonb;
+  v_payment jsonb;
+  v_payment_repeat jsonb;
+  v_result text;
+  v_cleanup_sql text;
+  v_user_cleanup_sql text := $cleanup$
+    delete from auth.users where id = '00000000-0000-4000-8000-000000000101'::uuid;
+  $cleanup$;
+  v_setup_committed boolean := false;
+  v_state text;
+begin
+  begin
+    v_owner := '00000000-0000-4000-8000-000000000101'::uuid;
+    perform dblink_connect(v_conn, format('dbname=%L user=%L', current_database(), current_user));
+  perform dblink_exec(v_conn, $user$
+    insert into auth.users (
+      id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+      raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+    ) values (
+      '00000000-0000-4000-8000-000000000101',
+      '00000000-0000-0000-0000-000000000000',
+      'authenticated', 'authenticated', 'finance-concurrency@example.test', '', now(),
+      '{"provider":"email","providers":["email"]}'::jsonb,
+      '{"full_name":"Finance Concurrency Synthetic"}'::jsonb, now(), now()
+    ) on conflict (id) do nothing;
+  $user$);
+
+  -- Fixtures visíveis às duas sessões; a transação de locks abaixo não os cria.
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    v_payload := jsonb_build_object(
+      'creation_key', gen_random_uuid(), 'name', 'Fixture de concorrência financeira',
+      'service', 'Site', 'total_value', '1000.00', 'contracted_at', v_today
+    );
+    select dblink_eval(v_conn, 'select public.create_client(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_client := v_result::jsonb;
+    v_client_id := ((v_client ->> 'client')::jsonb ->> 'id')::uuid;
+    v_contract_id := ((v_client ->> 'contract')::jsonb ->> 'id')::uuid;
+    select dblink_eval(v_conn, format(
+      'insert into public.leads (owner_id, name, status) values (%L::uuid, %L, %L) returning id',
+      v_owner::text, 'Lead de concorrência de cliente', 'novo'
+    )) into v_result;
+    v_lead_id := v_result::uuid;
+    v_base_payload := jsonb_build_object(
+      'client_id', v_client_id, 'total_value', '1000.00', 'contracted_at', v_today
+    );
+
+    v_payload := v_base_payload || jsonb_build_object('creation_key', gen_random_uuid(), 'service', 'Contrato de pagamento');
+    select dblink_eval(v_conn, 'select public.create_contract(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_payment_contract_id := (v_result::jsonb ->> 'id')::uuid;
+    v_payload := v_base_payload || jsonb_build_object('creation_key', gen_random_uuid(), 'service', 'Contrato de ajuste');
+    select dblink_eval(v_conn, 'select public.create_contract(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_adjust_contract_id := (v_result::jsonb ->> 'id')::uuid;
+    v_payload := v_base_payload || jsonb_build_object('creation_key', gen_random_uuid(), 'service', 'Contrato de pagamento e ajuste');
+    select dblink_eval(v_conn, 'select public.create_contract(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_adjust_payment_contract_id := (v_result::jsonb ->> 'id')::uuid;
+    v_payload := v_base_payload || jsonb_build_object('creation_key', gen_random_uuid(), 'service', 'Contrato do probe cancelamento');
+    select dblink_eval(v_conn, 'select public.create_contract(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_cancel_contract_id := (v_result::jsonb ->> 'id')::uuid;
+    v_payload := v_base_payload || jsonb_build_object('creation_key', gen_random_uuid(), 'service', 'Contrato do probe ajuste sob cancelamento');
+    select dblink_eval(v_conn, 'select public.create_contract(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_cancel_adjust_contract_id := (v_result::jsonb ->> 'id')::uuid;
+
+    v_payload := v_base_payload || jsonb_build_object('creation_key', gen_random_uuid(), 'service', 'Contrato do probe create_project');
+    select dblink_eval(v_conn, 'select public.create_contract(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_create_project_contract_id := (v_result::jsonb ->> 'id')::uuid;
+    v_payload := v_base_payload || jsonb_build_object('creation_key', gen_random_uuid(), 'service', 'Contrato do probe update_project');
+    select dblink_eval(v_conn, 'select public.create_contract(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_update_project_contract_id := (v_result::jsonb ->> 'id')::uuid;
+    v_payload := v_base_payload || jsonb_build_object('creation_key', gen_random_uuid(), 'service', 'Contrato do probe set_project_status');
+    select dblink_eval(v_conn, 'select public.create_contract(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_status_contract_id := (v_result::jsonb ->> 'id')::uuid;
+
+    v_payload := jsonb_build_object(
+      'client_id', v_client_id, 'contract_id', v_adjust_contract_id,
+      'name', 'Projeto sob ajuste', 'service', 'Site', 'contracted_value', '100.00',
+      'description', null, 'start_date', v_today, 'due_date', v_today + 7,
+      'responsible_name', null, 'priority', 'medium'
+    );
+    select dblink_eval(v_conn, 'select public.create_project(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_project := v_result::jsonb;
+    v_adjust_project_id := (v_project ->> 'id')::uuid;
+
+    v_payload := jsonb_build_object(
+      'client_id', v_client_id, 'contract_id', v_update_project_contract_id,
+      'name', 'Projeto editável sob lock', 'service', 'Site', 'contracted_value', '100.00',
+      'description', null, 'start_date', v_today, 'due_date', v_today + 7,
+      'responsible_name', null, 'priority', 'medium'
+    );
+    select dblink_eval(v_conn, 'select public.create_project(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_project := v_result::jsonb;
+    v_update_project_id := (v_project ->> 'id')::uuid;
+
+    v_payload := jsonb_build_object(
+      'client_id', v_client_id, 'contract_id', v_status_contract_id,
+      'name', 'Projeto de status sob lock', 'service', 'Site', 'contracted_value', '100.00',
+      'description', null, 'start_date', v_today, 'due_date', v_today + 7,
+      'responsible_name', null, 'priority', 'medium'
+    );
+    select dblink_eval(v_conn, 'select public.create_project(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_project := v_result::jsonb;
+    v_status_project_id := (v_project ->> 'id')::uuid;
+
+    v_payload := jsonb_build_array(
+      jsonb_build_object('amount', '600.00', 'due_date', v_today + 7, 'notes', null),
+      jsonb_build_object('amount', '400.00', 'due_date', v_today + 30, 'notes', null)
+    );
+    perform dblink_exec(v_conn, 'select public.replace_contract_installments('
+      || quote_literal(v_contract_id::text) || '::uuid, ' || quote_literal(v_payload::text) || '::jsonb)');
+    select dblink_eval(v_conn, 'select id from public.contract_installments where contract_id = '
+      || quote_literal(v_contract_id::text) || '::uuid order by position limit 1') into v_result;
+    v_installment_id := v_result::uuid;
+
+    v_cleanup_sql := format($cleanup$
+      begin;
+      delete from public.financial_payment_allocations a
+        using public.financial_payments p, public.contracts c
+        where a.payment_id = p.id and p.contract_id = c.id and c.client_id = %1$L::uuid;
+      delete from public.financial_payments p
+        using public.contracts c
+        where p.contract_id = c.id and c.client_id = %1$L::uuid;
+      delete from public.client_activities where client_id = %1$L::uuid;
+      delete from public.project_revisions where project_id in (select id from public.projects where client_id = %1$L::uuid);
+      delete from public.project_tasks where project_id in (select id from public.projects where client_id = %1$L::uuid);
+      delete from public.projects where client_id = %1$L::uuid;
+      delete from public.leads where id = %2$L::uuid;
+      delete from public.contract_installments i
+        using public.contracts c
+        where i.contract_id = c.id and c.client_id = %1$L::uuid;
+      delete from public.contracts where client_id = %1$L::uuid;
+      delete from public.clients where id = %1$L::uuid;
+      commit;
+    $cleanup$, v_client_id::text, v_lead_id::text);
+    perform dblink_exec(v_conn, 'commit');
+    v_setup_committed := true;
+
+    -- Uma transação remota mantém todos os locks conflitantes até o fim dos probes.
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    v_payload := jsonb_build_object(
+      'creation_key', gen_random_uuid(), 'name', 'Cliente que mantém a advisory',
+      'service', 'Site', 'total_value', '100.00', 'contracted_at', v_today
+    );
+    perform dblink_exec(v_conn, 'select public.create_client(' || quote_literal(v_payload::text) || '::jsonb)');
+    v_payload := v_base_payload || jsonb_build_object('creation_key', v_creation_key, 'service', 'Contrato idempotente');
+    select dblink_eval(v_conn, 'select public.create_contract(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_created := v_result::jsonb;
+    v_created_contract_id := (v_created ->> 'id')::uuid;
+
+    v_payload := jsonb_build_object(
+      'contract_id', v_payment_contract_id, 'idempotency_key', v_payment_key,
+      'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+      'payment_method', 'pix', 'notes', 'Primeiro payload', 'related_payment_id', null,
+      'allocations', '[]'::jsonb
+    );
+    select dblink_eval(v_conn, 'select public.record_payment(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_payment := v_result::jsonb;
+    v_payload := jsonb_build_array(
+      jsonb_build_object('amount', '600.00', 'due_date', v_today + 7, 'notes', null),
+      jsonb_build_object('amount', '400.00', 'due_date', v_today + 30, 'notes', null)
+    );
+    perform dblink_exec(v_conn, 'select public.replace_contract_installments('
+      || quote_literal(v_contract_id::text) || '::uuid, ' || quote_literal(v_payload::text) || '::jsonb)');
+    perform dblink_exec(v_conn, format('select public.adjust_contract(%L::uuid, 900.00)', v_adjust_contract_id::text));
+
+    -- Cada RPC de projeto mantém a advisory do seu contrato na transação remota.
+    v_payload := jsonb_build_object(
+      'client_id', v_client_id, 'contract_id', v_create_project_contract_id,
+      'name', 'Projeto criado sob lock', 'service', 'Site', 'contracted_value', '100.00',
+      'description', null, 'start_date', v_today, 'due_date', v_today + 7,
+      'responsible_name', null, 'priority', 'medium'
+    );
+    perform dblink_exec(v_conn, 'select public.create_project(' || quote_literal(v_payload::text) || '::jsonb)');
+    v_payload := jsonb_build_object(
+      'name', 'Projeto atualizado sob lock', 'service', 'Consultoria', 'contracted_value', '100.00',
+      'description', null, 'start_date', v_today, 'due_date', v_today + 7,
+      'responsible_name', null, 'priority', 'high'
+    );
+    perform dblink_exec(v_conn, 'select public.update_project('
+      || quote_literal(v_update_project_id::text) || '::uuid, '
+      || quote_literal(v_payload::text) || '::jsonb)');
+    perform dblink_exec(v_conn, format(
+      'select public.set_project_status(%L::uuid, ''cancelled'')', v_status_project_id::text
+    ));
+
+    v_payload := jsonb_build_object(
+      'contract_id', v_adjust_payment_contract_id, 'idempotency_key', gen_random_uuid(),
+      'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+      'payment_method', 'pix', 'notes', null, 'related_payment_id', null,
+      'allocations', '[]'::jsonb
+    );
+    perform dblink_exec(v_conn, 'select public.record_payment(' || quote_literal(v_payload::text) || '::jsonb)');
+
+    perform set_config('request.jwt.claim.sub', v_owner::text, true);
+    set local role authenticated;
+    set local lock_timeout = '1s';
+
+    begin
+      perform public.create_client(jsonb_build_object(
+        'creation_key', gen_random_uuid(), 'name', 'Probe de create_client',
+        'service', 'Site', 'total_value', '100.00', 'contracted_at', v_today
+      ));
+      raise exception 'create_client ignorou a advisory :clients.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.update_client(v_client_id, jsonb_build_object(
+        'contract_id', v_contract_id, 'name', 'Probe de update_client',
+        'service', 'Site', 'total_value', '1000.00', 'contracted_at', v_today
+      ));
+      raise exception 'update_client ignorou a advisory :clients.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.record_payment(jsonb_build_object(
+        'contract_id', v_payment_contract_id, 'idempotency_key', gen_random_uuid(),
+        'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+        'payment_method', 'pix', 'notes', null, 'related_payment_id', null,
+        'allocations', '[]'::jsonb
+      ));
+      raise exception 'record_payment ignorou a advisory :clients.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.archive_client(v_client_id);
+      raise exception 'archive_client ignorou a advisory :clients.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.convert_lead_to_client(v_lead_id, 'Site', 100.00, v_today);
+      raise exception 'convert_lead_to_client ignorou a advisory :clients.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.create_contract(v_base_payload || jsonb_build_object(
+        'creation_key', v_creation_key, 'service', 'Payload concorrente', 'total_value', '2000.00'
+      ));
+      raise exception 'create_contract com a mesma creation_key não serializou.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.record_payment(jsonb_build_object(
+        'contract_id', v_payment_contract_id, 'idempotency_key', v_payment_key,
+        'type', 'receipt', 'amount', '200.00', 'received_at', now(),
+        'payment_method', 'cartao', 'notes', 'Segundo payload', 'related_payment_id', null,
+        'allocations', '[]'::jsonb
+      ));
+      raise exception 'record_payment com a mesma idempotency_key não serializou.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.record_payment(jsonb_build_object(
+        'contract_id', v_contract_id, 'idempotency_key', gen_random_uuid(),
+        'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+        'payment_method', 'pix', 'notes', null, 'related_payment_id', null,
+        'allocations', jsonb_build_array(jsonb_build_object('installment_id', v_installment_id, 'amount', '100.00'))
+      ));
+      raise exception 'record_payment ignorou o lock de replace_contract_installments.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.replace_contract_installments(v_payment_contract_id, jsonb_build_array(
+        jsonb_build_object('amount', '1000.00', 'due_date', v_today + 30, 'notes', null)
+      ));
+      raise exception 'replace_contract_installments ignorou o lock de record_payment.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.record_payment(jsonb_build_object(
+        'contract_id', v_adjust_contract_id, 'idempotency_key', gen_random_uuid(),
+        'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+        'payment_method', 'pix', 'notes', null, 'related_payment_id', null,
+        'allocations', '[]'::jsonb
+      ));
+      raise exception 'record_payment ignorou o lock de adjust_contract.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.adjust_contract(v_adjust_payment_contract_id, 900.00);
+      raise exception 'adjust_contract ignorou o lock de record_payment.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    -- Probes bidirecionais: 55P03 é o resultado esperado; 40P01 é falha.
+    begin
+      perform public.create_project(jsonb_build_object(
+        'client_id', v_client_id, 'contract_id', v_adjust_contract_id,
+        'name', 'Probe create_project sob adjust_contract', 'service', 'Site',
+        'contracted_value', '100.00', 'description', null,
+        'start_date', v_today, 'due_date', v_today + 7,
+        'responsible_name', null, 'priority', 'medium'
+      ));
+      raise exception 'create_project ignorou a advisory de adjust_contract.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.adjust_contract(v_create_project_contract_id, 900.00);
+      raise exception 'adjust_contract ignorou a advisory de create_project.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.update_project(v_adjust_project_id, jsonb_build_object(
+        'name', 'Probe update_project sob adjust_contract', 'service', 'Site',
+        'contracted_value', '100.00', 'description', null,
+        'start_date', v_today, 'due_date', v_today + 7,
+        'responsible_name', null, 'priority', 'medium'
+      ));
+      raise exception 'update_project ignorou a advisory de adjust_contract.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.adjust_contract(v_update_project_contract_id, 900.00);
+      raise exception 'adjust_contract ignorou a advisory de update_project.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.set_project_status(v_adjust_project_id, 'cancelled');
+      raise exception 'set_project_status ignorou a advisory de adjust_contract.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    begin
+      perform public.adjust_contract(v_status_contract_id, 900.00);
+      raise exception 'adjust_contract ignorou a advisory de set_project_status.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+
+    reset role;
+    set local lock_timeout = 0;
+
+    -- Repetições na sessão vencedora devem devolver o mesmo registro, sem duplicar evento.
+    v_payload := v_base_payload || jsonb_build_object('creation_key', v_creation_key, 'service', 'Payload repetido');
+    select dblink_eval(v_conn, 'select public.create_contract(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_repeat := v_result::jsonb;
+    if (v_repeat ->> 'id') is distinct from (v_created ->> 'id')
+      or (v_repeat ->> 'service') is distinct from (v_created ->> 'service') then
+      raise exception 'create_contract não preservou o vencedor da mesma creation_key.';
+    end if;
+    v_payload := jsonb_build_object(
+      'contract_id', v_payment_contract_id, 'idempotency_key', v_payment_key,
+      'type', 'receipt', 'amount', '200.00', 'received_at', now(),
+      'payment_method', 'cartao', 'notes', 'Payload repetido', 'related_payment_id', null,
+      'allocations', '[]'::jsonb
+    );
+    select dblink_eval(v_conn, 'select public.record_payment(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_payment_repeat := v_result::jsonb;
+    if (v_payment_repeat ->> 'id') is distinct from (v_payment ->> 'id')
+      or (v_payment_repeat ->> 'already_existed') is distinct from 'true'
+      or (v_payment_repeat ->> 'amount') is distinct from (v_payment ->> 'amount') then
+      raise exception 'record_payment não preservou o vencedor da mesma idempotency_key.';
+    end if;
+    select dblink_eval(v_conn, format(
+      'select count(*) from public.financial_payments where contract_id = %L::uuid and idempotency_key = %L::uuid',
+      v_payment_contract_id::text, v_payment_key::text
+    )) into v_result;
+    if v_result <> '1' then raise exception 'Pagamento duplicado na sessão vencedora.'; end if;
+    select dblink_eval(v_conn, format(
+      'select count(*) from public.client_activities where contract_id = %L::uuid and metadata ->> ''payment_id'' = %L',
+      v_payment_contract_id::text, (v_payment ->> 'id')
+    )) into v_result;
+    if v_result <> '1' then raise exception 'Evento financeiro duplicado na sessão vencedora.'; end if;
+
+    -- Encerra a transação anterior e isola uma única advisory :contract:<id>.
+    -- Não há :clients nem lock de linha nesta sessão remota.
+    perform dblink_exec(v_conn, 'rollback');
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    perform dblink_exec(v_conn, 'select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('
+      || quote_literal(v_owner::text || ':contract:' || v_contract_id::text) || ', 0))');
+    select dblink_eval(v_conn, 'select count(*) from pg_catalog.pg_locks'
+      || ' where pid = pg_catalog.pg_backend_pid() and locktype = ''advisory'' and granted') into v_result;
+    if v_result <> '1' then
+      raise exception 'O probe isolado de update_client mantém advisories além de :contract:<id>.';
+    end if;
+
+    perform set_config('request.jwt.claim.sub', v_owner::text, true);
+    set local role authenticated;
+    set local lock_timeout = '1s';
+    begin
+      perform public.update_client(v_client_id, jsonb_build_object(
+        'contract_id', v_contract_id, 'name', 'Probe isolado de update_client',
+        'service', 'Site', 'total_value', '1000.00', 'contracted_at', v_today
+      ));
+      raise exception 'update_client ignorou a advisory isolada :contract:<id>.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+
+    -- Cancelamento ↔ ajuste: cada sessão remota mantém somente a advisory do contrato.
+    perform dblink_exec(v_conn, 'rollback');
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    perform dblink_exec(v_conn, 'select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('
+      || quote_literal(v_owner::text || ':contract:' || v_cancel_contract_id::text) || ', 0))');
+    select dblink_eval(v_conn, 'select count(*) from pg_catalog.pg_locks'
+      || ' where pid = pg_catalog.pg_backend_pid() and locktype = ''advisory'' and granted') into v_result;
+    if v_result <> '1' then raise exception 'O probe de ajuste sob cancelamento mantém locks extras.'; end if;
+    perform set_config('request.jwt.claim.sub', v_owner::text, true);
+    set local role authenticated;
+    set local lock_timeout = '1s';
+    begin
+      perform public.adjust_contract(v_cancel_contract_id, 900.00);
+      raise exception 'adjust_contract ignorou a advisory isolada de cancel_contract.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+
+    perform dblink_exec(v_conn, 'rollback');
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    perform dblink_exec(v_conn, 'select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('
+      || quote_literal(v_owner::text || ':contract:' || v_cancel_adjust_contract_id::text) || ', 0))');
+    select dblink_eval(v_conn, 'select count(*) from pg_catalog.pg_locks'
+      || ' where pid = pg_catalog.pg_backend_pid() and locktype = ''advisory'' and granted') into v_result;
+    if v_result <> '1' then raise exception 'O probe de cancelamento sob ajuste mantém locks extras.'; end if;
+    perform set_config('request.jwt.claim.sub', v_owner::text, true);
+    set local role authenticated;
+    set local lock_timeout = '1s';
+    begin
+      perform public.cancel_contract(v_cancel_adjust_contract_id);
+      raise exception 'cancel_contract ignorou a advisory isolada de adjust_contract.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+    perform dblink_exec(v_conn, 'rollback');
+  exception when others then
+    if v_conn = any(dblink_get_connections()) then
+      begin
+        perform dblink_exec(v_conn, 'rollback');
+      exception when others then
+        raise notice 'Falha no rollback dblink: %', sqlerrm;
+      end;
+      if v_setup_committed and v_cleanup_sql is not null then
+        begin
+          perform dblink_exec(v_conn, v_cleanup_sql);
+        exception when others then
+          raise notice 'Falha no cleanup dblink: %', sqlerrm;
+        end;
+      end if;
+      begin
+        perform dblink_exec(v_conn, v_user_cleanup_sql);
+      exception when others then
+        raise notice 'Falha no cleanup do usuário sintético: %', sqlerrm;
+      end;
+      begin
+        perform dblink_disconnect(v_conn);
+      exception when others then
+        raise notice 'Falha no disconnect dblink: %', sqlerrm;
+      end;
+    end if;
+    raise;
+  end;
+
+  if v_conn = any(dblink_get_connections()) then
+    begin
+      perform dblink_exec(v_conn, 'rollback');
+    exception when others then
+      raise notice 'Falha no rollback dblink: %', sqlerrm;
+    end;
+    if v_setup_committed and v_cleanup_sql is not null then
+      begin
+        perform dblink_exec(v_conn, v_cleanup_sql);
+      exception when others then
+        raise notice 'Falha no cleanup dblink: %', sqlerrm;
+      end;
+    end if;
+    begin
+      perform dblink_exec(v_conn, v_user_cleanup_sql);
+    exception when others then
+      raise notice 'Falha no cleanup do usuário sintético: %', sqlerrm;
+    end;
+    begin
+      perform dblink_disconnect(v_conn);
+    exception when others then
+      raise notice 'Falha no disconnect dblink: %', sqlerrm;
+    end;
+  end if;
+  raise notice 'Concorrência de clientes, update_client, creation_key, idempotency_key, locks cliente/contrato/parcela/pagamento, cancelamento/ajuste e ajuste/projetos aprovada.';
+end
+$$;
+
 rollback;
