@@ -135,7 +135,7 @@ describe('contractService', () => {
     expect(result?.receivedCents).toBe(25000)
     expect(result?.pendingCents).toBe(75000)
     expect(result?.installments[0]).toMatchObject({ allocated_cents: 15000, remaining_cents: 45000, status: 'overdue' })
-    expect(result?.installments[1]).toMatchObject({ allocated_cents: 10000, remaining_cents: 30000, status: 'pending' })
+    expect(result?.installments[1]).toMatchObject({ allocated_cents: 10000, remaining_cents: 30000, status: 'partial' })
   })
 
   it('zera o pendente de contrato cancelado sem apagar o recebido líquido histórico', async () => {

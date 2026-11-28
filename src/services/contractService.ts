@@ -122,8 +122,7 @@ export async function getContractFinancials(id: string): Promise<ContractFinanci
       installment.amount_cents, allocatedCents, installment.due_date, today,
     )
     return {
-      ...installment, allocated_cents: allocatedCents, remaining_cents: remainingCents,
-      status: status === 'partial' ? 'pending' : status,
+      ...installment, allocated_cents: allocatedCents, remaining_cents: remainingCents, status,
     }
   })
   const historicalPendingCents = calculateContractBalance(contract.total_value_cents, payments)
