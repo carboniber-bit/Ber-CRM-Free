@@ -1395,4 +1395,268 @@ grant execute on function public.update_expense(uuid, jsonb) to authenticated;
 grant execute on function public.pay_expense(uuid, jsonb) to authenticated;
 grant execute on function public.cancel_expense(uuid) to authenticated;
 
+create or replace function public.financial_to_cents(p_value numeric)
+returns bigint
+language plpgsql
+immutable
+security invoker
+set search_path = ''
+as $$
+begin
+  if p_value is null
+    or p_value = 'NaN'::numeric
+    or p_value = 'Infinity'::numeric
+    or p_value = '-Infinity'::numeric then
+    raise exception 'Valor financeiro não pode ser convertido em centavos inteiros.' using errcode = '22023';
+  end if;
+  if p_value <> round(p_value, 2) then
+    raise exception 'Valor financeiro não pode ser convertido em centavos inteiros.' using errcode = '22023';
+  end if;
+  -- Os tipos TypeScript usam number; toda agregação deve caber em MAX_SAFE_INTEGER.
+  if pg_catalog.abs(p_value * 100) > 9007199254740991::numeric then
+    raise exception 'Valor financeiro excede o limite seguro de centavos.' using errcode = '22023';
+  end if;
+  return round(p_value * 100)::bigint;
+end;
+$$;
+
+create or replace function public.get_financial_summary(p_start date, p_end date)
+returns jsonb
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_today date;
+  v_contracted numeric;
+  v_received numeric;
+  v_pending numeric;
+  v_period_receipts numeric;
+  v_period_expenses numeric;
+  v_overdue numeric;
+  v_due jsonb;
+  v_overdue_items jsonb;
+  v_upcoming jsonb;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if p_start is null or p_end is null or p_end <= p_start then
+    raise exception 'Período inválido.' using errcode = '22023';
+  end if;
+  v_today := (now() at time zone 'America/Sao_Paulo')::date;
+
+  select coalesce(sum(c.total_value), 0) into v_contracted
+    from public.contracts c
+    where c.status = 'active';
+  select coalesce(sum(case when p.type = 'receipt' then p.amount else -p.amount end), 0)
+    into v_received
+    from public.financial_payments p;
+  select coalesce(sum(greatest(c.total_value - coalesce(n.net_received, 0), 0)), 0)
+    into v_pending
+    from public.contracts c
+    left join lateral (
+      select coalesce(sum(case when p.type = 'receipt' then p.amount else -p.amount end), 0) as net_received
+      from public.financial_payments p
+      where p.contract_id = c.id
+    ) n on true
+    where c.status = 'active';
+  select coalesce(sum(case when p.type = 'receipt' then p.amount else -p.amount end), 0)
+    into v_period_receipts
+    from public.financial_payments p
+    where (p.received_at at time zone 'America/Sao_Paulo') >= p_start::timestamp
+      and (p.received_at at time zone 'America/Sao_Paulo') < p_end::timestamp;
+  select coalesce(sum(e.amount), 0) into v_period_expenses
+    from public.financial_expenses e
+    where e.status = 'paid'
+      and (e.paid_at at time zone 'America/Sao_Paulo') >= p_start::timestamp
+      and (e.paid_at at time zone 'America/Sao_Paulo') < p_end::timestamp;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'contract_id', q.contract_id,
+    'client_id', q.client_id,
+    'description', q.description,
+    'due_date', q.due_date,
+    'amount', q.amount
+  ) order by q.due_date, q.contract_id, q.description), '[]'::jsonb) into v_due
+  from (
+    select i.contract_id, c.client_id, 'Parcela ' || (i.position + 1)::text as description,
+      i.due_date, greatest(i.amount - coalesce(n.allocated, 0), 0) as amount
+    from public.contract_installments i
+    join public.contracts c on c.id = i.contract_id and c.owner_id = i.owner_id
+    left join lateral (
+      select coalesce(sum(case when p.type = 'receipt' then a.amount else -a.amount end), 0) as allocated
+      from public.financial_payment_allocations a
+      join public.financial_payments p on p.id = a.payment_id
+      where a.installment_id = i.id
+    ) n on true
+    where c.status = 'active'
+    union all
+    select c.id, c.client_id, c.service, c.due_date,
+      greatest(c.total_value - coalesce(n.net_received, 0), 0)
+    from public.contracts c
+    left join lateral (
+      select coalesce(sum(case when p.type = 'receipt' then p.amount else -p.amount end), 0) as net_received
+      from public.financial_payments p
+      where p.contract_id = c.id
+    ) n on true
+    where c.status = 'active'
+      and not exists (
+        select 1 from public.contract_installments i where i.contract_id = c.id
+      )
+  ) q
+  where q.amount > 0 and q.due_date is not null;
+
+  select coalesce(sum((d.value ->> 'amount')::numeric), 0) into v_overdue
+    from jsonb_array_elements(v_due) as d(value)
+    where (d.value ->> 'due_date')::date < v_today;
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'contract_id', d.value ->> 'contract_id',
+    'client_id', d.value ->> 'client_id',
+    'description', d.value ->> 'description',
+    'due_date', d.value ->> 'due_date',
+    'amount_cents', public.financial_to_cents((d.value ->> 'amount')::numeric)
+  ) order by (d.value ->> 'due_date')::date, d.value ->> 'contract_id'), '[]'::jsonb)
+    into v_overdue_items
+    from jsonb_array_elements(v_due) as d(value)
+    where (d.value ->> 'due_date')::date < v_today;
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'contract_id', d.value ->> 'contract_id',
+    'client_id', d.value ->> 'client_id',
+    'description', d.value ->> 'description',
+    'due_date', d.value ->> 'due_date',
+    'amount_cents', public.financial_to_cents((d.value ->> 'amount')::numeric)
+  ) order by (d.value ->> 'due_date')::date, d.value ->> 'contract_id'), '[]'::jsonb)
+    into v_upcoming
+    from jsonb_array_elements(v_due) as d(value)
+    where (d.value ->> 'due_date')::date >= v_today;
+
+  return jsonb_build_object(
+    'contracted_cents', public.financial_to_cents(v_contracted),
+    'received_historical_cents', public.financial_to_cents(v_received),
+    'pending_cents', public.financial_to_cents(v_pending),
+    'period_receipts_cents', public.financial_to_cents(v_period_receipts),
+    'period_expenses_cents', public.financial_to_cents(v_period_expenses),
+    'period_profit_cents', public.financial_to_cents(v_period_receipts - v_period_expenses),
+    'overdue_cents', public.financial_to_cents(v_overdue),
+    'overdue', v_overdue_items,
+    'upcoming', v_upcoming
+  );
+end;
+$$;
+
+create or replace function public.get_cash_flow(p_start date, p_end date, p_bucket text)
+returns jsonb
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_bucket_start timestamp;
+  v_bucket_end timestamp;
+  v_range_start timestamp;
+  v_range_end timestamp;
+  v_receipts numeric;
+  v_expenses numeric;
+  v_balance numeric;
+  v_bucket_count int := 0;
+  v_result jsonb := '[]'::jsonb;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if p_start is null or p_end is null or p_end <= p_start then
+    raise exception 'Período inválido.' using errcode = '22023';
+  end if;
+  if p_bucket is null or p_bucket not in ('day','week','month','year') then
+    raise exception 'Agrupamento inválido.' using errcode = '22023';
+  end if;
+  if p_end - p_start > 1095 then
+    raise exception 'O período do fluxo de caixa não pode exceder 1095 dias.' using errcode = '22023';
+  end if;
+
+  select coalesce(sum(case when p.type = 'receipt' then p.amount else -p.amount end), 0)
+    - coalesce((
+      select sum(e.amount) from public.financial_expenses e
+      where e.status = 'paid'
+        and (e.paid_at at time zone 'America/Sao_Paulo') < p_start::timestamp
+    ), 0)
+    into v_balance
+    from public.financial_payments p
+    where (p.received_at at time zone 'America/Sao_Paulo') < p_start::timestamp;
+
+  v_bucket_start := date_trunc(p_bucket, p_start::timestamp);
+  while v_bucket_start < p_end::timestamp loop
+    if v_bucket_count >= 1095 then
+      raise exception 'O período do fluxo de caixa excede o limite de 1095 buckets.' using errcode = '22023';
+    end if;
+    v_bucket_count := v_bucket_count + 1;
+    v_bucket_end := case p_bucket
+      when 'day' then v_bucket_start + interval '1 day'
+      when 'week' then v_bucket_start + interval '7 days'
+      when 'month' then date_trunc('month', v_bucket_start + interval '1 month')
+      else date_trunc('year', v_bucket_start + interval '1 year')
+    end;
+    v_range_start := greatest(v_bucket_start, p_start::timestamp);
+    v_range_end := least(v_bucket_end, p_end::timestamp);
+    if v_range_start < v_range_end then
+      select coalesce(sum(case when p.type = 'receipt' then p.amount else -p.amount end), 0)
+        into v_receipts
+        from public.financial_payments p
+        where (p.received_at at time zone 'America/Sao_Paulo') >= v_range_start
+          and (p.received_at at time zone 'America/Sao_Paulo') < v_range_end;
+      select coalesce(sum(e.amount), 0) into v_expenses
+        from public.financial_expenses e
+        where e.status = 'paid'
+          and (e.paid_at at time zone 'America/Sao_Paulo') >= v_range_start
+          and (e.paid_at at time zone 'America/Sao_Paulo') < v_range_end;
+      v_balance := v_balance + v_receipts - v_expenses;
+      v_result := v_result || jsonb_build_array(jsonb_build_object(
+        'label', to_char(v_bucket_start, 'YYYY-MM-DD'),
+        'receipts_cents', public.financial_to_cents(v_receipts),
+        'expenses_cents', public.financial_to_cents(v_expenses),
+        'net_cents', public.financial_to_cents(v_receipts - v_expenses),
+        'balance_cents', public.financial_to_cents(v_balance)
+      ));
+    end if;
+    v_bucket_start := v_bucket_end;
+  end loop;
+  return v_result;
+end;
+$$;
+
+create or replace function public.get_expense_category_totals(p_start date, p_end date)
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = ''
+as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'category_id', category_id,
+    'name', name,
+    'amount_cents', amount_cents
+  ) order by amount_cents desc, name), '[]'::jsonb)
+  from (
+    select e.category_id, coalesce(c.name, 'Sem categoria') as name,
+      public.financial_to_cents(sum(e.amount)) as amount_cents
+    from public.financial_expenses e
+    left join public.expense_categories c on c.id = e.category_id
+    where e.status = 'paid'
+      and e.paid_at is not null
+      and (e.paid_at at time zone 'America/Sao_Paulo') >= p_start::timestamp
+      and (e.paid_at at time zone 'America/Sao_Paulo') < p_end::timestamp
+    group by e.category_id, coalesce(c.name, 'Sem categoria')
+  ) as totals
+$$;
+
+revoke all on function public.financial_to_cents(numeric) from public, anon, authenticated;
+grant execute on function public.financial_to_cents(numeric) to authenticated;
+revoke all on function public.get_financial_summary(date, date) from public, anon, authenticated;
+revoke all on function public.get_cash_flow(date, date, text) from public, anon, authenticated;
+revoke all on function public.get_expense_category_totals(date, date) from public, anon, authenticated;
+grant execute on function public.get_financial_summary(date, date) to authenticated;
+grant execute on function public.get_cash_flow(date, date, text) to authenticated;
+grant execute on function public.get_expense_category_totals(date, date) to authenticated;
+
 commit;

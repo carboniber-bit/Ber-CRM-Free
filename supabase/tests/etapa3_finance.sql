@@ -1230,6 +1230,445 @@ begin
 end
 $$;
 
+do $$
+declare
+  v_owner uuid;
+  v_other uuid;
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_client jsonb;
+  v_contract_id uuid;
+  v_future_contract_id uuid;
+  v_expense_id uuid;
+  v_paid_at timestamptz;
+  v_i integer;
+  v_invalid_amount text;
+  v_baseline jsonb;
+  v_baseline_flow jsonb;
+  v_baseline_categories jsonb;
+  v_other_baseline jsonb;
+  v_other_baseline_flow jsonb;
+  v_other_baseline_categories jsonb;
+  v_categories jsonb;
+  v_summary jsonb;
+  v_flow jsonb;
+  v_state text;
+begin
+  select id into v_owner from auth.users where id = '00000000-0000-4000-8000-000000000001';
+  select id into v_other from auth.users where id = '00000000-0000-4000-8000-000000000002';
+  if v_owner is null or v_other is null then
+    raise exception 'Usuários sintéticos da Tarefa 5 não estão disponíveis para o teste de isolamento.';
+  end if;
+  perform set_config('request.jwt.claim.sub', v_other::text, true);
+  set local role authenticated;
+  v_other_baseline := public.get_financial_summary(v_today, v_today + 1);
+  v_other_baseline_flow := public.get_cash_flow(v_today, v_today + 1, 'day');
+  v_other_baseline_categories := public.get_expense_category_totals(v_today, v_today + 1);
+
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  savepoint aggregation_case;
+
+  v_baseline := public.get_financial_summary(v_today, v_today + 1);
+  v_baseline_flow := public.get_cash_flow(v_today, v_today + 1, 'day');
+  v_baseline_categories := public.get_expense_category_totals(v_today, v_today + 1);
+  v_client := public.create_client(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'name', 'Cliente do resumo',
+    'service', 'Site',
+    'total_value', '1000.00',
+    'contracted_at', v_today
+  ));
+  v_contract_id := ((v_client ->> 'contract')::jsonb ->> 'id')::uuid;
+  v_future_contract_id := (public.create_contract(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'client_id', ((v_client ->> 'client')::jsonb ->> 'id'),
+    'service', 'Vencimento após 30 dias',
+    'total_value', '75.00',
+    'contracted_at', v_today,
+    'due_date', v_today + 45
+  )) ->> 'id')::uuid;
+  v_paid_at := (v_today + interval '12 hours') at time zone 'America/Sao_Paulo';
+  perform public.record_payment(jsonb_build_object(
+    'contract_id', v_contract_id,
+    'idempotency_key', gen_random_uuid(),
+    'type', 'receipt',
+    'amount', '300.00',
+    'received_at', v_paid_at,
+    'payment_method', 'pix',
+    'notes', null,
+    'related_payment_id', null,
+    'allocations', '[]'::jsonb
+  ));
+  v_expense_id := (public.create_expense(jsonb_build_object(
+    'description', 'Despesa paga do resumo',
+    'amount', '120.00',
+    'expense_date', v_today,
+    'due_date', v_today + 5,
+    'notes', null
+  )) ->> 'id')::uuid;
+  perform public.pay_expense(v_expense_id, jsonb_build_object(
+    'paid_at', v_paid_at,
+    'payment_method', 'pix'
+  ));
+
+  v_summary := public.get_financial_summary(v_today, v_today + 1);
+  if ((v_summary ->> 'contracted_cents')::bigint - (v_baseline ->> 'contracted_cents')::bigint) <> 100075
+    or ((v_summary ->> 'received_historical_cents')::bigint - (v_baseline ->> 'received_historical_cents')::bigint) <> 30000
+    or ((v_summary ->> 'pending_cents')::bigint - (v_baseline ->> 'pending_cents')::bigint) <> 77500
+    or ((v_summary ->> 'period_receipts_cents')::bigint - (v_baseline ->> 'period_receipts_cents')::bigint) <> 30000
+    or ((v_summary ->> 'period_expenses_cents')::bigint - (v_baseline ->> 'period_expenses_cents')::bigint) <> 12000
+    or ((v_summary ->> 'period_profit_cents')::bigint - (v_baseline ->> 'period_profit_cents')::bigint) <> 18000
+    or ((v_summary ->> 'overdue_cents')::bigint - (v_baseline ->> 'overdue_cents')::bigint) <> 0 then
+    raise exception 'Deltas do resumo financeiro incorretos.';
+  end if;
+  if not exists (
+    select 1 from jsonb_array_elements(v_summary -> 'upcoming') as item(value)
+    where value ->> 'contract_id' = v_future_contract_id::text
+      and (value ->> 'due_date')::date = v_today + 45
+  ) then
+    raise exception 'Vencimento após 30 dias foi omitido de upcoming.';
+  end if;
+
+  v_flow := public.get_cash_flow(v_today, v_today + 1, 'day');
+  if jsonb_array_length(v_flow) <> 1
+    or ((v_flow -> 0 ->> 'receipts_cents')::bigint - (v_baseline_flow -> 0 ->> 'receipts_cents')::bigint) <> 30000
+    or ((v_flow -> 0 ->> 'expenses_cents')::bigint - (v_baseline_flow -> 0 ->> 'expenses_cents')::bigint) <> 12000
+    or ((v_flow -> 0 ->> 'net_cents')::bigint - (v_baseline_flow -> 0 ->> 'net_cents')::bigint) <> 18000
+    or ((v_flow -> 0 ->> 'balance_cents')::bigint - (v_baseline_flow -> 0 ->> 'balance_cents')::bigint) <> 18000 then
+    raise exception 'Deltas do fluxo de caixa incorretos.';
+  end if;
+
+  v_categories := public.get_expense_category_totals(v_today, v_today + 1);
+  if coalesce((
+    select (value ->> 'amount_cents')::bigint from jsonb_array_elements(v_categories) as item(value)
+    where value ->> 'category_id' is null and value ->> 'name' = 'Sem categoria'
+  ), 0) - coalesce((
+    select (value ->> 'amount_cents')::bigint from jsonb_array_elements(v_baseline_categories) as item(value)
+    where value ->> 'category_id' is null and value ->> 'name' = 'Sem categoria'
+  ), 0) <> 12000 then
+    raise exception 'Deltas das despesas por categoria incorretos.';
+  end if;
+
+  begin
+    perform public.get_cash_flow(v_today, v_today + 1096, 'day');
+    raise exception 'Duração excessiva foi aceita.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'O período do fluxo de caixa não pode exceder 1095 dias.' then
+      raise;
+    end if;
+  end;
+
+  begin
+    perform public.get_cash_flow(v_today, v_today + 1, 'invalid');
+    raise exception 'Agrupamento inválido foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Agrupamento inválido.' then
+      raise;
+    end if;
+  end;
+
+  begin
+    perform public.get_cash_flow(v_today, v_today + 1, null);
+    raise exception 'Bucket NULL foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Agrupamento inválido.' then
+      raise;
+    end if;
+  end;
+
+  begin
+    perform public.financial_to_cents(0.001);
+    raise exception 'Conversão com três casas foi aceita.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Valor financeiro não pode ser convertido em centavos inteiros.' then
+      raise;
+    end if;
+  end;
+  if public.financial_to_cents(999999999999.99) <> 99999999999999
+    or public.financial_to_cents(90071992547409.91) <> 9007199254740991 then
+    raise exception 'Limite por registro ou MAX_SAFE_INTEGER foi convertido incorretamente.';
+  end if;
+  begin
+    perform public.financial_to_cents(90071992547409.92);
+    raise exception 'Agregação acima de MAX_SAFE_INTEGER foi aceita.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Valor financeiro excede o limite seguro de centavos.' then
+      raise;
+    end if;
+  end;
+
+  if not exists (
+    select 1 from pg_catalog.pg_indexes
+    where schemaname = 'public' and indexname = 'financial_payments_owner_received_sp_idx'
+      and indexdef like '%America/Sao_Paulo%'
+  ) or not exists (
+    select 1 from pg_catalog.pg_indexes
+    where schemaname = 'public' and indexname = 'financial_expenses_owner_paid_sp_idx'
+      and indexdef like '%America/Sao_Paulo%'
+  ) then
+    raise exception 'Índice de data não corresponde à expressão de São Paulo usada nas agregações.';
+  end if;
+
+  -- Limite por registro: numeric(14,2) = 999999999999.99.
+  v_contract_id := (public.create_contract(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'client_id', (v_client ->> 'client')::jsonb ->> 'id',
+    'service', 'Contrato no limite',
+    'total_value', '999999999999.99',
+    'contracted_at', v_today,
+    'due_date', v_today + 1
+  )) ->> 'id')::uuid;
+  begin
+    perform public.create_contract(jsonb_build_object(
+      'creation_key', gen_random_uuid(),
+      'client_id', (v_client ->> 'client')::jsonb ->> 'id',
+      'service', 'Contrato acima do limite',
+      'total_value', '1000000000000.00',
+      'contracted_at', v_today
+    ));
+    raise exception 'Contrato acima do limite por registro foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Informe cliente, serviço, valor e data da contratação.' then raise; end if;
+  end;
+  for v_invalid_amount in select unnest(array[
+    'abc', '1e3', 'NaN', 'Infinity', '1,23', '750.501', '-1.00'
+  ]) loop
+    begin
+      perform public.create_contract(jsonb_build_object(
+        'creation_key', gen_random_uuid(),
+        'client_id', (v_client ->> 'client')::jsonb ->> 'id',
+        'service', 'Contrato com valor textual inválido',
+        'total_value', v_invalid_amount,
+        'contracted_at', v_today
+      ));
+      raise exception 'Contrato com formato monetário inválido foi aceito.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '22023' or sqlerrm <> 'Informe cliente, serviço, valor e data da contratação.' then raise; end if;
+    end;
+    begin
+      perform public.record_payment(jsonb_build_object(
+        'contract_id', v_contract_id, 'idempotency_key', gen_random_uuid(),
+        'type', 'receipt', 'amount', v_invalid_amount, 'received_at', now(),
+        'related_payment_id', null, 'allocations', '[]'::jsonb
+      ));
+      raise exception 'Pagamento com formato monetário inválido foi aceito.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '22023' or sqlerrm <> 'Dados do pagamento inválidos.' then raise; end if;
+    end;
+    begin
+      perform public.record_payment(jsonb_build_object(
+        'contract_id', v_contract_id, 'idempotency_key', gen_random_uuid(),
+        'type', 'receipt', 'amount', '1.00', 'received_at', now(),
+        'related_payment_id', null,
+        'allocations', jsonb_build_array(jsonb_build_object(
+          'installment_id', gen_random_uuid(), 'amount', v_invalid_amount
+        ))
+      ));
+      raise exception 'Alocação com formato monetário inválido foi aceita.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '22023' or sqlerrm <> 'Alocação inválida.' then raise; end if;
+    end;
+    begin
+      perform public.create_expense(jsonb_build_object(
+        'description', 'Despesa com valor textual inválido',
+        'amount', v_invalid_amount,
+        'expense_date', v_today
+      ));
+      raise exception 'Despesa com formato monetário inválido foi aceita.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '22023' or sqlerrm <> 'Informe descrição, valor e data da despesa.' then raise; end if;
+    end;
+  end loop;
+  begin
+    perform public.replace_contract_installments(v_contract_id, jsonb_build_array(
+      jsonb_build_object('amount', '1000000000000.00', 'due_date', v_today + 1, 'notes', null)
+    ));
+    raise exception 'Parcela acima do limite por registro foi aceita.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Cada parcela exige valor positivo com duas casas e vencimento.' then raise; end if;
+  end;
+  perform public.replace_contract_installments(v_contract_id, jsonb_build_array(
+    jsonb_build_object('amount', '999999999999.99', 'due_date', v_today + 1, 'notes', null)
+  ));
+  begin
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id, 'idempotency_key', gen_random_uuid(),
+      'type', 'receipt', 'amount', '1000000000000.00', 'received_at', now(),
+      'related_payment_id', null, 'allocations', '[]'::jsonb
+    ));
+    raise exception 'Pagamento acima do limite por registro foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Dados do pagamento inválidos.' then raise; end if;
+  end;
+  begin
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id, 'idempotency_key', gen_random_uuid(),
+      'type', 'receipt', 'amount', '999999999999.99', 'received_at', now(),
+      'related_payment_id', null,
+      'allocations', jsonb_build_array(jsonb_build_object(
+        'installment_id', (select id from public.contract_installments where contract_id = v_contract_id),
+        'amount', '1000000000000.00'
+      ))
+    ));
+    raise exception 'Alocação acima do limite por registro foi aceita.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Alocação inválida.' then raise; end if;
+  end;
+  perform public.record_payment(jsonb_build_object(
+    'contract_id', v_contract_id, 'idempotency_key', gen_random_uuid(),
+    'type', 'receipt', 'amount', '999999999999.99', 'received_at', now(),
+    'related_payment_id', null,
+    'allocations', jsonb_build_array(jsonb_build_object(
+      'installment_id', (select id from public.contract_installments where contract_id = v_contract_id),
+      'amount', '999999999999.99'
+    ))
+  ));
+  perform public.adjust_contract(v_contract_id, 999999999999.99);
+  begin
+    perform public.adjust_contract(v_contract_id, 1000000000000.00);
+    raise exception 'Ajuste acima do limite por registro foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Novo total inválido.' then raise; end if;
+  end;
+
+  v_expense_id := (public.create_expense(jsonb_build_object(
+    'description', 'Despesa no limite',
+    'category_id', null,
+    'amount', '999999999999.99',
+    'expense_date', v_today,
+    'due_date', v_today + 1,
+    'project_id', null,
+    'contract_id', null,
+    'notes', null
+  )) ->> 'id')::uuid;
+  perform public.update_expense(v_expense_id, jsonb_build_object(
+    'description', 'Despesa no limite',
+    'category_id', null,
+    'amount', '999999999999.99',
+    'expense_date', v_today,
+    'due_date', v_today + 1,
+    'project_id', null,
+    'contract_id', null,
+    'notes', null
+  ));
+  for v_invalid_amount in select unnest(array[
+    'abc', '1e3', 'NaN', 'Infinity', '1,23', '750.501', '-1.00'
+  ]) loop
+    begin
+      perform public.update_expense(v_expense_id, jsonb_build_object(
+        'description', 'Despesa com valor textual inválido',
+        'category_id', null,
+        'amount', v_invalid_amount,
+        'expense_date', v_today,
+        'due_date', v_today + 1,
+        'project_id', null,
+        'contract_id', null,
+        'notes', null
+      ));
+      raise exception 'Edição de despesa com formato monetário inválido foi aceita.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '22023' or sqlerrm <> 'Informe descrição e valor válidos.' then raise; end if;
+    end;
+  end loop;
+  begin
+    perform public.create_expense(jsonb_build_object(
+      'description', 'Despesa acima do limite',
+      'amount', '1000000000000.00',
+      'expense_date', v_today
+    ));
+    raise exception 'Despesa acima do limite por registro foi aceita.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Informe descrição, valor e data da despesa.' then raise; end if;
+  end;
+  begin
+    perform public.update_expense(v_expense_id, jsonb_build_object(
+      'description', 'Despesa acima do limite',
+      'category_id', null,
+      'amount', '1000000000000.00',
+      'expense_date', v_today,
+      'due_date', v_today + 1,
+      'project_id', null,
+      'contract_id', null,
+      'notes', null
+    ));
+    raise exception 'Edição de despesa acima do limite por registro foi aceita.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Informe descrição e valor válidos.' then raise; end if;
+  end;
+
+  -- Noventa e um registros no limite excedem MAX_SAFE_INTEGER em centavos.
+  for v_i in 2..91 loop
+    v_contract_id := (public.create_contract(jsonb_build_object(
+      'creation_key', gen_random_uuid(),
+      'client_id', (v_client ->> 'client')::jsonb ->> 'id',
+      'service', 'Contrato de agregação ' || v_i,
+      'total_value', '999999999999.99',
+      'contracted_at', v_today
+    )) ->> 'id')::uuid;
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id, 'idempotency_key', gen_random_uuid(),
+      'type', 'receipt', 'amount', '999999999999.99', 'received_at', now(),
+      'related_payment_id', null, 'allocations', '[]'::jsonb
+    ));
+  end loop;
+  begin
+    perform public.get_financial_summary(v_today, v_today + 1);
+    raise exception 'Agregação real acima de MAX_SAFE_INTEGER foi aceita.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Valor financeiro excede o limite seguro de centavos.' then raise; end if;
+  end;
+
+  rollback to savepoint aggregation_case;
+  release savepoint aggregation_case;
+
+  perform set_config('request.jwt.claim.sub', v_other::text, true);
+  v_summary := public.get_financial_summary(v_today, v_today + 1);
+  v_flow := public.get_cash_flow(v_today, v_today + 1, 'day');
+  v_categories := public.get_expense_category_totals(v_today, v_today + 1);
+  if v_summary is distinct from v_other_baseline then
+    raise exception 'Resumo do segundo proprietário mudou após mutações do primeiro.';
+  end if;
+  if v_flow is distinct from v_other_baseline_flow then
+    raise exception 'Fluxo de caixa do segundo proprietário mudou após mutações do primeiro.';
+  end if;
+  if v_categories is distinct from v_other_baseline_categories then
+    raise exception 'Despesas por categoria do segundo proprietário mudaram após mutações do primeiro.';
+  end if;
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+
+  if exists (
+    select 1 from pg_catalog.pg_proc p
+    where p.oid in (
+      'public.get_financial_summary(date,date)'::regprocedure,
+      'public.get_cash_flow(date,date,text)'::regprocedure,
+      'public.get_expense_category_totals(date,date)'::regprocedure
+    ) and p.prosecdef
+  ) then
+    raise exception 'RPC de leitura não está security invoker.';
+  end if;
+
+  reset role;
+  raise notice 'Contrato SQL de resumo, fluxo, limites e RLS aprovado.';
+end
+$$;
+
 create extension if not exists dblink;
 
 do $$
