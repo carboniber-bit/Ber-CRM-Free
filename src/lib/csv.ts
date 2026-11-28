@@ -2,6 +2,7 @@ import Papa from 'papaparse'
 import {
   emptyLeadDraft,
   LEAD_STATUSES,
+  NICHE_ALIASES,
   NICHE_LABELS,
   NICHES,
   STATUS_LABELS,
@@ -64,13 +65,22 @@ function parseStatus(raw: string): LeadStatus | null {
   return byLabel ?? null
 }
 
+function normalizedNiche(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\s_/-]+/g, ' ')
+}
+
 function parseNiche(raw: string): string | null {
-  const v = raw.trim().toLowerCase()
-  if (v === '') return null
-  const byValue = NICHES.find((n) => n === v)
-  if (byValue) return byValue
-  const byLabel = NICHES.find((n) => NICHE_LABELS[n].toLowerCase() === v)
-  return byLabel ?? v
+  const value = raw.trim().toLowerCase()
+  if (value === '') return null
+  const normalized = normalizedNiche(raw)
+  const known = NICHES.find((niche) => [niche, NICHE_LABELS[niche], ...(NICHE_ALIASES[niche] ?? [])]
+    .some((candidate) => normalizedNiche(candidate) === normalized))
+  return known ?? value
 }
 
 const MAX_ESTIMATED_VALUE = 9999999999.99

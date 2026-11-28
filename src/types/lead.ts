@@ -22,7 +22,7 @@ export const STATUS_LABELS: Record<LeadStatus, string> = {
 export const NICHES = [
   'barbearia', 'manicure', 'nail_designer', 'salao_beleza', 'restaurante',
   'pizzaria', 'hamburgueria', 'lanchonete', 'cafeteria', 'clinica_estetica',
-  'comercio', 'outros',
+  'imobiliaria', 'construtora', 'advogado', 'bar', 'comercio', 'outros',
 ] as const
 export type Niche = (typeof NICHES)[number]
 
@@ -37,8 +37,21 @@ export const NICHE_LABELS: Record<Niche, string> = {
   lanchonete: 'Lanchonete',
   cafeteria: 'Cafeteria',
   clinica_estetica: 'Clínica de estética',
+  imobiliaria: 'Imobiliárias',
+  construtora: 'Construtoras',
+  advogado: 'Advogados',
+  bar: 'Bares',
   comercio: 'Pequeno comércio',
   outros: 'Outros',
+}
+
+export const NICHE_ALIASES: Partial<Record<Niche, readonly string[]>> = {
+  manicure: ['manicure / nail designer'],
+  nail_designer: ['manicure / nail designer'],
+  salao_beleza: ['estúdio de beleza'],
+  clinica_estetica: ['clínica estética'],
+  imobiliaria: ['imobiliária'],
+  comercio: ['comércio'],
 }
 
 export const PRESENCE_VALUES = ['yes', 'no', 'unverified'] as const

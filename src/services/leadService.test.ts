@@ -237,6 +237,15 @@ describe('listLeads', () => {
   })
 
   it.each([
+    ['imobiliaria', 'Imobiliárias'],
+    ['imobiliaria', 'Imobiliária'],
+    ['imobiliaria', 'IMOBILIARIAS'],
+    ['construtora', 'Construtoras'],
+    ['construtora', 'Construtora'],
+    ['advogado', 'Advogados'],
+    ['advogado', 'Advogado'],
+    ['bar', 'Bares'],
+    ['bar', 'Bar'],
     ['manicure', 'manicure / nail designer'],
     ['manicure', 'manicure/nail designer'],
     ['manicure', 'manicure - nail designer'],

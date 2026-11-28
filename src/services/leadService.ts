@@ -4,6 +4,7 @@ import { localDayBoundary, onlyDigits } from '../lib/format'
 import { normalizePhoneForComparison } from '../lib/whatsapp'
 import {
   situationStatuses,
+  NICHE_ALIASES,
   NICHES,
   NICHE_LABELS,
   type Lead,
@@ -78,19 +79,11 @@ function nichePatterns(value: string): string[] {
   return [...patterns]
 }
 
-const NICHE_FILTER_ALIASES: Record<string, string[]> = {
-  manicure: ['manicure / nail designer'],
-  nail_designer: ['manicure / nail designer'],
-  salao_beleza: ['estúdio de beleza'],
-  clinica_estetica: ['clínica estética'],
-  comercio: ['comércio'],
-}
-
 const NICHE_FILTERS = new Map<string, string[]>(
   NICHES.map((niche) => [niche, [...new Set([
     ...nichePatterns(niche),
     ...nichePatterns(NICHE_LABELS[niche]),
-    ...(NICHE_FILTER_ALIASES[niche] ?? []).flatMap(nichePatterns),
+    ...(NICHE_ALIASES[niche] ?? []).flatMap(nichePatterns),
   ])]]),
 )
 

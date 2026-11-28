@@ -113,6 +113,23 @@ describe('parseLeadsCsv', () => {
     expect(rows[1].draft?.status).toBe('interessado')
   })
 
+  it.each([
+    ['imobiliaria', 'Imobiliárias'],
+    ['imobiliaria', 'Imobiliária'],
+    ['imobiliaria', 'IMOBILIARIAS'],
+    ['construtora', 'Construtoras'],
+    ['construtora', 'Construtora'],
+    ['advogado', 'Advogados'],
+    ['advogado', 'Advogado'],
+    ['bar', 'Bares'],
+    ['bar', 'Bar'],
+  ])('normaliza o nicho %s a partir de %s no CSV', (niche, raw) => {
+    const rows = parseLeadsCsv(`nome,nicho\nEmpresa,${raw}`)
+
+    expect(rows[0].errors).toEqual([])
+    expect(rows[0].draft?.niche).toBe(niche)
+  })
+
   it('valor inválido vira erro', () => {
     const rows = parseLeadsCsv('nome,valor_estimado\nA,abc')
     expect(rows[0].errors.join(' ')).toMatch(/valor_estimado/)

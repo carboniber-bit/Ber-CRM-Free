@@ -68,6 +68,17 @@ beforeEach(() => {
 })
 
 describe('LeadForm', () => {
+  it.each([
+    ['imobiliaria', 'Imobiliárias'],
+    ['construtora', 'Construtoras'],
+    ['advogado', 'Advogados'],
+    ['bar', 'Bares'],
+  ])('oferece o nicho %s com o rótulo %s', (niche, label) => {
+    renderForm()
+
+    expect((screen.getByRole('option', { name: label }) as HTMLOptionElement).value).toBe(niche)
+  })
+
   it('salva o link exato do Maps e normaliza um usuário do Instagram', async () => {
     createLead.mockResolvedValue(lead)
     renderForm()
