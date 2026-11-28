@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExpenseCategory, FinancialExpense } from '../../types/finance'
@@ -22,6 +23,24 @@ function deferred<T>() {
   let reject!: (reason?: unknown) => void
   const promise = new Promise<T>((resolvePromise, rejectPromise) => { resolve = resolvePromise; reject = rejectPromise })
   return { promise, resolve, reject }
+}
+
+function ExpenseSession({ expense, onClose, onSaved }: {
+  expense?: FinancialExpense
+  onClose: () => void
+  onSaved: () => void | Promise<void>
+}) {
+  const [open, setOpen] = useState(true)
+  return <>
+    {!open && <button type="button" onClick={() => setOpen(true)}>Reabrir formulário</button>}
+    <ExpenseForm open={open} expense={expense} categories={[category]} projects={[]} contracts={[]}
+      onClose={() => { setOpen(false); onClose() }} onSaved={onSaved} />
+  </>
+}
+
+function fillExpense(description: string) {
+  fireEvent.change(screen.getByLabelText('Descrição *'), { target: { value: description } })
+  fireEvent.change(screen.getByLabelText('Valor (R$) *'), { target: { value: '12,50' } })
 }
 
 afterEach(cleanup)
@@ -168,5 +187,149 @@ describe('ExpenseForm', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Falha temporária')
     fireEvent.submit(dialog)
     await waitFor(() => expect(mocks.updateExpenseNotes).toHaveBeenCalledTimes(2))
+  })
+
+  it('não deixa o sucesso antigo das notas fechar nem liberar a guarda da nova sessão', async () => {
+    const oldRequest = deferred<FinancialExpense>()
+    const newRequest = deferred<FinancialExpense>()
+    mocks.updateExpenseNotes.mockReturnValueOnce(oldRequest.promise).mockReturnValueOnce(newRequest.promise)
+    const onClose = vi.fn()
+    const onSaved = vi.fn()
+    render(<ExpenseSession expense={paid} onClose={onClose} onSaved={onSaved} />)
+    fireEvent.change(screen.getByLabelText('Notas complementares'), { target: { value: 'Nota antiga' } })
+    let dialog = screen.getByRole('dialog', { name: 'Editar despesa' })
+    fireEvent.submit(dialog)
+    expect(mocks.updateExpenseNotes).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }))
+    expect(screen.queryByRole('dialog', { name: 'Editar despesa' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Reabrir formulário' }))
+    onClose.mockClear()
+    dialog = screen.getByRole('dialog', { name: 'Editar despesa' })
+    fireEvent.change(screen.getByLabelText('Notas complementares'), { target: { value: 'Nota nova' } })
+    fireEvent.submit(dialog)
+    expect(mocks.updateExpenseNotes).toHaveBeenCalledTimes(2)
+
+    await act(async () => { oldRequest.resolve({ ...paid, notes: 'Nota antiga' }); await oldRequest.promise })
+    expect(screen.getByRole('dialog', { name: 'Editar despesa' })).toBe(dialog)
+    expect((screen.getByLabelText('Notas complementares') as HTMLTextAreaElement).value).toBe('Nota nova')
+    expect((screen.getByRole('button', { name: 'Salvando...' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
+    fireEvent.submit(dialog)
+    expect(mocks.updateExpenseNotes).toHaveBeenCalledTimes(2)
+
+    await act(async () => { newRequest.resolve({ ...paid, notes: 'Nota nova' }); await newRequest.promise })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(onSaved).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog', { name: 'Editar despesa' })).toBeNull()
+  })
+
+  it('não deixa a falha antiga das notas contaminar nem liberar a guarda da nova sessão', async () => {
+    const oldRequest = deferred<FinancialExpense>()
+    const newRequest = deferred<FinancialExpense>()
+    mocks.updateExpenseNotes.mockReturnValueOnce(oldRequest.promise).mockReturnValueOnce(newRequest.promise)
+    const onClose = vi.fn()
+    const onSaved = vi.fn()
+    render(<ExpenseSession expense={paid} onClose={onClose} onSaved={onSaved} />)
+    fireEvent.change(screen.getByLabelText('Notas complementares'), { target: { value: 'Nota antiga' } })
+    let dialog = screen.getByRole('dialog', { name: 'Editar despesa' })
+    fireEvent.submit(dialog)
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reabrir formulário' }))
+    onClose.mockClear()
+    dialog = screen.getByRole('dialog', { name: 'Editar despesa' })
+    fireEvent.change(screen.getByLabelText('Notas complementares'), { target: { value: 'Nota nova' } })
+    fireEvent.submit(dialog)
+    expect(mocks.updateExpenseNotes).toHaveBeenCalledTimes(2)
+
+    await act(async () => { oldRequest.reject(new Error('Falha antiga')); await oldRequest.promise.catch(() => undefined) })
+    expect(screen.getByRole('dialog', { name: 'Editar despesa' })).toBe(dialog)
+    expect((screen.getByLabelText('Notas complementares') as HTMLTextAreaElement).value).toBe('Nota nova')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Salvando...' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
+    fireEvent.submit(dialog)
+    expect(mocks.updateExpenseNotes).toHaveBeenCalledTimes(2)
+
+    await act(async () => { newRequest.resolve({ ...paid, notes: 'Nota nova' }); await newRequest.promise })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { kind: 'create', expense: undefined, dialogName: 'Nova despesa' },
+    { kind: 'update', expense: pending, dialogName: 'Editar despesa' },
+  ] as const)('não deixa o sucesso antigo de $kind fechar nem liberar a guarda da nova sessão', async ({ kind, expense, dialogName }) => {
+    const oldRequest = deferred<FinancialExpense>()
+    const newRequest = deferred<FinancialExpense>()
+    const operation = kind === 'create' ? mocks.createExpense : mocks.updateExpense
+    operation.mockReturnValueOnce(oldRequest.promise).mockReturnValueOnce(newRequest.promise)
+    const onClose = vi.fn()
+    const onSaved = vi.fn()
+    render(<ExpenseSession expense={expense} onClose={onClose} onSaved={onSaved} />)
+    fillExpense('Descrição antiga')
+    let dialog = screen.getByRole('dialog', { name: dialogName })
+    fireEvent.submit(dialog)
+    expect(operation).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }))
+    expect(screen.queryByRole('dialog', { name: dialogName })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Reabrir formulário' }))
+    onClose.mockClear()
+    dialog = screen.getByRole('dialog', { name: dialogName })
+    fillExpense('Descrição nova')
+    fireEvent.submit(dialog)
+    expect(operation).toHaveBeenCalledTimes(2)
+
+    await act(async () => { oldRequest.resolve(pending); await oldRequest.promise })
+    expect(screen.getByRole('dialog', { name: dialogName })).toBe(dialog)
+    expect((screen.getByLabelText('Descrição *') as HTMLInputElement).value).toBe('Descrição nova')
+    expect((screen.getByRole('button', { name: 'Salvando...' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
+    fireEvent.submit(dialog)
+    expect(operation).toHaveBeenCalledTimes(2)
+
+    await act(async () => { newRequest.resolve(pending); await newRequest.promise })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(onSaved).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog', { name: dialogName })).toBeNull()
+  })
+
+  it.each([
+    { kind: 'create', expense: undefined, dialogName: 'Nova despesa' },
+    { kind: 'update', expense: pending, dialogName: 'Editar despesa' },
+  ] as const)('não deixa a falha antiga de $kind contaminar nem liberar a guarda da nova sessão', async ({ kind, expense, dialogName }) => {
+    const oldRequest = deferred<FinancialExpense>()
+    const newRequest = deferred<FinancialExpense>()
+    const operation = kind === 'create' ? mocks.createExpense : mocks.updateExpense
+    operation.mockReturnValueOnce(oldRequest.promise).mockReturnValueOnce(newRequest.promise)
+    const onClose = vi.fn()
+    const onSaved = vi.fn()
+    render(<ExpenseSession expense={expense} onClose={onClose} onSaved={onSaved} />)
+    fillExpense('Descrição antiga')
+    let dialog = screen.getByRole('dialog', { name: dialogName })
+    fireEvent.submit(dialog)
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reabrir formulário' }))
+    onClose.mockClear()
+    dialog = screen.getByRole('dialog', { name: dialogName })
+    fillExpense('Descrição nova')
+    fireEvent.submit(dialog)
+    expect(operation).toHaveBeenCalledTimes(2)
+
+    await act(async () => { oldRequest.reject(new Error('Falha antiga')); await oldRequest.promise.catch(() => undefined) })
+    expect(screen.getByRole('dialog', { name: dialogName })).toBe(dialog)
+    expect((screen.getByLabelText('Descrição *') as HTMLInputElement).value).toBe('Descrição nova')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Salvando...' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
+    fireEvent.submit(dialog)
+    expect(operation).toHaveBeenCalledTimes(2)
+
+    await act(async () => { newRequest.resolve(pending); await newRequest.promise })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(onSaved).toHaveBeenCalledTimes(1)
   })
 })

@@ -30,19 +30,27 @@ export function ExpenseForm({ open, expense, categories, projects, contracts, on
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
+  const sessionRef = useRef(0)
   const notesOnly = Boolean(expense && expense.status !== 'pending')
 
   useEffect(() => {
-    if (!open) return
-    setDescription(expense?.description ?? '')
-    setCategoryId(expense?.category_id ?? '')
-    setAmount(expense ? toMoneyDecimal(expense.amount_cents).replace('.', ',') : '')
-    setExpenseDate(expense?.expense_date ?? getSaoPauloToday())
-    setDueDate(expense?.due_date ?? '')
-    setProjectId(expense?.project_id ?? '')
-    setContractId(expense?.contract_id ?? '')
-    setNotes(expense?.notes ?? '')
-    setError('')
+    const session = ++sessionRef.current
+    savingRef.current = false
+    if (open) {
+      setSaving(false)
+      setDescription(expense?.description ?? '')
+      setCategoryId(expense?.category_id ?? '')
+      setAmount(expense ? toMoneyDecimal(expense.amount_cents).replace('.', ',') : '')
+      setExpenseDate(expense?.expense_date ?? getSaoPauloToday())
+      setDueDate(expense?.due_date ?? '')
+      setProjectId(expense?.project_id ?? '')
+      setContractId(expense?.contract_id ?? '')
+      setNotes(expense?.notes ?? '')
+      setError('')
+    }
+    return () => {
+      if (sessionRef.current === session) sessionRef.current += 1
+    }
   }, [open, expense])
 
   function changeProject(next: string) {
@@ -61,12 +69,21 @@ export function ExpenseForm({ open, expense, categories, projects, contracts, on
 
   async function save() {
     if (savingRef.current) return
+    const session = sessionRef.current
     if (notesOnly && expense) {
       savingRef.current = true
       setSaving(true); setError('')
-      try { await updateExpenseNotes(expense.id, { notes }); await onSaved(); onClose() }
-      catch (cause) { setError(cause instanceof Error ? cause.message : 'Não foi possível salvar as notas.') }
-      finally { savingRef.current = false; setSaving(false) }
+      try {
+        await updateExpenseNotes(expense.id, { notes })
+        if (sessionRef.current !== session) return
+        await onSaved()
+        if (sessionRef.current !== session) return
+        onClose()
+      } catch (cause) {
+        if (sessionRef.current === session) setError(cause instanceof Error ? cause.message : 'Não foi possível salvar as notas.')
+      } finally {
+        if (sessionRef.current === session) { savingRef.current = false; setSaving(false) }
+      }
       return
     }
     const cents = parseMoneyInput(amount)
@@ -84,9 +101,15 @@ export function ExpenseForm({ open, expense, categories, projects, contracts, on
     try {
       if (expense) await updateExpense(expense.id, input)
       else await createExpense(input)
-      await onSaved(); onClose()
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Não foi possível salvar a despesa.') }
-    finally { savingRef.current = false; setSaving(false) }
+      if (sessionRef.current !== session) return
+      await onSaved()
+      if (sessionRef.current !== session) return
+      onClose()
+    } catch (cause) {
+      if (sessionRef.current === session) setError(cause instanceof Error ? cause.message : 'Não foi possível salvar a despesa.')
+    } finally {
+      if (sessionRef.current === session) { savingRef.current = false; setSaving(false) }
+    }
   }
 
   if (!open) return null

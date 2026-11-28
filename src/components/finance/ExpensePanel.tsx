@@ -177,6 +177,10 @@ function PayExpenseDialog({ expense, onClose, onSaved }: { expense: FinancialExp
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
   const [error, setError] = useState('')
+  function dismiss() {
+    if (savingRef.current) return
+    onClose()
+  }
   async function pay() {
     if (savingRef.current) return
     if (!paidAt) { setError('Informe a data do pagamento.'); return }
@@ -193,7 +197,7 @@ function PayExpenseDialog({ expense, onClose, onSaved }: { expense: FinancialExp
     <label className="mt-4 block text-sm">Data do pagamento<input type="date" className={fieldClass} value={paidAt} onChange={(event) => setPaidAt(event.target.value)} /></label>
     <label className="mt-3 block text-sm">Forma de pagamento<select className={fieldClass} value={method} onChange={(event) => setMethod(event.target.value)}><option value="pix">Pix</option><option value="cartao">Cartão</option><option value="transferencia">Transferência</option><option value="dinheiro">Dinheiro</option></select></label>
     {error && <p id="pay-expense-error" role="alert" className="mt-3 text-sm text-danger">{error}</p>}
-    <div className="mt-6 flex justify-end gap-2"><button type="button" className="rounded-lg border border-line px-4 py-2 text-sm" onClick={onClose}>Fechar</button><button type="submit" className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-bg" disabled={saving}>{saving ? 'Salvando...' : 'Confirmar pagamento'}</button></div>
+    <div className="mt-6 flex justify-end gap-2"><button type="button" className="rounded-lg border border-line px-4 py-2 text-sm" disabled={saving} onClick={dismiss}>Fechar</button><button type="submit" className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-bg" disabled={saving}>{saving ? 'Salvando...' : 'Confirmar pagamento'}</button></div>
   </form></div>
 }
 
@@ -201,6 +205,10 @@ function CancelExpenseDialog({ expense, onClose, onSaved }: { expense: Financial
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
   const [error, setError] = useState('')
+  function dismiss() {
+    if (savingRef.current) return
+    onClose()
+  }
   async function cancel() {
     if (savingRef.current) return
     savingRef.current = true
@@ -214,6 +222,6 @@ function CancelExpenseDialog({ expense, onClose, onSaved }: { expense: Financial
     className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 p-4"><div className="w-full max-w-md rounded-xl border border-line bg-surface p-6">
     <h2 className="text-lg font-semibold">Cancelar despesa</h2><p id="cancel-expense-description" className="mt-2 text-sm text-muted">A despesa pendente será cancelada e não entrará no caixa. O registro será preservado.</p>
     {error && <p id="cancel-expense-error" role="alert" className="mt-3 text-sm text-danger">{error}</p>}
-    <div className="mt-6 flex justify-end gap-2"><button type="button" className="rounded-lg border border-line px-4 py-2 text-sm" onClick={onClose}>Voltar</button><button type="button" className="rounded-lg bg-danger px-4 py-2 text-sm font-semibold text-bg" disabled={saving} onClick={() => void cancel()}>{saving ? 'Cancelando...' : 'Confirmar cancelamento'}</button></div>
+    <div className="mt-6 flex justify-end gap-2"><button type="button" className="rounded-lg border border-line px-4 py-2 text-sm" disabled={saving} onClick={dismiss}>Voltar</button><button type="button" className="rounded-lg bg-danger px-4 py-2 text-sm font-semibold text-bg" disabled={saving} onClick={() => void cancel()}>{saving ? 'Cancelando...' : 'Confirmar cancelamento'}</button></div>
   </div></div>
 }

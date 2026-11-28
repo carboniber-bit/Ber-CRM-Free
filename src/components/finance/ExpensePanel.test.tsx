@@ -149,6 +149,56 @@ describe('ExpensePanel', () => {
     expect(screen.getByText('Vencida')).not.toBeNull()
   })
 
+  it('impede fechamento rápido do pagamento pendente e preserva uma única requisição', async () => {
+    const request = deferred<FinancialExpense>()
+    mocks.payExpense.mockReturnValueOnce(request.promise).mockResolvedValueOnce({ ...expense, status: 'paid' })
+    render(<ExpensePanel projects={[]} contracts={[]} />)
+    await screen.findByText('Servidor')
+    fireEvent.click(screen.getByRole('button', { name: 'Pagar despesa' }))
+    const dialog = screen.getByRole('dialog', { name: 'Pagar despesa' })
+    const form = dialog.querySelector('form') as HTMLFormElement
+    const close = screen.getByRole('button', { name: 'Fechar' })
+    act(() => {
+      fireEvent.submit(form)
+      fireEvent.click(close)
+    })
+    expect(screen.getByRole('dialog', { name: 'Pagar despesa' })).toBe(dialog)
+    expect((screen.getByRole('button', { name: 'Fechar' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(mocks.payExpense).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }))
+    expect(screen.getByRole('dialog', { name: 'Pagar despesa' })).toBe(dialog)
+    expect(mocks.payExpense).toHaveBeenCalledTimes(1)
+
+    await act(async () => { request.resolve({ ...expense, status: 'paid' }); await request.promise })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Pagar despesa' })).toBeNull())
+    expect(mocks.payExpense).toHaveBeenCalledTimes(1)
+  })
+
+  it('impede fechamento rápido do cancelamento pendente e preserva uma única requisição', async () => {
+    const request = deferred<FinancialExpense>()
+    mocks.cancelExpense.mockReturnValueOnce(request.promise).mockResolvedValueOnce({ ...expense, status: 'cancelled' })
+    render(<ExpensePanel projects={[]} contracts={[]} />)
+    await screen.findByText('Servidor')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar despesa' }))
+    const dialog = screen.getByRole('dialog', { name: 'Cancelar despesa' })
+    const confirm = screen.getByRole('button', { name: 'Confirmar cancelamento' })
+    const back = screen.getByRole('button', { name: 'Voltar' })
+    act(() => {
+      fireEvent.click(confirm)
+      fireEvent.click(back)
+    })
+    expect(screen.getByRole('dialog', { name: 'Cancelar despesa' })).toBe(dialog)
+    expect((screen.getByRole('button', { name: 'Voltar' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(mocks.cancelExpense).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Voltar' }))
+    expect(screen.getByRole('dialog', { name: 'Cancelar despesa' })).toBe(dialog)
+    expect(mocks.cancelExpense).toHaveBeenCalledTimes(1)
+
+    await act(async () => { request.resolve({ ...expense, status: 'cancelled' }); await request.promise })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Cancelar despesa' })).toBeNull())
+    expect(mocks.cancelExpense).toHaveBeenCalledTimes(1)
+  })
+
   it('impede pagamento duplicado síncrono e permite retry após falha', async () => {
     const request = deferred<FinancialExpense>()
     mocks.payExpense.mockReturnValueOnce(request.promise).mockResolvedValueOnce({ ...expense, status: 'paid' })
