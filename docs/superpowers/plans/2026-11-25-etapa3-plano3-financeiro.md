@@ -4446,36 +4446,70 @@ git commit -m "feat: adicionar despesas e categorias"
 - Decisão de limite: cada registro aceita até `999999999999.99`; agregações continuam como `number` no TypeScript e são rejeitadas com `22023` quando excedem `Number.MAX_SAFE_INTEGER` em centavos. Não se retorna texto nem se trunca precisão.
 - `upcoming` inclui todos os vencimentos futuros, inclusive após 30 dias; o rótulo da UI permanece “Próximos vencimentos”.
 
-- [ ] **Etapa 1: Estender o teste SQL com savepoint, deltas e isolamento**
+- [ ] **Etapa 1: Estender o teste SQL com cenários absolutos, savepoints e isolamento**
 
 ```sql
 do $$
 declare
-  v_owner uuid;
+  v_owner uuid := '00000000-0000-4000-8000-000000000003';
   v_other uuid;
   v_today date := (now() at time zone 'America/Sao_Paulo')::date;
   v_client jsonb;
+  v_client_id uuid;
   v_contract_id uuid;
   v_future_contract_id uuid;
+  v_due_c_contract_id uuid;
+  v_due_e_contract_id uuid;
+  v_due_b_contract_id uuid;
+  v_due_d_contract_id uuid;
+  v_installment_1 uuid;
+  v_installment_2 uuid;
+  v_installment_3 uuid;
+  v_installment_e uuid;
+  v_installment_b uuid;
+  v_payment jsonb;
   v_expense_id uuid;
   v_paid_at timestamptz;
   v_i integer;
   v_invalid_amount text;
-  v_baseline jsonb;
-  v_baseline_flow jsonb;
-  v_baseline_categories jsonb;
   v_other_baseline jsonb;
   v_other_baseline_flow jsonb;
   v_other_baseline_categories jsonb;
   v_categories jsonb;
   v_summary jsonb;
   v_flow jsonb;
+  v_movement record;
+  v_period record;
+  v_count integer;
   v_state text;
 begin
-  select id into v_owner from auth.users where id = '00000000-0000-4000-8000-000000000001';
+  reset role;
+  insert into auth.users (
+    id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+    raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+  ) values (
+    '00000000-0000-4000-8000-000000000003',
+    '00000000-0000-0000-0000-000000000000',
+    'authenticated', 'authenticated', 'finance-aggregation@example.test', '', now(),
+    '{"provider":"email","providers":["email"]}'::jsonb,
+    '{"full_name":"Financeiro Aggregation"}'::jsonb, now(), now()
+  )
+  on conflict (id) do nothing;
+  if not exists (select 1 from auth.users where id = v_owner) then
+    raise exception 'Proprietário sintético dedicado não foi criado.';
+  end if;
+  if exists (select 1 from public.clients where owner_id = v_owner)
+    or exists (select 1 from public.contracts where owner_id = v_owner)
+    or exists (select 1 from public.contract_installments where owner_id = v_owner)
+    or exists (select 1 from public.financial_payments where owner_id = v_owner)
+    or exists (select 1 from public.financial_payment_allocations where owner_id = v_owner)
+    or exists (select 1 from public.financial_expenses where owner_id = v_owner) then
+    raise exception 'Proprietário sintético dedicado já possui dados financeiros.';
+  end if;
+
   select id into v_other from auth.users where id = '00000000-0000-4000-8000-000000000002';
-  if v_owner is null or v_other is null then
-    raise exception 'Usuários sintéticos da Tarefa 5 não estão disponíveis para o teste de isolamento.';
+  if v_other is null then
+    raise exception 'Segundo proprietário sintético não está disponível para o isolamento.';
   end if;
   perform set_config('request.jwt.claim.sub', v_other::text, true);
   set local role authenticated;
@@ -4486,12 +4520,10 @@ begin
   perform set_config('request.jwt.claim.sub', v_owner::text, true);
   savepoint aggregation_case;
 
-  v_baseline := public.get_financial_summary(v_today, v_today + 1);
-  v_baseline_flow := public.get_cash_flow(v_today, v_today + 1, 'day');
-  v_baseline_categories := public.get_expense_category_totals(v_today, v_today + 1);
+  savepoint summary_case;
   v_client := public.create_client(jsonb_build_object(
     'creation_key', gen_random_uuid(),
-    'name', 'Cliente do resumo',
+    'name', 'Cliente do resumo absoluto',
     'service', 'Site',
     'total_value', '1000.00',
     'contracted_at', v_today
@@ -4499,14 +4531,14 @@ begin
   v_contract_id := ((v_client ->> 'contract')::jsonb ->> 'id')::uuid;
   v_future_contract_id := (public.create_contract(jsonb_build_object(
     'creation_key', gen_random_uuid(),
-    'client_id', ((v_client ->> 'client')::jsonb ->> 'id'),
-    'service', 'Vencimento após 30 dias',
+    'client_id', (v_client ->> 'client')::jsonb ->> 'id',
+    'service', 'Vencimento após 45 dias',
     'total_value', '75.00',
     'contracted_at', v_today,
     'due_date', v_today + 45
   )) ->> 'id')::uuid;
   v_paid_at := (v_today + interval '12 hours') at time zone 'America/Sao_Paulo';
-  perform public.record_payment(jsonb_build_object(
+  v_payment := public.record_payment(jsonb_build_object(
     'contract_id', v_contract_id,
     'idempotency_key', gen_random_uuid(),
     'type', 'receipt',
@@ -4517,6 +4549,33 @@ begin
     'related_payment_id', null,
     'allocations', '[]'::jsonb
   ));
+
+  v_summary := public.get_financial_summary(v_today, v_today + 1);
+  if (v_summary ->> 'contracted_cents')::bigint is distinct from 107500
+    or (v_summary ->> 'received_historical_cents')::bigint is distinct from 30000
+    or (v_summary ->> 'pending_cents')::bigint is distinct from 77500
+    or (v_summary ->> 'period_receipts_cents')::bigint is distinct from 30000 then
+    raise exception 'Resumo absoluto após recebimento incorreto.';
+  end if;
+
+  perform public.record_payment(jsonb_build_object(
+    'contract_id', v_contract_id,
+    'idempotency_key', gen_random_uuid(),
+    'type', 'refund',
+    'amount', '40.00',
+    'received_at', v_paid_at,
+    'payment_method', 'pix',
+    'notes', null,
+    'related_payment_id', v_payment ->> 'id',
+    'allocations', '[]'::jsonb
+  ));
+  v_summary := public.get_financial_summary(v_today, v_today + 1);
+  if (v_summary ->> 'received_historical_cents')::bigint is distinct from 26000
+    or (v_summary ->> 'pending_cents')::bigint is distinct from 81500
+    or (v_summary ->> 'period_receipts_cents')::bigint is distinct from 26000 then
+    raise exception 'Resumo absoluto após estorno incorreto.';
+  end if;
+
   v_expense_id := (public.create_expense(jsonb_build_object(
     'description', 'Despesa paga do resumo',
     'amount', '120.00',
@@ -4528,44 +4587,444 @@ begin
     'paid_at', v_paid_at,
     'payment_method', 'pix'
   ));
+  perform public.create_expense(jsonb_build_object(
+    'description', 'Despesa pendente do resumo',
+    'amount', '900.00',
+    'expense_date', v_today,
+    'due_date', v_today + 5,
+    'notes', null
+  ));
+  v_expense_id := (public.create_expense(jsonb_build_object(
+    'description', 'Despesa cancelada do resumo',
+    'amount', '800.00',
+    'expense_date', v_today,
+    'due_date', v_today + 5,
+    'notes', null
+  )) ->> 'id')::uuid;
+  perform public.cancel_expense(v_expense_id);
 
   v_summary := public.get_financial_summary(v_today, v_today + 1);
-  if ((v_summary ->> 'contracted_cents')::bigint - (v_baseline ->> 'contracted_cents')::bigint) <> 100075
-    or ((v_summary ->> 'received_historical_cents')::bigint - (v_baseline ->> 'received_historical_cents')::bigint) <> 30000
-    or ((v_summary ->> 'pending_cents')::bigint - (v_baseline ->> 'pending_cents')::bigint) <> 70075
-    or ((v_summary ->> 'period_receipts_cents')::bigint - (v_baseline ->> 'period_receipts_cents')::bigint) <> 30000
-    or ((v_summary ->> 'period_expenses_cents')::bigint - (v_baseline ->> 'period_expenses_cents')::bigint) <> 12000
-    or ((v_summary ->> 'period_profit_cents')::bigint - (v_baseline ->> 'period_profit_cents')::bigint) <> 18000
-    or ((v_summary ->> 'overdue_cents')::bigint - (v_baseline ->> 'overdue_cents')::bigint) <> 0 then
-    raise exception 'Deltas do resumo financeiro incorretos.';
-  end if;
-  if not exists (
-    select 1 from jsonb_array_elements(v_summary -> 'upcoming') as item(value)
-    where value ->> 'contract_id' = v_future_contract_id::text
-      and (value ->> 'due_date')::date = v_today + 45
-  ) then
-    raise exception 'Vencimento após 30 dias foi omitido de upcoming.';
+  if (v_summary ->> 'period_expenses_cents')::bigint is distinct from 12000
+    or (v_summary ->> 'period_profit_cents')::bigint is distinct from 14000 then
+    raise exception 'Despesas pagas/pendentes/canceladas afetaram o resumo incorretamente.';
   end if;
 
-  v_flow := public.get_cash_flow(v_today, v_today + 1, 'day');
-  if jsonb_array_length(v_flow) <> 1
-    or ((v_flow -> 0 ->> 'receipts_cents')::bigint - (v_baseline_flow -> 0 ->> 'receipts_cents')::bigint) <> 30000
-    or ((v_flow -> 0 ->> 'expenses_cents')::bigint - (v_baseline_flow -> 0 ->> 'expenses_cents')::bigint) <> 12000
-    or ((v_flow -> 0 ->> 'net_cents')::bigint - (v_baseline_flow -> 0 ->> 'net_cents')::bigint) <> 18000
-    or ((v_flow -> 0 ->> 'balance_cents')::bigint - (v_baseline_flow -> 0 ->> 'balance_cents')::bigint) <> 18000 then
-    raise exception 'Deltas do fluxo de caixa incorretos.';
+  perform public.cancel_contract(v_contract_id);
+  v_summary := public.get_financial_summary(v_today, v_today + 1);
+  if (v_summary ->> 'contracted_cents')::bigint is distinct from 7500
+    or (v_summary ->> 'received_historical_cents')::bigint is distinct from 26000
+    or (v_summary ->> 'pending_cents')::bigint is distinct from 7500
+    or (v_summary ->> 'period_receipts_cents')::bigint is distinct from 26000
+    or (v_summary ->> 'period_expenses_cents')::bigint is distinct from 12000
+    or (v_summary ->> 'period_profit_cents')::bigint is distinct from 14000
+    or (v_summary ->> 'overdue_cents')::bigint is distinct from 0
+    or (v_summary -> 'overdue') is distinct from '[]'::jsonb then
+    raise exception 'Resumo absoluto após cancelamento de contrato incorreto.';
+  end if;
+  if jsonb_array_length(v_summary -> 'upcoming') <> 1
+    or not exists (
+      select 1 from jsonb_array_elements(v_summary -> 'upcoming') as item(value)
+      where value ->> 'contract_id' = v_future_contract_id::text
+        and (value ->> 'due_date')::date = v_today + 45
+        and (value ->> 'amount_cents')::bigint = 7500
+    ) then
+    raise exception 'Upcoming após cancelamento não contém somente o contrato futuro esperado.';
   end if;
 
   v_categories := public.get_expense_category_totals(v_today, v_today + 1);
-  if coalesce((
-    select (value ->> 'amount_cents')::bigint from jsonb_array_elements(v_categories) as item(value)
-    where value ->> 'category_id' is null and value ->> 'name' = 'Sem categoria'
-  ), 0) - coalesce((
-    select (value ->> 'amount_cents')::bigint from jsonb_array_elements(v_baseline_categories) as item(value)
-    where value ->> 'category_id' is null and value ->> 'name' = 'Sem categoria'
-  ), 0) <> 12000 then
-    raise exception 'Deltas das despesas por categoria incorretos.';
+  if v_categories is distinct from jsonb_build_array(jsonb_build_object(
+    'category_id', null,
+    'name', 'Sem categoria',
+    'amount_cents', 12000
+  )) then
+    raise exception 'Categorias absolutas não contêm somente a despesa paga sem categoria.';
   end if;
+
+  v_flow := public.get_cash_flow(v_today, v_today + 1, 'day');
+  if v_flow is distinct from jsonb_build_array(jsonb_build_object(
+    'label', v_today::text,
+    'receipts_cents', 26000,
+    'expenses_cents', 12000,
+    'net_cents', 14000,
+    'balance_cents', 14000
+  )) then
+    raise exception 'Caixa absoluto do resumo não corresponde ao período liquidado.';
+  end if;
+
+  rollback to savepoint summary_case;
+  release savepoint summary_case;
+
+  savepoint cash_case;
+  v_client := public.create_client(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'name', 'Cliente do caixa determinístico',
+    'service', 'Site',
+    'total_value', '1000.00',
+    'contracted_at', date '2025-12-01'
+  ));
+  v_contract_id := ((v_client ->> 'contract')::jsonb ->> 'id')::uuid;
+  for v_movement in
+    select *
+    from (values
+      ('before', timestamptz '2026-01-27 21:00:00-03', '100.00', '10.00'),
+      ('start', timestamptz '2026-01-28 00:00:00-03', '20.00', '2.00'),
+      ('inside', timestamptz '2026-01-28 15:00:00-03', '300.00', '120.00'),
+      ('next_day', timestamptz '2026-01-29 00:00:00-03', '40.00', '4.00'),
+      ('day_end', timestamptz '2026-01-30 00:00:00-03', '80.00', '8.00'),
+      ('next_week', timestamptz '2026-02-02 00:00:00-03', '50.00', '5.00'),
+      ('last_partial', timestamptz '2026-02-09 00:00:00-03', '60.00', '6.00'),
+      ('final_end', timestamptz '2026-02-10 00:00:00-03', '160.00', '16.00')
+    ) as movement(case_name, occurred_at, receipt_amount, expense_amount)
+  loop
+    perform public.record_payment(jsonb_build_object(
+      'contract_id', v_contract_id,
+      'idempotency_key', gen_random_uuid(),
+      'type', 'receipt',
+      'amount', v_movement.receipt_amount,
+      'received_at', v_movement.occurred_at,
+      'payment_method', 'pix',
+      'notes', v_movement.case_name,
+      'related_payment_id', null,
+      'allocations', '[]'::jsonb
+    ));
+    v_expense_id := (public.create_expense(jsonb_build_object(
+      'description', 'Despesa paga ' || v_movement.case_name,
+      'amount', v_movement.expense_amount,
+      'expense_date', (v_movement.occurred_at at time zone 'America/Sao_Paulo')::date,
+      'due_date', null,
+      'notes', null
+    )) ->> 'id')::uuid;
+    perform public.pay_expense(v_expense_id, jsonb_build_object(
+      'paid_at', v_movement.occurred_at,
+      'payment_method', 'pix'
+    ));
+  end loop;
+
+  v_flow := public.get_cash_flow(date '2026-01-28', date '2026-01-30', 'day');
+  if v_flow is distinct from jsonb_build_array(
+    jsonb_build_object(
+      'label', '2026-01-28', 'receipts_cents', 32000, 'expenses_cents', 12200,
+      'net_cents', 19800, 'balance_cents', 28800
+    ),
+    jsonb_build_object(
+      'label', '2026-01-29', 'receipts_cents', 4000, 'expenses_cents', 400,
+      'net_cents', 3600, 'balance_cents', 32400
+    )
+  ) then
+    raise exception 'Caixa diário não respeitou saldo inicial, fronteiras ou acumulação.';
+  end if;
+
+  v_flow := public.get_cash_flow(date '2026-01-28', date '2026-02-10', 'week');
+  if v_flow is distinct from jsonb_build_array(
+    jsonb_build_object(
+      'label', '2026-01-26', 'receipts_cents', 44000, 'expenses_cents', 13400,
+      'net_cents', 30600, 'balance_cents', 39600
+    ),
+    jsonb_build_object(
+      'label', '2026-02-02', 'receipts_cents', 5000, 'expenses_cents', 500,
+      'net_cents', 4500, 'balance_cents', 44100
+    ),
+    jsonb_build_object(
+      'label', '2026-02-09', 'receipts_cents', 6000, 'expenses_cents', 600,
+      'net_cents', 5400, 'balance_cents', 49500
+    )
+  ) then
+    raise exception 'Caixa semanal não respeitou buckets parciais ou saldo acumulado.';
+  end if;
+
+  v_flow := public.get_cash_flow(date '2026-01-28', date '2026-02-10', 'month');
+  if v_flow is distinct from jsonb_build_array(
+    jsonb_build_object(
+      'label', '2026-01-01', 'receipts_cents', 44000, 'expenses_cents', 13400,
+      'net_cents', 30600, 'balance_cents', 39600
+    ),
+    jsonb_build_object(
+      'label', '2026-02-01', 'receipts_cents', 11000, 'expenses_cents', 1100,
+      'net_cents', 9900, 'balance_cents', 49500
+    )
+  ) then
+    raise exception 'Caixa mensal não respeitou buckets parciais ou saldo acumulado.';
+  end if;
+
+  perform public.record_payment(jsonb_build_object(
+    'contract_id', v_contract_id,
+    'idempotency_key', gen_random_uuid(),
+    'type', 'receipt',
+    'amount', '70.00',
+    'received_at', timestamptz '2025-12-29 12:00:00-03',
+    'payment_method', 'pix',
+    'notes', 'year_boundary',
+    'related_payment_id', null,
+    'allocations', '[]'::jsonb
+  ));
+  v_expense_id := (public.create_expense(jsonb_build_object(
+    'description', 'Despesa paga year_boundary',
+    'amount', '7.00',
+    'expense_date', date '2025-12-29',
+    'due_date', null,
+    'notes', null
+  )) ->> 'id')::uuid;
+  perform public.pay_expense(v_expense_id, jsonb_build_object(
+    'paid_at', timestamptz '2025-12-29 12:00:00-03',
+    'payment_method', 'pix'
+  ));
+
+  v_flow := public.get_cash_flow(date '2025-12-28', date '2026-02-10', 'year');
+  if v_flow is distinct from jsonb_build_array(
+    jsonb_build_object(
+      'label', '2025-01-01', 'receipts_cents', 7000, 'expenses_cents', 700,
+      'net_cents', 6300, 'balance_cents', 6300
+    ),
+    jsonb_build_object(
+      'label', '2026-01-01', 'receipts_cents', 65000, 'expenses_cents', 15500,
+      'net_cents', 49500, 'balance_cents', 55800
+    )
+  ) then
+    raise exception 'Caixa anual não respeitou fronteira de ano ou fim exclusivo.';
+  end if;
+
+  rollback to savepoint cash_case;
+  release savepoint cash_case;
+
+  savepoint due_case;
+  v_paid_at := (v_today + interval '12 hours') at time zone 'America/Sao_Paulo';
+  v_client := public.create_client(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'name', 'Cliente dos vencimentos',
+    'service', 'Consultoria',
+    'total_value', '50.00',
+    'contracted_at', v_today
+  ));
+  v_client_id := ((v_client ->> 'client')::jsonb ->> 'id')::uuid;
+  v_due_c_contract_id := ((v_client ->> 'contract')::jsonb ->> 'id')::uuid;
+  v_contract_id := (public.create_contract(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'client_id', v_client_id,
+    'service', 'Contrato A parcelado',
+    'total_value', '600.00',
+    'contracted_at', v_today
+  )) ->> 'id')::uuid;
+  perform public.replace_contract_installments(v_contract_id, jsonb_build_array(
+    jsonb_build_object('amount', '100.00', 'due_date', v_today - 1, 'notes', null),
+    jsonb_build_object('amount', '200.00', 'due_date', v_today, 'notes', null),
+    jsonb_build_object('amount', '300.00', 'due_date', v_today + 45, 'notes', null)
+  ));
+  select id into v_installment_1 from public.contract_installments
+    where contract_id = v_contract_id and position = 0;
+  select id into v_installment_2 from public.contract_installments
+    where contract_id = v_contract_id and position = 1;
+  select id into v_installment_3 from public.contract_installments
+    where contract_id = v_contract_id and position = 2;
+  if v_installment_1 is null or v_installment_2 is null or v_installment_3 is null then
+    raise exception 'Parcelas do contrato A não foram criadas integralmente.';
+  end if;
+  v_payment := public.record_payment(jsonb_build_object(
+    'contract_id', v_contract_id,
+    'idempotency_key', gen_random_uuid(),
+    'type', 'receipt',
+    'amount', '150.00',
+    'received_at', v_paid_at,
+    'payment_method', 'pix',
+    'notes', null,
+    'related_payment_id', null,
+    'allocations', jsonb_build_array(
+      jsonb_build_object('installment_id', v_installment_1, 'amount', '100.00'),
+      jsonb_build_object('installment_id', v_installment_2, 'amount', '50.00')
+    )
+  ));
+  perform public.record_payment(jsonb_build_object(
+    'contract_id', v_contract_id,
+    'idempotency_key', gen_random_uuid(),
+    'type', 'refund',
+    'amount', '40.00',
+    'received_at', v_paid_at,
+    'payment_method', 'pix',
+    'notes', null,
+    'related_payment_id', v_payment ->> 'id',
+    'allocations', jsonb_build_array(
+      jsonb_build_object('installment_id', v_installment_1, 'amount', '40.00')
+    )
+  ));
+
+  v_due_e_contract_id := (public.create_contract(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'client_id', v_client_id,
+    'service', 'Contrato E quitado',
+    'total_value', '80.00',
+    'contracted_at', v_today
+  )) ->> 'id')::uuid;
+  perform public.replace_contract_installments(v_due_e_contract_id, jsonb_build_array(
+    jsonb_build_object('amount', '80.00', 'due_date', v_today - 2, 'notes', null)
+  ));
+  select id into v_installment_e from public.contract_installments
+    where contract_id = v_due_e_contract_id and position = 0;
+  perform public.record_payment(jsonb_build_object(
+    'contract_id', v_due_e_contract_id,
+    'idempotency_key', gen_random_uuid(),
+    'type', 'receipt',
+    'amount', '80.00',
+    'received_at', v_paid_at,
+    'payment_method', 'pix',
+    'notes', null,
+    'related_payment_id', null,
+    'allocations', jsonb_build_array(
+      jsonb_build_object('installment_id', v_installment_e, 'amount', '80.00')
+    )
+  ));
+
+  v_due_b_contract_id := (public.create_contract(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'client_id', v_client_id,
+    'service', 'Contrato B cancelado',
+    'total_value', '90.00',
+    'contracted_at', v_today
+  )) ->> 'id')::uuid;
+  perform public.replace_contract_installments(v_due_b_contract_id, jsonb_build_array(
+    jsonb_build_object('amount', '90.00', 'due_date', v_today + 45, 'notes', null)
+  ));
+  select id into v_installment_b from public.contract_installments
+    where contract_id = v_due_b_contract_id and position = 0;
+  if v_installment_b is null then
+    raise exception 'Parcela futura do contrato B cancelado não foi criada.';
+  end if;
+  perform public.cancel_contract(v_due_b_contract_id);
+
+  v_due_d_contract_id := (public.create_contract(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'client_id', v_client_id,
+    'service', 'Contrato D sem parcelas',
+    'total_value', '75.00',
+    'contracted_at', v_today,
+    'due_date', v_today + 45
+  )) ->> 'id')::uuid;
+
+  v_summary := public.get_financial_summary(v_today, v_today + 1);
+  if (v_summary ->> 'contracted_cents')::bigint is distinct from 80500
+    or (v_summary ->> 'received_historical_cents')::bigint is distinct from 19000
+    or (v_summary ->> 'pending_cents')::bigint is distinct from 61500
+    or (v_summary ->> 'period_receipts_cents')::bigint is distinct from 19000
+    or (v_summary ->> 'period_expenses_cents')::bigint is distinct from 0
+    or (v_summary ->> 'period_profit_cents')::bigint is distinct from 19000
+    or (v_summary ->> 'overdue_cents')::bigint is distinct from 4000 then
+    raise exception 'Totais absolutos de vencimentos e alocações incorretos.';
+  end if;
+  if jsonb_array_length(v_summary -> 'overdue') <> 1
+    or not exists (
+      select 1 from jsonb_array_elements(v_summary -> 'overdue') as item(value)
+      where value ->> 'contract_id' = v_contract_id::text
+        and (value ->> 'due_date')::date = v_today - 1
+        and (value ->> 'amount_cents')::bigint = 4000
+    ) then
+    raise exception 'Overdue não contém somente o saldo líquido da primeira parcela.';
+  end if;
+  if jsonb_array_length(v_summary -> 'upcoming') <> 3
+    or not exists (
+      select 1 from jsonb_array_elements(v_summary -> 'upcoming') as item(value)
+      where value ->> 'contract_id' = v_contract_id::text
+        and (value ->> 'due_date')::date = v_today
+        and (value ->> 'amount_cents')::bigint = 15000
+    )
+    or not exists (
+      select 1 from jsonb_array_elements(v_summary -> 'upcoming') as item(value)
+      where value ->> 'contract_id' = v_contract_id::text
+        and (value ->> 'due_date')::date = v_today + 45
+        and (value ->> 'amount_cents')::bigint = 30000
+    )
+    or not exists (
+      select 1 from jsonb_array_elements(v_summary -> 'upcoming') as item(value)
+      where value ->> 'contract_id' = v_due_d_contract_id::text
+        and (value ->> 'due_date')::date = v_today + 45
+        and (value ->> 'amount_cents')::bigint = 7500
+    ) then
+    raise exception 'Upcoming não contém os três saldos absolutos esperados.';
+  end if;
+  if exists (
+    select 1 from jsonb_array_elements(v_summary -> 'upcoming') as item(value)
+    where value ->> 'contract_id' = v_contract_id::text
+      and (value ->> 'due_date')::date = v_today - 1
+  ) or exists (
+    select 1 from jsonb_array_elements(v_summary -> 'overdue') as item(value)
+    where value ->> 'contract_id' = v_contract_id::text
+      and (value ->> 'due_date')::date = v_today
+  ) or exists (
+    select 1
+    from jsonb_array_elements(v_summary -> 'overdue') as overdue(value)
+    full join jsonb_array_elements(v_summary -> 'upcoming') as upcoming(value)
+      on false
+    where coalesce(overdue.value ->> 'contract_id', upcoming.value ->> 'contract_id')
+      in (v_due_e_contract_id::text, v_due_b_contract_id::text, v_due_c_contract_id::text)
+  ) then
+    raise exception 'Vencimento excluído apareceu em overdue/upcoming.';
+  end if;
+
+  rollback to savepoint due_case;
+  release savepoint due_case;
+
+  savepoint limits_case;
+  v_client := public.create_client(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'name', 'Cliente dos limites monetários',
+    'service', 'Site',
+    'total_value', '1000.00',
+    'contracted_at', v_today
+  ));
+  v_client_id := ((v_client ->> 'client')::jsonb ->> 'id')::uuid;
+
+  perform set_config('request.jwt.claim.sub', '', true);
+  begin
+    perform public.get_financial_summary(v_today, v_today + 1);
+    raise exception 'Resumo sem sessão foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '42501' or sqlerrm <> 'Sessão autenticada necessária.' then raise; end if;
+  end;
+  begin
+    perform public.get_cash_flow(v_today, v_today + 1, 'day');
+    raise exception 'Caixa sem sessão foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '42501' or sqlerrm <> 'Sessão autenticada necessária.' then raise; end if;
+  end;
+  begin
+    perform public.get_expense_category_totals(v_today, v_today + 1);
+    raise exception 'Categorias sem sessão foram aceitas.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '42501' or sqlerrm <> 'Sessão autenticada necessária.' then raise; end if;
+  end;
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+
+  for v_period in
+    select *
+    from (values
+      (null::date, v_today + 1),
+      (v_today, null::date),
+      (v_today, v_today),
+      (v_today + 1, v_today)
+    ) as invalid_period(start_date, end_date)
+  loop
+    begin
+      perform public.get_financial_summary(v_period.start_date, v_period.end_date);
+      raise exception 'Período inválido do resumo foi aceito.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '22023' or sqlerrm <> 'Período inválido.' then raise; end if;
+    end;
+    begin
+      perform public.get_cash_flow(v_period.start_date, v_period.end_date, 'day');
+      raise exception 'Período inválido do caixa foi aceito.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '22023' or sqlerrm <> 'Período inválido.' then raise; end if;
+    end;
+    begin
+      perform public.get_expense_category_totals(v_period.start_date, v_period.end_date);
+      raise exception 'Período inválido das categorias foi aceito.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '22023' or sqlerrm <> 'Período inválido.' then raise; end if;
+    end;
+  end loop;
 
   begin
     perform public.get_cash_flow(v_today, v_today + 1096, 'day');
@@ -4619,18 +5078,6 @@ begin
       raise;
     end if;
   end;
-
-  if not exists (
-    select 1 from pg_catalog.pg_indexes
-    where schemaname = 'public' and indexname = 'financial_payments_owner_received_sp_idx'
-      and indexdef like '%America/Sao_Paulo%'
-  ) or not exists (
-    select 1 from pg_catalog.pg_indexes
-    where schemaname = 'public' and indexname = 'financial_expenses_owner_paid_sp_idx'
-      and indexdef like '%America/Sao_Paulo%'
-  ) then
-    raise exception 'Índice de data não corresponde à expressão de São Paulo usada nas agregações.';
-  end if;
 
   -- Limite por registro: numeric(14,2) = 999999999999.99.
   v_contract_id := (public.create_contract(jsonb_build_object(
@@ -4854,6 +5301,9 @@ begin
     if v_state <> '22023' or sqlerrm <> 'Valor financeiro excede o limite seguro de centavos.' then raise; end if;
   end;
 
+  rollback to savepoint limits_case;
+  release savepoint limits_case;
+
   rollback to savepoint aggregation_case;
   release savepoint aggregation_case;
 
@@ -4870,30 +5320,113 @@ begin
   if v_categories is distinct from v_other_baseline_categories then
     raise exception 'Despesas por categoria do segundo proprietário mudaram após mutações do primeiro.';
   end if;
-  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  reset role;
 
+  select count(*) into v_count
+  from pg_catalog.pg_proc p
+  where p.oid in (
+    'public.financial_to_cents(numeric)'::regprocedure,
+    'public.get_financial_summary(date,date)'::regprocedure,
+    'public.get_cash_flow(date,date,text)'::regprocedure,
+    'public.get_expense_category_totals(date,date)'::regprocedure
+  );
+  if v_count <> 4 then
+    raise exception 'Uma ou mais funções financeiras não estão presentes no catálogo.';
+  end if;
   if exists (
-    select 1 from pg_catalog.pg_proc p
+    select 1
+    from pg_catalog.pg_proc p
     where p.oid in (
+      'public.financial_to_cents(numeric)'::regprocedure,
       'public.get_financial_summary(date,date)'::regprocedure,
       'public.get_cash_flow(date,date,text)'::regprocedure,
       'public.get_expense_category_totals(date,date)'::regprocedure
-    ) and p.prosecdef
+    ) and (
+      p.prosecdef
+      or p.proconfig is null
+      or not exists (
+        select 1 from unnest(p.proconfig) as config(value)
+        where config.value in ('search_path=', 'search_path=""')
+      )
+      or not pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE')
+      or pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE')
+      or exists (
+        select 1
+        from pg_catalog.aclexplode(
+          coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))
+        ) as acl
+        where acl.grantee = 0 and acl.privilege_type = 'EXECUTE'
+      )
+    )
   ) then
-    raise exception 'RPC de leitura não está security invoker.';
+    raise exception 'ACL/search_path/security invoker das funções financeiras não corresponde ao contrato.';
   end if;
 
-  reset role;
-  raise notice 'Contrato SQL de resumo, fluxo, limites e RLS aprovado.';
+  select count(*) into v_count
+  from pg_catalog.pg_class c
+  where c.oid in (
+    'public.contracts'::regclass,
+    'public.contract_installments'::regclass,
+    'public.financial_payments'::regclass,
+    'public.financial_payment_allocations'::regclass,
+    'public.financial_expenses'::regclass,
+    'public.expense_categories'::regclass
+  ) and c.relrowsecurity
+    and exists (
+      select 1
+      from pg_catalog.pg_policy policy
+      where policy.polrelid = c.oid
+        and policy.polcmd in ('r', '*')
+        and policy.polpermissive
+        and policy.polqual is not null
+        and lower(pg_catalog.pg_get_expr(policy.polqual, policy.polrelid)) like '%owner_id%'
+        and lower(pg_catalog.pg_get_expr(policy.polqual, policy.polrelid)) like '%auth.uid()%'
+        and (
+          policy.polroles = '{0}'::oid[]
+          or exists (
+            select 1 from unnest(policy.polroles) as policy_role(role_oid)
+            where pg_catalog.pg_has_role(current_user, policy_role.role_oid, 'USAGE')
+          )
+        )
+    );
+  if v_count <> 6 then
+    raise exception 'RLS ou policy de leitura por proprietário está ausente em uma tabela financeira.';
+  end if;
+
+  select count(*) into v_count
+  from pg_catalog.pg_index i
+  where i.indisvalid
+    and not i.indisunique
+    and i.indnkeyatts = 2
+    and (
+      (
+        i.indexrelid = 'public.financial_payments_owner_received_sp_idx'::regclass
+        and i.indrelid = 'public.financial_payments'::regclass
+        and i.indpred is null
+        and regexp_replace(
+          lower(pg_catalog.pg_get_indexdef(i.indexrelid)), '[[:space:]]+', ' ', 'g'
+        ) ~ '^create index (public\.)?financial_payments_owner_received_sp_idx on public\.financial_payments using btree \(owner_id,[[:space:]]+\(+received_at at time zone ''america/sao_paulo''(::text)?\)+\)$'
+      )
+      or (
+        i.indexrelid = 'public.financial_expenses_owner_paid_sp_idx'::regclass
+        and i.indrelid = 'public.financial_expenses'::regclass
+        and regexp_replace(
+          lower(pg_catalog.pg_get_indexdef(i.indexrelid)), '[[:space:]]+', ' ', 'g'
+        ) ~ '^create index (public\.)?financial_expenses_owner_paid_sp_idx on public\.financial_expenses using btree \(owner_id,[[:space:]]+\(+paid_at at time zone ''america/sao_paulo''(::text)?\)+\)[[:space:]]+where[[:space:]]+\(?status = ''paid''(::text)?\)?$'
+      )
+    );
+  if v_count <> 2 then
+    raise exception 'Definição completa de um índice financeiro de São Paulo está incorreta.';
+  end if;
+
+  raise notice 'Contrato SQL de resumo, caixa, vencimentos, limites e catálogo aprovado.';
 end
 $$;
-
-rollback;
 ```
 
 - [ ] **Etapa 2: Confirmar o vermelho**
 
-Esperado: `public.get_financial_summary(date,date)`, `public.get_cash_flow(date,date,text)` e `public.get_expense_category_totals(date,date)` não existem.
+Esperado: `public.get_financial_summary(date,date)` e `public.get_cash_flow(date,date,text)` não existem; `get_expense_category_totals` ainda não valida sessão/período; o harness não contém o proprietário dedicado, os cenários absolutos nem os probes completos de catálogo.
 
 - [ ] **Etapa 3: Inserir as agregações antes de `commit;`**
 
@@ -5130,27 +5663,40 @@ $$;
 
 create or replace function public.get_expense_category_totals(p_start date, p_end date)
 returns jsonb
-language sql
+language plpgsql
 stable
 security invoker
 set search_path = ''
 as $$
-  select coalesce(jsonb_agg(jsonb_build_object(
-    'category_id', category_id,
-    'name', name,
-    'amount_cents', amount_cents
-  ) order by amount_cents desc, name), '[]'::jsonb)
-  from (
-    select e.category_id, coalesce(c.name, 'Sem categoria') as name,
-      public.financial_to_cents(sum(e.amount)) as amount_cents
-    from public.financial_expenses e
-    left join public.expense_categories c on c.id = e.category_id
-    where e.status = 'paid'
-      and e.paid_at is not null
-      and (e.paid_at at time zone 'America/Sao_Paulo') >= p_start::timestamp
-      and (e.paid_at at time zone 'America/Sao_Paulo') < p_end::timestamp
-    group by e.category_id, coalesce(c.name, 'Sem categoria')
-  ) as totals
+declare
+  v_owner uuid := auth.uid();
+begin
+  if v_owner is null then
+    raise exception 'Sessão autenticada necessária.' using errcode = '42501';
+  end if;
+  if p_start is null or p_end is null or p_end <= p_start then
+    raise exception 'Período inválido.' using errcode = '22023';
+  end if;
+
+  return (
+    select coalesce(jsonb_agg(jsonb_build_object(
+      'category_id', category_id,
+      'name', name,
+      'amount_cents', amount_cents
+    ) order by amount_cents desc, name), '[]'::jsonb)
+    from (
+      select e.category_id, coalesce(c.name, 'Sem categoria') as name,
+        public.financial_to_cents(sum(e.amount)) as amount_cents
+      from public.financial_expenses e
+      left join public.expense_categories c on c.id = e.category_id
+      where e.status = 'paid'
+        and e.paid_at is not null
+        and (e.paid_at at time zone 'America/Sao_Paulo') >= p_start::timestamp
+        and (e.paid_at at time zone 'America/Sao_Paulo') < p_end::timestamp
+      group by e.category_id, coalesce(c.name, 'Sem categoria')
+    ) as totals
+  );
+end;
 $$;
 
 revoke all on function public.financial_to_cents(numeric) from public, anon, authenticated;
@@ -5166,12 +5712,12 @@ grant execute on function public.get_expense_category_totals(date, date) to auth
 - [ ] **Etapa 4: Revisar período, fuso e segurança**
 
 Comando: `git diff --check`
-Esperado: contrato cancelado sai apenas dos totais ativos; recebido histórico permanece; caixa usa datas efetivas; primeiro/último bucket são limitados ao intervalo; saldo acumulado inclui movimentos anteriores; duração máxima de 1095 dias e 1095 buckets; bucket `NULL` é rejeitado; sem `generate_series`; acumuladores `numeric`; conversão final respeita `MAX_SAFE_INTEGER`; índices de data correspondem às expressões de São Paulo; `upcoming` inclui vencimentos após 30 dias; RPCs de leitura `security invoker` com proprietário filtrado por RLS.
+Esperado: proprietário sintético dedicado com estado vazio e savepoints isolados; transições absolutas de recebimento, estorno, despesas e cancelamento; caixa determinístico com saldo inicial, fronteiras, buckets parciais e acúmulo em day/week/month/year; overdue/upcoming com parcelas, alocações líquidas e fallback; períodos inválidos rejeitados nas três RPCs; ACL, `search_path`, RLS e definição completa dos índices verificados por catálogo; sem `current_date`/`generate_series`; acumuladores `numeric` e conversão final dentro de `MAX_SAFE_INTEGER`; `upcoming` inclui vencimentos após 30 dias; RPCs de leitura `security invoker` com proprietário filtrado por RLS.
 
 - [ ] **Etapa 5: Executar o teste SQL completo**
 
 Comando: aplicar `supabase/tests/etapa3_finance.sql` no SQL Editor somente com as migrations 0001–0009 completas e já aplicadas. Harnesses `dblink` exigem banco descartável; versões parciais de `0009` exigem reset/replay controlado e nunca reaplicação sobre histórico aplicado.
-Esperado: notices de `update_client`, contratos/parcelas e validação textual, pagamentos/estornos, despesas/categorias e resumo/fluxo/RLS; término em `ROLLBACK`, sem dados persistidos. Os notices dos dois harnesses de concorrência pertencem às execuções separadas das Tarefas 5 e 6.
+Esperado: notices de `update_client`, contratos/parcelas e validação textual, pagamentos/estornos, despesas/categorias e `Contrato SQL de resumo, caixa, vencimentos, limites e catálogo aprovado.`; término em `ROLLBACK`, sem dados persistidos. Os notices dos dois harnesses de concorrência pertencem às execuções separadas das Tarefas 5 e 6.
 
 - [ ] **Etapa 6: Criar commit**
 
