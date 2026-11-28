@@ -1417,8 +1417,9 @@ git commit -m "feat: adicionar contratos e parcelas financeiras"
 - Produz: `update_client(uuid,jsonb) returns jsonb`, preservando a assinatura, o `contract_id` explícito e o retorno `{ client, contract }` do Plano 1.
 - Consome: `contract_installments`, `financial_payments`, `projects` e a trigger `contracts_enforce_project_allocation` do Plano 2.
 - A ordem de locks é `:clients` → `:contract:<id>` → linhas; nenhuma linha é bloqueada antes das duas advisories.
-- Qualquer parcela ou pagamento do contrato, inclusive histórico, impede mudança de total; nesse caso, a não alteração do total ainda permite editar cliente e demais campos do contrato.
+- Qualquer parcela ou pagamento do contrato, inclusive histórico, impede mudança de total; nesse caso, a não alteração do total ainda permite editar cliente e demais campos do contrato ativo.
 - Sem dependências, o total textual válido pode mudar, mas nunca pode ficar abaixo da soma de projetos não cancelados. Essa validação ocorre antes de qualquer escrita em todos os caminhos aceitos.
+- Contrato cancelado é imutável por `update_client`: a RPC rejeita a operação com SQLSTATE `23514` e mensagem exata `Contrato cancelado não pode ser alterado.`, depois de encontrar e bloquear cliente/contrato e antes de qualquer escrita.
 - Esta tarefa substitui integralmente a restrição temporária do Plano 1. O documento do Plano 1 não é alterado; seus testes aplicáveis são ajustados durante a execução desta tarefa.
 
 - [ ] **Etapa 1: Escrever o teste SQL RED antes de `rollback;`**
@@ -1441,6 +1442,8 @@ declare
   v_payload jsonb;
   v_invalid_total text;
   v_state text;
+  v_cancelled_client jsonb;
+  v_cancelled_contract jsonb;
 begin
   select id into v_owner from auth.users where id = '00000000-0000-4000-8000-000000000001';
   if v_owner is null then raise exception 'Fixture sintética do proprietário financeiro não foi criada.'; end if;
@@ -1594,15 +1597,45 @@ begin
     raise exception 'Uma falha monetária persistiu a edição do cliente.';
   end if;
 
+  perform public.cancel_contract(v_payment_contract_id);
+  select to_jsonb(c) into v_cancelled_client
+    from public.clients c where c.id = v_payment_client_id;
+  select to_jsonb(k) into v_cancelled_contract
+    from public.contracts k where k.id = v_payment_contract_id;
+  begin
+    perform public.update_client(v_payment_client_id, jsonb_build_object(
+      'contract_id', v_payment_contract_id, 'name', 'Nome cancelado que não deve persistir',
+      'service', 'Consultoria', 'total_value', '250.00', 'contracted_at', v_today
+    ));
+    raise exception 'update_client alterou cliente ou contrato cancelado.';
+  exception when others then
+    if sqlerrm = 'update_client alterou cliente ou contrato cancelado.' then raise; end if;
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '23514'
+      or sqlerrm <> 'Contrato cancelado não pode ser alterado.' then
+      raise;
+    end if;
+  end;
+  if (select to_jsonb(c) from public.clients c where c.id = v_payment_client_id) is distinct from v_cancelled_client
+    or (select to_jsonb(k) from public.contracts k where k.id = v_payment_contract_id) is distinct from v_cancelled_contract then
+    raise exception 'A rejeição de contrato cancelado alterou cliente ou contrato.';
+  end if;
+  if not exists (
+    select 1 from public.financial_payments
+    where contract_id = v_payment_contract_id and owner_id = v_owner
+  ) then
+    raise exception 'A rejeição de contrato cancelado removeu o pagamento histórico.';
+  end if;
+
   reset role;
-  raise notice 'update_client com dependências, alocação e validação textual aprovado.';
+  raise notice 'update_client com dependências, alocação, cancelamento e validação textual aprovado.';
 end
 $$;
 ```
 
 - [ ] **Etapa 2: Confirmar o vermelho**
 
-Aplicar as migrations 0001–0009 completas e executar o teste SQL. Esperado: RED no primeiro aumento sem dependências, pois a função do Plano 1 sempre exige `CONTRACT_ADJUST_REQUIRED` quando o total muda. Se `0009` ainda estiver parcial, usar somente banco descartável com reset/replay do zero; nunca reaplicar uma versão já aplicada nem reescrever histórico.
+Confirmar o RED antes da implementação. Sem PostgreSQL/Supabase runtime disponível, executar somente um checker estático que comprove a ausência da nova RPC e registre o resultado como RED estático, nunca runtime. Se um banco descartável for autorizado, aplicar as migrations 0001–0009 completas e executar o teste SQL; nunca reaplicar uma versão já aplicada nem reescrever histórico remoto.
 
 - [ ] **Etapa 3: Substituir integralmente a RPC antes de `commit;`**
 
@@ -1670,6 +1703,9 @@ begin
     for update;
   if not found then
     raise exception 'Contrato do cliente não encontrado ou acesso negado.' using errcode = '42501';
+  end if;
+  if v_contract.status = 'cancelled' then
+    raise exception 'Contrato cancelado não pode ser alterado.' using errcode = '23514';
   end if;
 
   v_old_status := v_client.status;
@@ -1861,6 +1897,19 @@ it('updateClient traduz PROJECT_ALLOCATION_EXCEEDS_CONTRACT', async () => {
     initialContract: makeInitialContract(),
   })).rejects.toThrow('O valor do contrato não pode ser menor que a soma dos projetos não cancelados.')
 })
+
+it('updateClient preserva a mensagem de contrato cancelado', async () => {
+  rpc.mockResolvedValue({
+    data: null,
+    error: { message: 'Contrato cancelado não pode ser alterado.' },
+  })
+
+  await expect(updateClient('client-1', {
+    ...makeClientWrite(),
+    contractId: 'contract-1',
+    initialContract: makeInitialContract(),
+  })).rejects.toThrow('Contrato cancelado não pode ser alterado.')
+})
 ```
 
 No teste SQL do Plano 1, imediatamente antes do bloco que tenta reduzir o total para `749.99`, criar uma parcela de `750.50` com `replace_contract_installments`. Assim, a expectativa `CONTRACT_ADJUST_REQUIRED` continua válida, agora porque existe dependência financeira, e não representa mais a restrição provisória de total readonly.
@@ -1868,7 +1917,7 @@ No teste SQL do Plano 1, imediatamente antes do bloco que tenta reduzir o total 
 - [ ] **Etapa 5: Confirmar o vermelho de UI e serviço**
 
 Comando: `npm test -- src/services/clientService.test.ts src/components/clients/ClientForm.test.tsx`
-Esperado: o campo ainda está readonly, o payload não envia `125050` e os novos erros não são traduzidos.
+Esperado: o campo ainda está readonly, o payload não envia `125050`, os erros financeiros não são traduzidos e a mensagem de contrato cancelado ainda recebe o fallback genérico.
 
 - [ ] **Etapa 6: Implementar serviço e UI**
 
@@ -1893,6 +1942,9 @@ export async function updateClient(id: string, input: UpdateClientInput): Promis
   if (error?.message.includes('PROJECT_ALLOCATION_EXCEEDS_CONTRACT:')) {
     throw new Error('O valor do contrato não pode ser menor que a soma dos projetos não cancelados.')
   }
+  if (error?.message.includes('Contrato cancelado não pode ser alterado.')) {
+    throw new Error('Contrato cancelado não pode ser alterado.')
+  }
   throwDbError(error)
   return parseClient(data)
 }
@@ -1910,13 +1962,13 @@ Renderizar o texto auxiliar nos dois modos, sem a condicional `mode === 'edit'`,
 
 - [ ] **Etapa 7: Confirmar o verde e revisar**
 
-Executar o teste SQL e o comando:
+Executar o checker SQL estático e o comando abaixo. Em banco descartável autorizado, o teste SQL deve comprovar aumento sem dependências, alocação ativa/cancelada, parcelas/pagamentos, valores inválidos, rejeição de contrato cancelado e preservação de cliente/contrato/pagamento histórico após a rejeição. Sem runtime, registrar apenas evidência estática.
 
 ```bash
 npm test -- src/services/clientService.test.ts src/components/clients/ClientForm.test.tsx
 ```
 
-Esperado: aumento sem dependências passa; projeto cancelado é excluído da soma; parcela/pagamento bloqueiam somente mudança de total; valores textuais inválidos retornam `22023`; UI envia centavos inteiros e preserva o valor após erro. Comando de revisão: `git diff --check`.
+Esperado: aumento sem dependências passa; projeto cancelado é excluído da soma; parcela/pagamento bloqueiam somente mudança de total; valores textuais inválidos retornam `22023`; contrato cancelado é rejeitado sem alterar snapshots nem remover pagamento; UI envia centavos inteiros e preserva o valor após erro. Comando de revisão: `git diff --check`.
 
 - [ ] **Etapa 8: Criar commit**
 
