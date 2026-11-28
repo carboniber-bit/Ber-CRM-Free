@@ -51,8 +51,14 @@ vi.mock('react', async (importOriginal) => {
 })
 
 vi.mock('../components/clients/ClientFinancePanel', () => ({
-  ClientFinancePanel: ({ clientId, clientName }: { clientId: string; clientName: string }) => (
-    <div>Financeiro de {clientName} ({clientId})</div>
+  ClientFinancePanel: ({ clientId, clientName, refreshToken = 0 }: {
+    clientId: string
+    clientName: string
+    refreshToken?: number
+  }) => (
+    <div data-testid="client-finance-panel" data-refresh-token={refreshToken}>
+      Financeiro de {clientName} ({clientId})
+    </div>
   ),
 }))
 
@@ -238,6 +244,7 @@ describe('ClientDetailPage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Financeiro' }))
     expect(screen.getByText('R$ 1.234,56').textContent).toBe('R$ 1.234,56')
+    expect(screen.getByTestId('client-finance-panel').getAttribute('data-refresh-token')).toBe('1')
   })
 
   it('não arquiva quando a confirmação é cancelada', async () => {
@@ -260,6 +267,26 @@ describe('ClientDetailPage', () => {
       contractId: 'contract-1',
       initialContract: expect.objectContaining({ service: 'Site', totalValueCents: 123456 }),
     })))
+  })
+
+  it('atualiza o token do painel financeiro após editar o contrato e recarregar o detalhe', async () => {
+    const edited = makeDetail({
+      contracts: [makeContract({ service: 'Consultoria editada', total_value_cents: 234567 })],
+    })
+    getClient.mockResolvedValueOnce(detail).mockResolvedValueOnce(edited)
+    updateClient.mockResolvedValue(edited.client)
+    renderPage()
+    await screen.findByRole('heading', { name: 'Empresa A' })
+    fireEvent.click(screen.getByRole('tab', { name: 'Financeiro' }))
+    expect(screen.getByTestId('client-finance-panel').getAttribute('data-refresh-token')).toBe('0')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Editar cliente' }))
+    fireEvent.change(screen.getByLabelText('Serviço contratado *'), { target: { value: 'Consultoria editada' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar cliente' }))
+
+    await waitFor(() => expect(getClient).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('Consultoria editada')).toBeTruthy()
+    expect(screen.getByTestId('client-finance-panel').getAttribute('data-refresh-token')).toBe('1')
   })
 
   it('seleciona o contrato mais recente e edita somente o contrato escolhido', async () => {
@@ -304,6 +331,7 @@ describe('ClientDetailPage', () => {
     await waitFor(() => expect(getClient).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(screen.queryByText('Atualizando…')).toBeNull())
     expect((screen.getByLabelText('Contrato') as HTMLSelectElement).value).toBe('contract-1')
+    expect(screen.getByTestId('client-finance-panel').getAttribute('data-refresh-token')).toBe('1')
   })
 
   it('desempata contratos pela id crescente quando as datas são iguais', async () => {
@@ -359,6 +387,28 @@ describe('ClientDetailPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+
+  it('não incrementa o token do painel quando a recarga do detalhe falha', async () => {
+    getClient.mockResolvedValueOnce(detail)
+      .mockResolvedValueOnce(detail)
+      .mockRejectedValueOnce(new Error('Falha ao atualizar.'))
+    renderPage()
+    await screen.findByRole('heading', { name: 'Empresa A' })
+    fireEvent.click(screen.getByRole('tab', { name: 'Financeiro' }))
+    const panel = screen.getByTestId('client-finance-panel')
+    expect(panel.getAttribute('data-refresh-token')).toBe('0')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Atualizar' }))
+    await waitFor(() => expect(getClient).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByText('Atualizando…')).toBeNull())
+    expect(panel.getAttribute('data-refresh-token')).toBe('1')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Atualizar' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Falha ao atualizar.')
+    expect(screen.getByRole('heading', { name: 'Empresa A' })).toBeTruthy()
+    expect(panel.getAttribute('data-refresh-token')).toBe('1')
+    expect(screen.getByText('R$ 1.234,56')).toBeTruthy()
   })
 
   it('descarta respostas obsoletas de dois refreshes', async () => {

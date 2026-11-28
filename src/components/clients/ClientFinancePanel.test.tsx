@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   listContracts: vi.fn(),
   getContractFinancials: vi.fn(),
   listExpensesForClient: vi.fn(),
+  contractPanelOnChanged: vi.fn(),
 }))
 vi.mock('../../services/contractService', () => mocks)
 vi.mock('../../services/expenseService', () => ({ listExpensesForClient: mocks.listExpensesForClient }))
@@ -19,12 +20,15 @@ vi.mock('../finance/ContractPanel', () => ({
     clientName?: string
     contracts?: ContractListItem[]
     onChanged?: () => void | Promise<void>
-  }) => (
-    <div data-testid="contract-panel" data-client-id={clientId} data-client-name={clientName} data-contracts={JSON.stringify(contracts)}>
-      Contratos do cliente {clientId}
-      <button type="button" onClick={() => void onChanged?.()}>Simular alteração de contrato</button>
-    </div>
-  ),
+  }) => {
+    mocks.contractPanelOnChanged.mockImplementation(() => void onChanged?.())
+    return (
+      <div data-testid="contract-panel" data-client-id={clientId} data-client-name={clientName} data-contracts={JSON.stringify(contracts)}>
+        Contratos do cliente {clientId}
+        <button type="button" onClick={() => void onChanged?.()}>Simular alteração de contrato</button>
+      </div>
+    )
+  },
 }))
 vi.mock('../finance/ExpensePanel', () => ({
   ExpensePanel: ({ clientId, onChanged }: { clientId?: string; onChanged?: () => void | Promise<void> }) => (
@@ -67,14 +71,18 @@ function makeExpense(overrides: Partial<FinancialExpense> = {}): FinancialExpens
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise })
-  return { promise, resolve }
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise
+    reject = rejectPromise
+  })
+  return { promise, resolve, reject }
 }
 
-function renderPanel(clientId = 'client-1', clientName = 'Empresa A') {
+function renderPanel(clientId = 'client-1', clientName = 'Empresa A', refreshToken?: number) {
   return render(
     <MemoryRouter>
-      <ClientFinancePanel clientId={clientId} clientName={clientName} />
+      <ClientFinancePanel clientId={clientId} clientName={clientName} refreshToken={refreshToken} />
     </MemoryRouter>,
   )
 }
@@ -203,7 +211,7 @@ describe('ClientFinancePanel', () => {
     renderPanel()
     await screen.findByText('R$ 1.000,00')
     mocks.listContracts.mockRejectedValue(new Error('Falha de rede'))
-    fireEvent.click(screen.getByRole('button', { name: 'Atualizar financeiro' }))
+    fireEvent.click(screen.getByRole('button', { name: /Atualizar financeiro/ }))
     expect((await screen.findByRole('alert')).textContent).toContain('Últimos valores válidos preservados.')
     expect(screen.getByText('R$ 1.000,00').textContent).toBe('R$ 1.000,00')
     expect(JSON.parse(screen.getByTestId('contract-panel').getAttribute('data-contracts') ?? '[]')).toEqual([contract])
@@ -222,7 +230,7 @@ describe('ClientFinancePanel', () => {
     })
     mocks.listExpensesForClient.mockRejectedValue(new Error('Falha nas despesas'))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Atualizar financeiro' }))
+    fireEvent.click(screen.getByRole('button', { name: /Atualizar financeiro/ }))
     expect((await screen.findByRole('alert')).textContent).toContain('Últimos valores válidos preservados.')
     expect(indicator('Contratado ativo').getByText('R$ 1.000,00')).toBeTruthy()
     expect(indicator('Recebido líquido histórico').getByText('R$ 300,00')).toBeTruthy()
@@ -260,6 +268,99 @@ describe('ClientFinancePanel', () => {
     expect(indicator('Contratado ativo').getByText('R$ 2.000,00')).toBeTruthy()
     expect(screen.queryByText('R$ 1.000,00')).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('invalida sincronicamente a resposta anterior ao solicitar outro refresh', async () => {
+    renderPanel()
+    await screen.findByText('R$ 1.000,00')
+    const staleContract = { ...contract, total_value_cents: 200000 }
+    const olderExpenses = deferred<FinancialExpense[]>()
+    mocks.listContracts.mockResolvedValueOnce([staleContract])
+    mocks.getContractFinancials.mockResolvedValueOnce({
+      ...detail, contract: staleContract, receivedCents: 20000, pendingCents: 180000,
+    })
+    mocks.listExpensesForClient.mockReturnValueOnce(olderExpenses.promise)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Simular alteração de contrato' }))
+    await waitFor(() => expect(mocks.listExpensesForClient).toHaveBeenCalledTimes(2))
+
+    const newer = deferred<ContractListItem[]>()
+    mocks.listContracts.mockReturnValueOnce(newer.promise)
+    await act(async () => {
+      mocks.contractPanelOnChanged()
+      olderExpenses.resolve([])
+      await olderExpenses.promise
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(mocks.listContracts).toHaveBeenCalledTimes(3))
+
+    expect(indicator('Contratado ativo').getByText('R$ 1.000,00')).toBeTruthy()
+    expect(screen.queryByText('R$ 2.000,00')).toBeNull()
+    expect((screen.getByRole('button', { name: /Atualizar financeiro/ }) as HTMLButtonElement).disabled).toBe(true)
+
+    const nextContract = { ...contract, total_value_cents: 300000 }
+    mocks.getContractFinancials.mockResolvedValueOnce({
+      ...detail, contract: nextContract, receivedCents: 30000, pendingCents: 270000,
+    })
+    await act(async () => { newer.resolve([nextContract]); await newer.promise })
+    expect(await screen.findByText('R$ 3.000,00')).toBeTruthy()
+  })
+
+  it('invalida sincronicamente a falha anterior ao solicitar outro refresh', async () => {
+    renderPanel()
+    await screen.findByText('R$ 1.000,00')
+    const olderExpenses = deferred<FinancialExpense[]>()
+    mocks.listExpensesForClient.mockReturnValueOnce(olderExpenses.promise)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Simular alteração de contrato' }))
+    await waitFor(() => expect(mocks.listExpensesForClient).toHaveBeenCalledTimes(2))
+
+    const newer = deferred<ContractListItem[]>()
+    mocks.listContracts.mockReturnValueOnce(newer.promise)
+    await act(async () => {
+      mocks.contractPanelOnChanged()
+      olderExpenses.reject(new Error('Falha obsoleta'))
+      await olderExpenses.promise.catch(() => undefined)
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(mocks.listContracts).toHaveBeenCalledTimes(3))
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(indicator('Contratado ativo').getByText('R$ 1.000,00')).toBeTruthy()
+    expect((screen.getByRole('button', { name: /Atualizar financeiro/ }) as HTMLButtonElement).disabled).toBe(true)
+
+    await act(async () => { newer.resolve([contract]); await newer.promise })
+    expect(await screen.findByText('R$ 1.000,00')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('recarrega quando refreshToken muda sem descartar o snapshot e limpando o erro anterior', async () => {
+    const { rerender } = renderPanel()
+    await screen.findByText('R$ 1.000,00')
+    mocks.listContracts.mockRejectedValueOnce(new Error('Falha de atualização'))
+    fireEvent.click(screen.getByRole('button', { name: /Atualizar financeiro/ }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Últimos valores válidos preservados.')
+
+    const pending = deferred<ContractListItem[]>()
+    mocks.listContracts.mockReturnValueOnce(pending.promise)
+    rerender(
+      <MemoryRouter>
+        <ClientFinancePanel clientId="client-1" clientName="Empresa A" refreshToken={1} />
+      </MemoryRouter>,
+    )
+
+    expect(mocks.listContracts).toHaveBeenCalledTimes(3)
+    expect(indicator('Contratado ativo').getByText('R$ 1.000,00')).toBeTruthy()
+    expect(JSON.parse(screen.getByTestId('contract-panel').getAttribute('data-contracts') ?? '[]')).toEqual([contract])
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect((screen.getByRole('button', { name: /Atualizar financeiro/ }) as HTMLButtonElement).disabled).toBe(true)
+
+    const nextContract = { ...contract, total_value_cents: 400000 }
+    mocks.getContractFinancials.mockResolvedValueOnce({
+      ...detail, contract: nextContract, receivedCents: 40000, pendingCents: 360000,
+    })
+    await act(async () => { pending.resolve([nextContract]); await pending.promise })
+    expect(await screen.findByText('R$ 4.000,00')).toBeTruthy()
   })
 
   it('não reaproveita o snapshot de outro cliente quando a troca falha', async () => {

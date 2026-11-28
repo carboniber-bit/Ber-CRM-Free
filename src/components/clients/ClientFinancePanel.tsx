@@ -15,12 +15,26 @@ import type {
 export interface ClientFinancePanelProps {
   clientId: string
   clientName: string
+  refreshToken?: number
 }
 
 interface ClientFinanceSnapshot {
   contracts: ContractListItem[]
   financials: Record<string, ContractFinancials>
   expenses: FinancialExpense[]
+}
+
+async function fetchClientFinanceSnapshot(clientId: string): Promise<ClientFinanceSnapshot> {
+  const contracts = await listContracts({ clientId })
+  const entries = await Promise.all(contracts.map(async (contract) => [
+    contract.id, await getContractFinancials(contract.id),
+  ] as const))
+  const expenses = await listExpensesForClient(clientId, {})
+  return {
+    contracts,
+    expenses,
+    financials: Object.fromEntries(entries.filter((entry): entry is readonly [string, ContractFinancials] => entry[1] !== null)),
+  }
 }
 
 function sumCents(values: number[]): number {
@@ -37,62 +51,61 @@ function formatMoneyText(value: number): string {
   return formatMoney(value).replace(/\u00a0/g, ' ')
 }
 
-export function ClientFinancePanel({ clientId, clientName }: ClientFinancePanelProps) {
-  return <ClientFinancePanelContent key={clientId} clientId={clientId} clientName={clientName} />
+export function ClientFinancePanel({ clientId, clientName, refreshToken }: ClientFinancePanelProps) {
+  return <ClientFinancePanelContent key={clientId} clientId={clientId} clientName={clientName} refreshToken={refreshToken} />
 }
 
-function ClientFinancePanelContent({ clientId, clientName }: ClientFinancePanelProps) {
+function ClientFinancePanelContent({ clientId, clientName, refreshToken = 0 }: ClientFinancePanelProps) {
   const [snapshot, setSnapshot] = useState<ClientFinanceSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [reloadToken, setReloadToken] = useState(0)
+  const [settledRefreshToken, setSettledRefreshToken] = useState<number | null>(null)
   const version = useRef(0)
+  const activeRef = useRef(false)
   const snapshotRef = useRef<ClientFinanceSnapshot | null>(null)
-  const prepareLoad = useCallback(() => {
+  const panelLoading = loading || settledRefreshToken !== refreshToken
+  const panelError = settledRefreshToken === refreshToken ? error : ''
+
+  const load = useCallback(() => {
+    const current = ++version.current
+    return fetchClientFinanceSnapshot(clientId)
+      .then((nextSnapshot) => {
+        if (!activeRef.current || current !== version.current) return
+        snapshotRef.current = nextSnapshot
+        setSnapshot(nextSnapshot)
+        setSettledRefreshToken(refreshToken)
+        setError('')
+        setLoading(false)
+      })
+      .catch((cause: unknown) => {
+        if (!activeRef.current || current !== version.current) return
+        const hasSnapshot = snapshotRef.current !== null
+        setSettledRefreshToken(refreshToken)
+        setError(`Não foi possível ${hasSnapshot ? 'atualizar' : 'carregar'} o financeiro do cliente.${hasSnapshot ? ' Últimos valores válidos preservados.' : ''}${cause instanceof Error ? ` ${cause.message}` : ''}`)
+        setLoading(false)
+      })
+  }, [clientId, refreshToken])
+
+  const refresh = useCallback(() => {
     setLoading(true)
     setError('')
-  }, [])
-  const refresh = useCallback(() => {
-    prepareLoad()
-    setReloadToken((value) => value + 1)
-  }, [prepareLoad])
+    void load()
+  }, [load])
 
   useEffect(() => {
-    const current = ++version.current
-    let active = true
-
-    async function load() {
-      const contracts = await listContracts({ clientId })
-      const entries = await Promise.all(contracts.map(async (contract) => [
-        contract.id, await getContractFinancials(contract.id),
-      ] as const))
-      const expenses = await listExpensesForClient(clientId, {})
-      if (!active || current !== version.current) return
-      const nextSnapshot = {
-        contracts,
-        expenses,
-        financials: Object.fromEntries(entries.filter((entry): entry is readonly [string, ContractFinancials] => entry[1] !== null)),
-      }
-      snapshotRef.current = nextSnapshot
-      setSnapshot(nextSnapshot)
-      setLoading(false)
+    activeRef.current = true
+    void load()
+    return () => {
+      activeRef.current = false
+      version.current += 1
     }
-
-    void load().catch((cause: unknown) => {
-      if (!active || current !== version.current) return
-      const hasSnapshot = snapshotRef.current !== null
-      setError(`Não foi possível ${hasSnapshot ? 'atualizar' : 'carregar'} o financeiro do cliente.${hasSnapshot ? ' Últimos valores válidos preservados.' : ''}${cause instanceof Error ? ` ${cause.message}` : ''}`)
-      setLoading(false)
-    })
-
-    return () => { active = false }
-  }, [clientId, reloadToken])
+  }, [load, refreshToken])
 
   if (!snapshot) {
     return <Card>
-      {error ? (
+      {panelError ? (
         <div role="alert" className="text-sm text-danger">
-          <p>{error}</p>
+          <p>{panelError}</p>
           <Button type="button" className="mt-3" variant="outline" onClick={refresh}>Tentar novamente</Button>
         </div>
       ) : <p role="status" className="text-sm text-muted">Carregando financeiro do cliente...</p>}
@@ -123,12 +136,12 @@ function ClientFinancePanelContent({ clientId, clientName }: ClientFinancePanelP
         <h2 className="font-semibold text-ink">Financeiro de {clientName}</h2>
         <Link className="text-sm text-primary underline" to="/financeiro">Abrir módulo financeiro</Link>
       </div>
-      <Button type="button" variant="outline" loading={loading} onClick={refresh}>
+      <Button type="button" variant="outline" loading={panelLoading} onClick={refresh}>
         <RefreshCw className="h-4 w-4" aria-hidden="true" />Atualizar financeiro
       </Button>
     </div>
-    {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 p-4 text-sm text-danger">
-      <span>{error}</span>
+    {panelError && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 p-4 text-sm text-danger">
+      <span>{panelError}</span>
       <Button type="button" variant="outline" onClick={refresh}>Tentar novamente</Button>
     </div>}
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

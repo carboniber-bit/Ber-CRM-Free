@@ -104,6 +104,7 @@ function ClientDetailContent({ clientId }: { clientId: string }) {
   const [detailState, setDetailState] = useState<DetailState>({ status: 'loading' })
   const [refreshing, setRefreshing] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
+  const [financeRefreshToken, setFinanceRefreshToken] = useState(0)
   const [activeTab, setActiveTab] = useState<Tab>('overview')
   const [selectedContractId, setSelectedContractId] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
@@ -131,6 +132,7 @@ function ClientDetailContent({ clientId }: { clientId: string }) {
       }
 
       hasLoadedRef.current = true
+      if (background) setFinanceRefreshToken((token) => token + 1)
       const orderedContracts = [...detail.contracts].sort(compareContracts)
       setSelectedContractId((current) => orderedContracts.some((contract) => contract.id === current)
         ? current
@@ -387,7 +389,11 @@ function ClientDetailContent({ clientId }: { clientId: string }) {
                 </Card>
               </>
             )}
-            <ClientFinancePanel clientId={detail.client.id} clientName={detail.client.name} />
+            <ClientFinancePanel
+              clientId={detail.client.id}
+              clientName={detail.client.name}
+              refreshToken={financeRefreshToken}
+            />
           </div>
         )}
 
