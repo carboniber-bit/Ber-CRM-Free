@@ -966,4 +966,373 @@ $$;
 revoke all on function public.record_payment(jsonb) from public, anon, authenticated;
 grant execute on function public.record_payment(jsonb) to authenticated;
 
+create or replace function public.resolve_expense_client_id(
+  p_owner uuid,
+  p_project_id uuid,
+  p_contract_id uuid
+)
+returns uuid
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_contract_client uuid;
+  v_project_client uuid;
+begin
+  -- Helper de leitura: não adquirir locks de projeto/contrato. Os vínculos client_id e
+  -- contract_id de projeto são imutáveis nas RPCs do Plano 2; travar aqui inverteria
+  -- a ordem projeto→contrato e poderia morrer contra update_project/set_project_status.
+  if p_contract_id is not null then
+    select c.client_id into v_contract_client
+      from public.contracts c
+      where c.id = p_contract_id and c.owner_id = p_owner;
+    if not found then raise exception 'Contrato inválido.' using errcode = '42501'; end if;
+  end if;
+  if p_project_id is not null then
+    select p.client_id into v_project_client
+      from public.projects p
+      where p.id = p_project_id and p.owner_id = p_owner;
+    if not found then raise exception 'Projeto inválido.' using errcode = '42501'; end if;
+  end if;
+  if v_contract_client is not null and v_project_client is not null
+    and v_contract_client is distinct from v_project_client then
+    raise exception 'Projeto e contrato pertencem a clientes diferentes.' using errcode = '22023';
+  end if;
+  return coalesce(v_project_client, v_contract_client);
+end;
+$$;
+
+create or replace function public.create_expense_category(p_name text)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_category public.expense_categories;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if nullif(pg_catalog.btrim(p_name), '') is null then
+    raise exception 'Informe o nome da categoria.' using errcode = '22023';
+  end if;
+  insert into public.expense_categories (owner_id, name)
+    values (v_owner, pg_catalog.btrim(p_name))
+    on conflict do nothing
+    returning * into v_category;
+  if not found then
+    select * into v_category
+      from public.expense_categories
+      where owner_id = v_owner and lower(name) = lower(pg_catalog.btrim(p_name));
+  end if;
+  return to_jsonb(v_category);
+end;
+$$;
+
+create or replace function public.archive_expense_category(p_category_id uuid)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_category public.expense_categories;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  select * into v_category
+    from public.expense_categories
+    where id = p_category_id and owner_id = v_owner
+    for update;
+  if not found then raise exception 'Categoria não encontrada ou acesso negado.' using errcode = '42501'; end if;
+  update public.expense_categories
+    set archived_at = now()
+    where id = p_category_id and owner_id = v_owner
+    returning * into v_category;
+  return to_jsonb(v_category);
+end;
+$$;
+
+create or replace function public.create_expense(p_payload jsonb)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_expense public.financial_expenses;
+  v_amount numeric;
+  v_amount_text text;
+  v_category uuid;
+  v_project uuid;
+  v_contract uuid;
+  v_client_id uuid;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if p_payload is null or jsonb_typeof(p_payload) <> 'object' then
+    raise exception 'Dados da despesa inválidos.' using errcode = '22023';
+  end if;
+  v_amount_text := nullif(pg_catalog.btrim(p_payload ->> 'amount'), '');
+  v_category := nullif(p_payload ->> 'category_id', '')::uuid;
+  v_project := nullif(p_payload ->> 'project_id', '')::uuid;
+  v_contract := nullif(p_payload ->> 'contract_id', '')::uuid;
+  if nullif(pg_catalog.btrim(p_payload ->> 'description'), '') is null
+    or v_amount_text is null or v_amount_text !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
+    or nullif(p_payload ->> 'expense_date', '') is null then
+    raise exception 'Informe descrição, valor e data da despesa.' using errcode = '22023';
+  end if;
+  v_amount := v_amount_text::numeric(14,2);
+  if v_category is not null then
+    perform c.id from public.expense_categories c
+      where c.id = v_category and c.owner_id = v_owner and c.archived_at is null
+      for update;
+    if not found then raise exception 'Categoria inválida ou arquivada.' using errcode = '42501'; end if;
+  end if;
+  v_client_id := public.resolve_expense_client_id(v_owner, v_project, v_contract);
+
+  insert into public.financial_expenses (
+    owner_id, description, category_id, amount, expense_date, due_date,
+    project_id, contract_id, notes
+  ) values (
+    v_owner, pg_catalog.btrim(p_payload ->> 'description'), v_category, v_amount,
+    (p_payload ->> 'expense_date')::date, nullif(p_payload ->> 'due_date', '')::date,
+    v_project, v_contract, nullif(p_payload ->> 'notes', '')
+  ) returning * into v_expense;
+
+  if v_client_id is not null then
+    insert into public.client_activities (
+      owner_id, client_id, contract_id, project_id, type, description, metadata
+    ) values (
+      v_owner, v_client_id, v_contract, v_project, 'financial',
+      'Despesa registrada: ' || v_expense.description || '.',
+      jsonb_build_object('expense_id', v_expense.id, 'amount', v_amount)
+    );
+  end if;
+  return to_jsonb(v_expense);
+end;
+$$;
+
+create or replace function public.update_expense(p_expense_id uuid, p_payload jsonb)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_expense public.financial_expenses;
+  v_before jsonb;
+  v_amount numeric;
+  v_amount_text text;
+  v_category uuid;
+  v_project uuid;
+  v_contract uuid;
+  v_client_id uuid;
+  v_description text;
+  v_expense_date date;
+  v_due_date date;
+  v_changed boolean;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if p_payload is null or jsonb_typeof(p_payload) <> 'object' then
+    raise exception 'Dados da despesa inválidos.' using errcode = '22023';
+  end if;
+  select * into v_expense
+    from public.financial_expenses
+    where id = p_expense_id and owner_id = v_owner
+    for update;
+  if not found then raise exception 'Despesa não encontrada ou acesso negado.' using errcode = '42501'; end if;
+
+  if v_expense.status <> 'pending' then
+    if exists (select 1 from jsonb_object_keys(p_payload) where key <> 'notes') then
+      raise exception 'Despesa paga ou cancelada só permite atualizar notas.' using errcode = '23514';
+    end if;
+    -- Ausência de notes significa não alterar; somente uma chave notes explícita substitui o valor.
+    if p_payload ? 'notes' then
+      update public.financial_expenses
+        set notes = nullif(p_payload ->> 'notes', '')
+        where id = p_expense_id and owner_id = v_owner
+        returning * into v_expense;
+    end if;
+    return to_jsonb(v_expense);
+  end if;
+
+  v_amount_text := nullif(pg_catalog.btrim(p_payload ->> 'amount'), '');
+  v_category := nullif(p_payload ->> 'category_id', '')::uuid;
+  v_project := nullif(p_payload ->> 'project_id', '')::uuid;
+  v_contract := nullif(p_payload ->> 'contract_id', '')::uuid;
+  v_description := pg_catalog.btrim(p_payload ->> 'description');
+  v_expense_date := nullif(p_payload ->> 'expense_date', '')::date;
+  v_due_date := nullif(p_payload ->> 'due_date', '')::date;
+  if nullif(v_description, '') is null or v_amount_text is null
+    or v_amount_text !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$' or v_expense_date is null then
+    raise exception 'Informe descrição e valor válidos.' using errcode = '22023';
+  end if;
+  v_amount := v_amount_text::numeric(14,2);
+  if v_category is not null then
+    perform c.id from public.expense_categories c
+      where c.id = v_category and c.owner_id = v_owner and c.archived_at is null
+      for update;
+    if not found then raise exception 'Categoria inválida ou arquivada.' using errcode = '42501'; end if;
+  end if;
+  v_client_id := public.resolve_expense_client_id(v_owner, v_project, v_contract);
+  v_before := to_jsonb(v_expense);
+  v_changed := v_description is distinct from v_expense.description
+    or v_category is distinct from v_expense.category_id
+    or v_amount is distinct from v_expense.amount
+    or v_expense_date is distinct from v_expense.expense_date
+    or v_due_date is distinct from v_expense.due_date
+    or v_project is distinct from v_expense.project_id
+    or v_contract is distinct from v_expense.contract_id;
+
+  update public.financial_expenses set
+    description = v_description,
+    category_id = v_category,
+    amount = v_amount,
+    expense_date = v_expense_date,
+    due_date = v_due_date,
+    project_id = v_project,
+    contract_id = v_contract,
+    notes = nullif(p_payload ->> 'notes', '')
+  where id = p_expense_id and owner_id = v_owner
+  returning * into v_expense;
+
+  if v_changed and v_client_id is not null then
+    insert into public.client_activities (
+      owner_id, client_id, contract_id, project_id, type, description, metadata
+    ) values (
+      v_owner, v_client_id, v_contract, v_project, 'financial',
+      'Despesa atualizada: ' || v_expense.description || '.',
+      jsonb_build_object(
+        'expense_id', v_expense.id,
+        'previous_amount', v_before ->> 'amount',
+        'amount', v_amount,
+        'previous_expense_date', v_before ->> 'expense_date',
+        'expense_date', v_expense_date,
+        'previous_due_date', v_before ->> 'due_date',
+        'due_date', v_due_date,
+        'previous_project_id', v_before ->> 'project_id',
+        'project_id', v_project,
+        'previous_contract_id', v_before ->> 'contract_id',
+        'contract_id', v_contract
+      )
+    );
+  end if;
+  return to_jsonb(v_expense);
+end;
+$$;
+
+create or replace function public.pay_expense(p_expense_id uuid, p_payload jsonb)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_expense public.financial_expenses;
+  v_client_id uuid;
+  v_paid_at_text text;
+  v_paid_at timestamptz;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if p_payload is null or jsonb_typeof(p_payload) <> 'object' then
+    raise exception 'Dados da baixa inválidos.' using errcode = '22023';
+  end if;
+  select * into v_expense
+    from public.financial_expenses
+    where id = p_expense_id and owner_id = v_owner
+    for update;
+  if not found then raise exception 'Despesa não encontrada ou acesso negado.' using errcode = '42501'; end if;
+  if v_expense.status <> 'pending' then
+    raise exception 'Somente despesas pendentes podem ser pagas.' using errcode = '23514';
+  end if;
+  v_paid_at_text := nullif(pg_catalog.btrim(p_payload ->> 'paid_at'), '');
+  v_paid_at := case
+    when v_paid_at_text is null then now()
+    when v_paid_at_text ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(z|[+-][0-9]{2}(:?[0-9]{2})?)$'
+      then v_paid_at_text::timestamptz
+    else (v_paid_at_text::timestamp at time zone 'America/Sao_Paulo')
+  end;
+  v_client_id := public.resolve_expense_client_id(v_owner, v_expense.project_id, v_expense.contract_id);
+  update public.financial_expenses set
+    status = 'paid',
+    paid_at = v_paid_at,
+    payment_method = nullif(pg_catalog.btrim(p_payload ->> 'payment_method'), '')
+  where id = p_expense_id and owner_id = v_owner
+  returning * into v_expense;
+  if v_client_id is not null then
+    insert into public.client_activities (
+      owner_id, client_id, contract_id, project_id, type, description, metadata
+    ) values (
+      v_owner, v_client_id, v_expense.contract_id, v_expense.project_id, 'financial',
+      'Despesa paga: ' || v_expense.description || '.',
+      jsonb_build_object('expense_id', v_expense.id, 'amount', v_expense.amount)
+    );
+  end if;
+  return to_jsonb(v_expense);
+end;
+$$;
+
+create or replace function public.cancel_expense(p_expense_id uuid)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_expense public.financial_expenses;
+  v_client_id uuid;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  select * into v_expense
+    from public.financial_expenses
+    where id = p_expense_id and owner_id = v_owner
+    for update;
+  if not found then raise exception 'Despesa não encontrada ou acesso negado.' using errcode = '42501'; end if;
+  if v_expense.status <> 'pending' then
+    raise exception 'Somente despesas pendentes podem ser canceladas.' using errcode = '23514';
+  end if;
+  v_client_id := public.resolve_expense_client_id(v_owner, v_expense.project_id, v_expense.contract_id);
+  update public.financial_expenses
+    set status = 'cancelled', cancelled_at = now()
+    where id = p_expense_id and owner_id = v_owner
+    returning * into v_expense;
+  if v_client_id is not null then
+    insert into public.client_activities (
+      owner_id, client_id, contract_id, project_id, type, description, metadata
+    ) values (
+      v_owner, v_client_id, v_expense.contract_id, v_expense.project_id, 'financial',
+      'Despesa cancelada: ' || v_expense.description || '.',
+      jsonb_build_object('expense_id', v_expense.id, 'amount', v_expense.amount)
+    );
+  end if;
+  return to_jsonb(v_expense);
+end;
+$$;
+
+revoke all on function public.resolve_expense_client_id(uuid, uuid, uuid) from public, anon, authenticated;
+revoke all on function public.create_expense_category(text) from public, anon, authenticated;
+revoke all on function public.archive_expense_category(uuid) from public, anon, authenticated;
+revoke all on function public.create_expense(jsonb) from public, anon, authenticated;
+revoke all on function public.update_expense(uuid, jsonb) from public, anon, authenticated;
+revoke all on function public.pay_expense(uuid, jsonb) from public, anon, authenticated;
+revoke all on function public.cancel_expense(uuid) from public, anon, authenticated;
+grant execute on function public.create_expense_category(text) to authenticated;
+grant execute on function public.archive_expense_category(uuid) to authenticated;
+grant execute on function public.create_expense(jsonb) to authenticated;
+grant execute on function public.update_expense(uuid, jsonb) to authenticated;
+grant execute on function public.pay_expense(uuid, jsonb) to authenticated;
+grant execute on function public.cancel_expense(uuid) to authenticated;
+
 commit;

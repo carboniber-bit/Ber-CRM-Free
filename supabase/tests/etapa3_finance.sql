@@ -954,6 +954,282 @@ begin
 end
 $$;
 
+do $$
+declare
+  v_owner uuid;
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_client jsonb;
+  v_other_client jsonb;
+  v_contract_id uuid;
+  v_other_contract_id uuid;
+  v_project_id uuid;
+  v_category jsonb;
+  v_category_repeat jsonb;
+  v_expense jsonb;
+  v_linked_expense jsonb;
+  v_pending_expense jsonb;
+  v_paid jsonb;
+  v_unlinked_paid jsonb;
+  v_unlinked_offset jsonb;
+  v_unlinked_cancelled jsonb;
+  v_events int;
+  v_state text;
+begin
+  select id into v_owner from auth.users where id = '00000000-0000-4000-8000-000000000001';
+  if v_owner is null then raise exception 'Fixture sintética do proprietário financeiro não foi criada.'; end if;
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  v_client := public.create_client(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'name', 'Cliente de despesas',
+    'service', 'Site',
+    'total_value', '1000.00',
+    'contracted_at', v_today
+  ));
+  v_contract_id := ((v_client ->> 'contract')::jsonb ->> 'id')::uuid;
+  v_other_client := public.create_client(jsonb_build_object(
+    'creation_key', gen_random_uuid(),
+    'name', 'Outro cliente de despesas',
+    'service', 'Site',
+    'total_value', '1000.00',
+    'contracted_at', v_today
+  ));
+  v_other_contract_id := ((v_other_client ->> 'contract')::jsonb ->> 'id')::uuid;
+  v_project_id := (public.create_project(jsonb_build_object(
+    'client_id', (v_client ->> 'client')::jsonb ->> 'id',
+    'contract_id', v_contract_id,
+    'name', 'Projeto da despesa',
+    'service', 'Site',
+    'contracted_value', '1000.00',
+    'description', null,
+    'start_date', v_today,
+    'due_date', v_today + 7,
+    'responsible_name', null,
+    'priority', 'medium'
+  )) ->> 'id')::uuid;
+
+  v_category := public.create_expense_category('Hospedagem');
+  v_category_repeat := public.create_expense_category('  hospedagem  ');
+  if (v_category ->> 'id') is distinct from (v_category_repeat ->> 'id') then
+    raise exception 'Categoria duplicada foi criada.';
+  end if;
+
+  v_expense := public.create_expense(jsonb_build_object(
+    'description', 'Hospedagem do site',
+    'category_id', (v_category ->> 'id')::uuid,
+    'amount', '120.00',
+    'expense_date', v_today,
+    'due_date', v_today + 5,
+    'project_id', null,
+    'contract_id', null,
+    'notes', null
+  ));
+  select count(*) into v_events
+    from public.client_activities
+    where metadata ->> 'expense_id' = v_expense ->> 'id';
+  if v_events <> 0 then raise exception 'Despesa sem vínculo criou atividade.'; end if;
+
+  v_linked_expense := public.create_expense(jsonb_build_object(
+    'description', 'Despesa vinculada',
+    'category_id', (v_category ->> 'id')::uuid,
+    'amount', '100.00',
+    'expense_date', v_today,
+    'due_date', v_today + 5,
+    'project_id', v_project_id,
+    'contract_id', v_contract_id,
+    'notes', null
+  ));
+  select count(*) into v_events
+    from public.client_activities
+    where metadata ->> 'expense_id' = v_linked_expense ->> 'id';
+  if v_events <> 1 then raise exception 'Despesa vinculada não registrou atividade.'; end if;
+
+  begin
+    perform public.create_expense(jsonb_build_object(
+      'description', 'Vínculos incompatíveis',
+      'amount', '10.00',
+      'expense_date', v_today,
+      'project_id', v_project_id,
+      'contract_id', v_other_contract_id
+    ));
+    raise exception 'Projeto e contrato de clientes diferentes foram aceitos.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Projeto e contrato pertencem a clientes diferentes.' then
+      raise;
+    end if;
+  end;
+
+  v_paid := public.pay_expense((v_linked_expense ->> 'id')::uuid, jsonb_build_object(
+    'paid_at', now(),
+    'payment_method', 'pix'
+  ));
+  if (v_paid ->> 'status') <> 'paid' or (v_paid ->> 'paid_at') is null then
+    raise exception 'Despesa não foi marcada como paga.';
+  end if;
+  v_paid := public.update_expense((v_linked_expense ->> 'id')::uuid, jsonb_build_object(
+    'notes', 'Nota complementar'
+  ));
+  if (v_paid ->> 'notes') <> 'Nota complementar' then raise exception 'Nota da despesa paga não foi salva.'; end if;
+  v_paid := public.update_expense((v_linked_expense ->> 'id')::uuid, '{}'::jsonb);
+  if (v_paid ->> 'notes') <> 'Nota complementar' then
+    raise exception 'update_expense({}) apagou notas de despesa paga.';
+  end if;
+
+  begin
+    perform public.update_expense((v_linked_expense ->> 'id')::uuid, jsonb_build_object(
+      'description', 'Alterar paga',
+      'category_id', (v_category ->> 'id')::uuid,
+      'amount', '999.00',
+      'expense_date', v_today,
+      'due_date', v_today + 5,
+      'project_id', v_project_id,
+      'contract_id', v_contract_id,
+      'notes', 'Alteração indevida'
+    ));
+    raise exception 'Despesa paga foi alterada.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '23514' or sqlerrm <> 'Despesa paga ou cancelada só permite atualizar notas.' then
+      raise;
+    end if;
+  end;
+
+  v_pending_expense := public.create_expense(jsonb_build_object(
+    'description', 'Despesa pendente vinculada',
+    'category_id', (v_category ->> 'id')::uuid,
+    'amount', '100.00',
+    'expense_date', v_today,
+    'due_date', v_today + 5,
+    'project_id', v_project_id,
+    'contract_id', v_contract_id,
+    'notes', null
+  ));
+  select count(*) into v_events
+    from public.client_activities
+    where metadata ->> 'expense_id' = v_pending_expense ->> 'id';
+  perform public.update_expense((v_pending_expense ->> 'id')::uuid, jsonb_build_object(
+    'description', 'Despesa pendente vinculada',
+    'category_id', (v_category ->> 'id')::uuid,
+    'amount', '150.00',
+    'expense_date', v_today + 1,
+    'due_date', v_today + 6,
+    'project_id', v_project_id,
+    'contract_id', v_contract_id,
+    'notes', null
+  ));
+  select count(*) into v_events
+    from public.client_activities
+    where metadata ->> 'expense_id' = v_pending_expense ->> 'id';
+  if v_events <> 2 then raise exception 'Alteração financeira da despesa não registrou evento.'; end if;
+
+  perform public.archive_expense_category((v_category ->> 'id')::uuid);
+  begin
+    perform public.create_expense(jsonb_build_object(
+      'description', 'Despesa com categoria arquivada',
+      'category_id', (v_category ->> 'id')::uuid,
+      'amount', '10.00',
+      'expense_date', v_today
+    ));
+    raise exception 'Categoria arquivada foi aceita na criação.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '42501' or sqlerrm <> 'Categoria inválida ou arquivada.' then
+      raise;
+    end if;
+  end;
+  begin
+    perform public.update_expense((v_pending_expense ->> 'id')::uuid, jsonb_build_object(
+      'description', 'Despesa pendente vinculada',
+      'category_id', (v_category ->> 'id')::uuid,
+      'amount', '150.00',
+      'expense_date', v_today + 1,
+      'due_date', v_today + 6,
+      'project_id', v_project_id,
+      'contract_id', v_contract_id,
+      'notes', null
+    ));
+    raise exception 'Categoria arquivada foi aceita na edição.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '42501' or sqlerrm <> 'Categoria inválida ou arquivada.' then
+      raise;
+    end if;
+  end;
+
+  v_unlinked_paid := public.create_expense(jsonb_build_object(
+    'description', 'Despesa paga sem cliente',
+    'amount', '20.00',
+    'expense_date', v_today,
+    'due_date', v_today + 1,
+    'notes', null
+  ));
+  set local timezone = 'Pacific/Kiritimati';
+  perform public.pay_expense((v_unlinked_paid ->> 'id')::uuid, jsonb_build_object(
+    'paid_at', v_today::text,
+    'payment_method', 'pix'
+  ));
+  if (select (paid_at at time zone 'America/Sao_Paulo')::date
+      from public.financial_expenses where id = (v_unlinked_paid ->> 'id')::uuid) <> v_today
+    or (select (paid_at at time zone 'America/Sao_Paulo')::time
+      from public.financial_expenses where id = (v_unlinked_paid ->> 'id')::uuid) <> '00:00:00'::time then
+    raise exception 'paid_at sem offset não foi normalizado em America/Sao_Paulo.';
+  end if;
+
+  set local timezone = 'UTC';
+  v_unlinked_offset := public.create_expense(jsonb_build_object(
+    'description', 'Despesa paga com offset',
+    'amount', '25.00',
+    'expense_date', v_today,
+    'due_date', v_today + 1,
+    'notes', null
+  ));
+  perform public.pay_expense((v_unlinked_offset ->> 'id')::uuid, jsonb_build_object(
+    'paid_at', v_today::text || 'T12:00:00-03:00',
+    'payment_method', 'pix'
+  ));
+  if (select paid_at from public.financial_expenses where id = (v_unlinked_offset ->> 'id')::uuid)
+      <> (v_today::text || 'T15:00:00Z')::timestamptz then
+    raise exception 'paid_at com ISO offset foi reinterpretado no fuso da sessão.';
+  end if;
+
+  v_unlinked_cancelled := public.create_expense(jsonb_build_object(
+    'description', 'Despesa cancelada sem cliente',
+    'amount', '30.00',
+    'expense_date', v_today,
+    'due_date', v_today + 1,
+    'notes', null
+  ));
+  perform public.cancel_expense((v_unlinked_cancelled ->> 'id')::uuid);
+  perform public.update_expense((v_unlinked_cancelled ->> 'id')::uuid, jsonb_build_object(
+    'notes', 'Cancelada com observação'
+  ));
+  v_unlinked_cancelled := public.update_expense(
+    (v_unlinked_cancelled ->> 'id')::uuid, '{}'::jsonb
+  );
+  if (v_unlinked_cancelled ->> 'notes') <> 'Cancelada com observação' then
+    raise exception 'update_expense({}) apagou notas de despesa cancelada.';
+  end if;
+  if (select count(*) from public.client_activities
+      where metadata ->> 'expense_id' in (
+        v_unlinked_paid ->> 'id', v_unlinked_offset ->> 'id', v_unlinked_cancelled ->> 'id'
+      )) <> 0 then
+    raise exception 'Despesa sem vínculo registrou atividade ao pagar/cancelar.';
+  end if;
+
+  begin
+    perform public.cancel_expense((v_linked_expense ->> 'id')::uuid);
+    raise exception 'Despesa paga foi cancelada.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '23514' or sqlerrm <> 'Somente despesas pendentes podem ser canceladas.' then
+      raise;
+    end if;
+  end;
+
+  raise notice 'Contrato SQL de despesas e categorias aprovado.';
+end
+$$;
+
 create extension if not exists dblink;
 
 do $$
@@ -1593,6 +1869,195 @@ begin
     raise exception 'Cleanup normal deixou usuário sintético.';
   end if;
   raise notice 'Concorrência de clientes, update_client, creation_key, idempotency_key, locks cliente/contrato/parcela/pagamento, cancelamento/ajuste e ajuste/projetos aprovada.';
+end
+$$;
+
+create extension if not exists dblink;
+
+do $$
+declare
+  v_conn text := 'finance_project_expense';
+  v_owner uuid;
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_client_id uuid;
+  v_contract_id uuid;
+  v_project_id uuid;
+  v_payload jsonb;
+  v_client jsonb;
+  v_project jsonb;
+  v_expense jsonb;
+  v_result text;
+  v_cleanup_sql text;
+  v_user_cleanup_sql text := $cleanup$
+    delete from auth.users where id = '00000000-0000-4000-8000-000000000201'::uuid;
+  $cleanup$;
+  v_setup_committed boolean := false;
+  v_state text;
+begin
+  begin
+    v_owner := '00000000-0000-4000-8000-000000000201'::uuid;
+    perform dblink_connect(v_conn, format('dbname=%L user=%L', current_database(), current_user));
+  perform dblink_exec(v_conn, $user$
+    insert into auth.users (
+      id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+      raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+    ) values (
+      '00000000-0000-4000-8000-000000000201',
+      '00000000-0000-0000-0000-000000000000',
+      'authenticated', 'authenticated', 'finance-project-expense@example.test', '', now(),
+      '{"provider":"email","providers":["email"]}'::jsonb,
+      '{"full_name":"Finance Project Expense Synthetic"}'::jsonb, now(), now()
+    ) on conflict (id) do nothing;
+  $user$);
+
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    v_payload := jsonb_build_object(
+      'creation_key', gen_random_uuid(), 'name', 'Fixture de lock projeto/despesa',
+      'service', 'Site', 'total_value', '1000.00', 'contracted_at', v_today
+    );
+    select dblink_eval(v_conn, 'select public.create_client(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_client := v_result::jsonb;
+    v_client_id := ((v_client ->> 'client')::jsonb ->> 'id')::uuid;
+    v_contract_id := ((v_client ->> 'contract')::jsonb ->> 'id')::uuid;
+    v_payload := jsonb_build_object(
+      'client_id', v_client_id, 'contract_id', v_contract_id,
+      'name', 'Projeto do teste de lock', 'service', 'Site', 'contracted_value', '800.00',
+      'description', null, 'start_date', v_today, 'due_date', v_today + 7,
+      'responsible_name', null, 'priority', 'medium'
+    );
+    select dblink_eval(v_conn, 'select public.create_project(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_project := v_result::jsonb;
+    v_project_id := (v_project ->> 'id')::uuid;
+
+    v_cleanup_sql := format($cleanup$
+      begin;
+      delete from public.financial_expenses
+        where project_id in (select id from public.projects where client_id = %1$L::uuid)
+           or contract_id in (select id from public.contracts where client_id = %1$L::uuid);
+      delete from public.project_revisions where project_id in (select id from public.projects where client_id = %1$L::uuid);
+      delete from public.project_tasks where project_id in (select id from public.projects where client_id = %1$L::uuid);
+      delete from public.client_activities where client_id = %1$L::uuid;
+      delete from public.projects where client_id = %1$L::uuid;
+      delete from public.contract_installments i
+        using public.contracts c
+        where i.contract_id = c.id and c.client_id = %1$L::uuid;
+      delete from public.contracts where client_id = %1$L::uuid;
+      delete from public.clients where id = %1$L::uuid;
+      commit;
+    $cleanup$, v_client_id::text);
+    perform dblink_exec(v_conn, 'commit');
+    v_setup_committed := true;
+
+    -- Cancelamento segue a ordem advisory :contract:<id> → projeto → contrato.
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    perform dblink_exec(v_conn, format(
+      'select public.set_project_status(%L::uuid, ''cancelled'')', v_project_id::text
+    ));
+
+    perform set_config('request.jwt.claim.sub', v_owner::text, true);
+    set local role authenticated;
+    set local lock_timeout = '1s';
+    begin
+      perform public.create_expense(jsonb_build_object(
+        'description', 'Despesa durante set_project_status', 'category_id', null,
+        'amount', '10.00', 'expense_date', v_today, 'due_date', null,
+        'project_id', v_project_id, 'contract_id', v_contract_id, 'notes', null
+      ));
+      raise exception 'Despesa vinculada ignorou os locks de set_project_status.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+
+    -- Depois do commit do status, a mesma despesa deve ser criada normalmente.
+    perform dblink_exec(v_conn, 'commit');
+    perform dblink_exec(v_conn, 'begin');
+    perform dblink_exec(v_conn, 'set local role authenticated');
+    perform dblink_exec(v_conn, format('select set_config(''request.jwt.claim.sub'', %L, true)', v_owner::text));
+    v_payload := jsonb_build_object(
+      'description', 'Despesa após set_project_status', 'category_id', null,
+      'amount', '10.00', 'expense_date', v_today, 'due_date', null,
+      'project_id', v_project_id, 'contract_id', v_contract_id, 'notes', null
+    );
+    select dblink_eval(v_conn, 'select public.create_expense(' || quote_literal(v_payload::text) || '::jsonb)') into v_result;
+    v_expense := v_result::jsonb;
+    if (v_expense ->> 'project_id') is distinct from v_project_id::text
+      or (v_expense ->> 'contract_id') is distinct from v_contract_id::text then
+      raise exception 'Despesa não preservou os dois vínculos após a liberação do status.';
+    end if;
+
+    -- A direção inversa também serializa: o INSERT retém KEY SHARE em projeto/contrato.
+    perform set_config('request.jwt.claim.sub', v_owner::text, true);
+    set local role authenticated;
+    set local lock_timeout = '1s';
+    begin
+      perform public.set_project_status(v_project_id, 'not_started');
+      raise exception 'set_project_status ignorou os locks FK da despesa vinculada.';
+    exception when others then
+      get stacked diagnostics v_state = returned_sqlstate;
+      if v_state <> '55P03' then raise; end if;
+    end;
+    reset role;
+    set local lock_timeout = 0;
+  exception when others then
+    if v_conn = any(dblink_get_connections()) then
+      begin
+        perform dblink_exec(v_conn, 'rollback');
+      exception when others then
+        raise notice 'Falha no rollback dblink: %', sqlerrm;
+      end;
+      if v_setup_committed and v_cleanup_sql is not null then
+        begin
+          perform dblink_exec(v_conn, v_cleanup_sql);
+        exception when others then
+          raise notice 'Falha no cleanup dblink: %', sqlerrm;
+        end;
+      end if;
+      begin
+        perform dblink_exec(v_conn, v_user_cleanup_sql);
+      exception when others then
+        raise notice 'Falha no cleanup do usuário sintético: %', sqlerrm;
+      end;
+      begin
+        perform dblink_disconnect(v_conn);
+      exception when others then
+        raise notice 'Falha no disconnect dblink: %', sqlerrm;
+      end;
+    end if;
+    raise;
+  end;
+
+  if v_conn = any(dblink_get_connections()) then
+    begin
+      perform dblink_exec(v_conn, 'rollback');
+    exception when others then
+      raise notice 'Falha no rollback dblink: %', sqlerrm;
+    end;
+    if v_setup_committed and v_cleanup_sql is not null then
+      begin
+        perform dblink_exec(v_conn, v_cleanup_sql);
+      exception when others then
+        raise notice 'Falha no cleanup dblink: %', sqlerrm;
+      end;
+    end if;
+    begin
+      perform dblink_exec(v_conn, v_user_cleanup_sql);
+    exception when others then
+      raise notice 'Falha no cleanup do usuário sintético: %', sqlerrm;
+    end;
+    begin
+      perform dblink_disconnect(v_conn);
+    exception when others then
+      raise notice 'Falha no disconnect dblink: %', sqlerrm;
+    end;
+  end if;
+  raise notice 'Serialização entre set_project_status e locks FK de despesa vinculada aprovada nas duas direções.';
 end
 $$;
 
