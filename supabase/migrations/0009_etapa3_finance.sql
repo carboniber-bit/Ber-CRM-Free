@@ -714,6 +714,9 @@ declare
   v_client_id uuid;
   v_contract_id uuid;
   v_key uuid;
+  v_key_text text;
+  v_contract_id_text text;
+  v_related_id_text text;
   v_type text;
   v_amount numeric;
   v_amount_text text;
@@ -737,8 +740,12 @@ begin
   if p_payload is null or jsonb_typeof(p_payload) <> 'object' then
     raise exception 'Dados do pagamento inválidos.' using errcode = '22023';
   end if;
-  v_key := (p_payload ->> 'idempotency_key')::uuid;
-  if v_key is null then raise exception 'Chave de idempotência inválida.' using errcode = '22023'; end if;
+  v_key_text := p_payload ->> 'idempotency_key';
+  if v_key_text is null
+    or v_key_text !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+    raise exception 'Chave de idempotência inválida.' using errcode = '22023';
+  end if;
+  v_key := v_key_text::uuid;
 
   perform pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(v_owner::text || ':payment:' || v_key::text, 0)
@@ -757,11 +764,19 @@ begin
     );
   end if;
 
-  v_contract_id := (p_payload ->> 'contract_id')::uuid;
+  v_contract_id_text := p_payload ->> 'contract_id';
+  v_related_id_text := nullif(p_payload ->> 'related_payment_id', '');
+  if v_contract_id_text is null
+    or v_contract_id_text !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    or (v_related_id_text is not null
+      and v_related_id_text !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') then
+    raise exception 'Dados do pagamento inválidos.' using errcode = '22023';
+  end if;
+  v_contract_id := v_contract_id_text::uuid;
+  v_related_id := v_related_id_text::uuid;
   v_type := p_payload ->> 'type';
   v_amount_text := nullif(pg_catalog.btrim(p_payload ->> 'amount'), '');
   v_received_at := (p_payload ->> 'received_at')::timestamptz;
-  v_related_id := nullif(p_payload ->> 'related_payment_id', '')::uuid;
   if v_contract_id is null or v_type not in ('receipt','refund')
     or v_amount_text is null or v_amount_text !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
     or v_amount_text ~ '^0+(\.0{1,2})?$' or v_received_at is null then
@@ -785,6 +800,7 @@ begin
       or (a.value ->> 'amount') !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
       or (a.value ->> 'amount') ~ '^0+(\.0{1,2})?$'
       or nullif(a.value ->> 'installment_id', '') is null
+      or (a.value ->> 'installment_id') !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
   ) then
     raise exception 'Alocação inválida.' using errcode = '22023';
   end if;
@@ -849,7 +865,7 @@ begin
     if exists (
       select 1
       from jsonb_array_elements(coalesce(p_payload -> 'allocations','[]'::jsonb)) as a(value)
-      group by a.value ->> 'installment_id'
+      group by (a.value ->> 'installment_id')::uuid
       having count(*) > 1
     ) then
       raise exception 'Há parcelas duplicadas nas alocações.' using errcode = '23514';
