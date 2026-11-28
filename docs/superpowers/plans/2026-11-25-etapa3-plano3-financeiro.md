@@ -6344,9 +6344,12 @@ export async function getContractFinancials(id: string): Promise<ContractFinanci
   const today = getSaoPauloToday()
   const financialInstallments: InstallmentFinancial[] = installments.map((installment) => {
     const allocatedCents = allocated.get(installment.id) ?? 0
-    return { ...installment, allocated_cents: allocatedCents, ...calculateInstallmentFinancial(
+    const { status, remainingCents } = calculateInstallmentFinancial(
       installment.amount_cents, allocatedCents, installment.due_date, today,
-    ) }
+    )
+    return {
+      ...installment, allocated_cents: allocatedCents, remaining_cents: remainingCents, status,
+    }
   })
   const historicalPendingCents = calculateContractBalance(contract.total_value_cents, payments)
   const pendingCents = contract.status === 'cancelled' ? 0 : historicalPendingCents
