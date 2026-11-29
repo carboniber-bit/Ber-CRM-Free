@@ -42,11 +42,13 @@ Contratos consumidos:
 - Não usar APIs pagas, service role, backend adicional, upload de backup para terceiros, push, deploy ou SQL remoto.
 - Dinheiro novo usa centavos seguros no TypeScript e `numeric(14,2)` no PostgreSQL. `service_prices` legado continua em reais na UI e é convertido explicitamente para `referenceValueCents`.
 - Datas de agrupamento usam `America/Sao_Paulo`, início inclusivo e fim exclusivo.
-- RLS é a autoridade final. RPCs sensíveis são `security definer`, com `search_path = ''`, objetos qualificados e grants mínimos.
+- RLS é a autoridade final. RPCs read-only usam `security invoker`; somente escritas sensíveis usam `security definer`. Todas usam `search_path = ''`, objetos qualificados e grants mínimos.
 - Nenhuma senha, token, chave, service role, sessão ou credencial entra no pacote.
-- TDD RED/GREEN e commits frequentes. Não pular testes com `--passWithNoTests`. Build/lint somente depois que todas as tasks criarem seus arquivos; o gate final está na Task 12, após as tasks de implementação e documentação.
+- TDD RED/GREEN sem commits intermediários. Não pular testes com `--passWithNoTests`. Build/lint somente depois que todas as tasks criarem seus arquivos; o gate final está na Task 12, após as tasks de implementação e documentação. Commit somente no gate final se o controller autorizar.
 - Auditoria é runtime, não tempo de compilação: `0011` e `0012` podem ser aplicadas antes de `0013`, mas RPCs que auditam e restore só podem ser executados ou declarados testados após `0013`. O preflight verifica a writer; sem isso, SQL/RLS é classificado como dependente de configuração externa.
-- Restore e diagnóstico são read-only fora da confirmação explícita; nenhuma correção automática, exclusão ou sobrescrita é permitida. Backup é local, sem promessa de armazenamento ou disponibilidade ilimitados.
+- Restore e diagnóstico são read-only fora da confirmação explícita; nenhuma correção automática, exclusão ou sobrescrita é permitida. Backup é local, sem promessa de backup automático, disponibilidade ou armazenamento ilimitados.
+- A exportação local é um snapshot lógico multi-query, não um backup ponto-no-tempo do PostgreSQL nem uma coleção transacional entre consultas. O operador deve pausar todas as escritas e manter a pausa até o término da coleta e do download; a confirmação da UI não substitui um lock do banco.
+- `src/lib/csv.ts` é a política canônica única de proteção CSV no TypeScript, criada no WP3/Relatórios. Backup consome `protectCsvCell`; não mantém conjuntos, regex ou funções locais de detecção de fórmula.
 - Testes SQL sintéticos com dois proprietários são classificados como dependentes de configuração externa quando não executados.
 
 ## Mapa de arquivos
@@ -58,7 +60,7 @@ Contratos consumidos:
 | `src/lib/preferences.test.ts` | Criar testes de limites, códigos canônicos e conversão monetária. |
 | `supabase/migrations/0011_etapa3_settings.sql` | Criar preferences, validação, RPCs, categorias de receita e categoria de tarefa. |
 | `supabase/tests/etapa3_settings.sql` | Criar testes de validação, RPC, categorias e tarefas. |
-| `src/services/settingsService.ts` | Preservar assinaturas atuais e adicionar salvamento atômico/recalculação. |
+| `src/services/settingsService.ts` | Adicionar salvamento atômico na Task 3 e recálculo com prévia/token canônico na Task 5. |
 | `src/services/settingsService.test.ts` | Ampliar cobertura de settings/preferences/RPC. |
 | `src/pages/SettingsPage.tsx` | Adicionar todas as seções e salvamento atômico. |
 | `src/pages/SettingsPage.test.tsx` | Atualizar fixtures e cobrir seções/validação. |
@@ -78,7 +80,7 @@ Contratos consumidos:
 | `src/pages/LeadsPage.tsx` | Consumir ordenação e itens por página salvos. |
 | `src/lib/opportunity.ts` | Aceitar thresholds opcionais sem alterar defaults atuais. |
 | `src/types/backup.ts` | Criar contratos de manifesto, pacote, preview e diagnóstico. |
-| `src/lib/backupFormat.ts` | Criar CSV BOM/`;`, proteção de fórmula, ZIP e hashes. |
+| `src/lib/backupFormat.ts` | Criar CSV BOM/`;`, ZIP e hashes, consumindo `protectCsvCell` de `src/lib/csv.ts`. |
 | `src/lib/backupFormat.test.ts` | Criar testes de formato, limites e credenciais. |
 | `src/services/backupService.ts` | Criar exportação paginada, preview, restore e diagnóstico. |
 | `src/services/backupService.test.ts` | Criar testes de contrato/RPC/isolamento. |
@@ -87,8 +89,8 @@ Contratos consumidos:
 | `src/pages/BackupPage.tsx` | Criar exportação, importação, prévia, confirmação e diagnóstico. |
 | `src/pages/BackupPage.test.tsx` | Criar testes de jornada e estados. |
 | `src/routes/AppRoutes.test.tsx` | Cobrir rota lazy de Backup. |
-| `README.md` | Atualizar instalação, limites e ordem das migrations. |
-| `docs/supabase-schema.md` | Atualizar tabelas, RPCs, RLS, auditoria e restore. |
+| `README.md` | Fora do gate WP4; atualização pertence ao gate integrado WP5/WP6. |
+| `docs/supabase-schema.md` | Fora do gate WP4; atualização pertence ao gate integrado WP5/WP6. |
 
 ## Contratos produzidos
 
@@ -131,12 +133,29 @@ export interface UserPreferences {
 ```
 
 ```ts
+export interface OpportunityRecalculationPreview {
+  affected: number
+  byPriority: Record<string, number>
+  thresholds: ScoringThresholds
+  token: string
+}
+
+export async function previewOpportunityRecalculation(): Promise<OpportunityRecalculationPreview>
+export async function confirmOpportunityRecalculation(preview: OpportunityRecalculationPreview): Promise<number>
+```
+
+```ts
 export interface BackupManifest {
   format: 'ber-crm-backup'
   version: 1
   createdAt: string
   ownerId: string
-  files: Array<{ name: string; rows: number; sha256: string; columns: string[] }>
+  /** Coleta lógica multi-query; não é snapshot transacional do PostgreSQL. */
+  snapshotMode: 'logical_multi_query'
+  /** O exportador só emite true após a confirmação operacional da pausa de escritas. */
+  writesPaused: true
+  /** Cada arquivo registra o fim da coleta da respectiva tabela. */
+  files: Array<{ name: string; rows: number; sha256: string; columns: string[]; collectedAt: string }>
   totalRows: number
 }
 
@@ -163,12 +182,22 @@ save_user_settings(jsonb) returns jsonb
 save_configuration(text,jsonb) returns jsonb
 create_revenue_category(text) returns jsonb
 archive_revenue_category(uuid) returns jsonb
+record_payment_with_revenue_category(jsonb) returns jsonb
 preview_opportunity_recalculation(jsonb) returns jsonb
 recalculate_opportunity_priorities(jsonb,text) returns jsonb
 preview_backup_restore(jsonb) returns jsonb
 restore_backup(jsonb,text,text) returns jsonb
 get_backup_diagnostics() returns jsonb
 ```
+
+Contratos JSON de recálculo:
+
+```text
+preview_opportunity_recalculation(jsonb) -> { affected, by_priority, thresholds, token }
+recalculate_opportunity_priorities(jsonb,text) -> { updated }
+```
+
+O serviço converte `by_priority` para `byPriority`; a confirmação envia `p_thresholds = preview.thresholds` e `p_confirmation = 'RECALCULAR:' + preview.token`.
 
 ---
 
@@ -221,7 +250,7 @@ git status --short
 git diff --check
 ```
 
-Esperado: nenhuma alteração produzida por esta task. Se o working tree já contiver alterações autorizadas de outra task, não as descarte nem as commite aqui. Registre o preflight no relatório da task; não execute `git add` nem `git commit`, evitando commit vazio. O formato RED/GREEN não se aplica a uma task que não altera arquivos.
+Esperado: nenhuma alteração produzida por esta task. Se o working tree já contiver alterações autorizadas de outra task, não as descarte nem as commite aqui. Registre o preflight no relatório da task; não prepare staging nem crie commit, evitando commit vazio. O formato RED/GREEN não se aplica a uma task que não altera arquivos.
 
 ---
 
@@ -329,6 +358,39 @@ describe('validatePreferences', () => {
     const categories = valid()
     categories.projects.taskCategories = ['Design', 'Design']
     expect(validatePreferences(categories).ok).toBe(false)
+  })
+
+  it('aplica NFC, aparamento Unicode e limite em pontos de código sem alterar o conteúdo', () => {
+    const whitespace = '\u0009\u000A\u000B\u000C\u000D\u0020\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF'
+    const atLimit = valid()
+    atLimit.company.services[0].label = `${whitespace}${'a\u0301'.repeat(60)}${whitespace}`
+    const accepted = validatePreferences(atLimit)
+    expect(accepted.ok).toBe(true)
+    if (accepted.ok) expect(accepted.value.company.services[0].label).toBe(atLimit.company.services[0].label)
+
+    const overLimit = valid()
+    overLimit.company.services[0].label = `${whitespace}${'á'.repeat(61)}${whitespace}`
+    expect(validatePreferences(overLimit).ok).toBe(false)
+
+    const emojis = valid()
+    emojis.company.services[0].label = '😀'.repeat(60)
+    expect(validatePreferences(emojis).ok).toBe(true)
+    emojis.company.services[0].label += '😀'
+    expect(validatePreferences(emojis).ok).toBe(false)
+  })
+
+  it('rejeita whitespace-only, duplicidade ASCII e surrogate isolado', () => {
+    const whitespaceOnly = valid()
+    whitespaceOnly.company.services[0].label = '\u00A0\u2003\u2028\u2029\u3000\uFEFF'
+    expect(validatePreferences(whitespaceOnly).ok).toBe(false)
+
+    const duplicate = valid()
+    duplicate.projects.taskCategories = ['Ana', ' ANA ']
+    expect(validatePreferences(duplicate).ok).toBe(false)
+
+    const surrogate = valid()
+    surrogate.company.name = '\uD800'
+    expect(validatePreferences(surrogate).ok).toBe(false)
   })
 })
 
@@ -521,15 +583,29 @@ function exactKeys(value: unknown, keys: readonly string[]): value is Record<str
   return object(value) && onlyKeys(value, keys)
 }
 
+const PREFERENCE_WHITESPACE = /^[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+|[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+$/g
+const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+function normalizedPreferenceText(value: string): string | null {
+  if (ISOLATED_SURROGATE.test(value)) return null
+  return value.normalize('NFC').replace(PREFERENCE_WHITESPACE, '')
+}
+
+function preferenceKey(value: string): string {
+  return (normalizedPreferenceText(value) ?? '').replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+}
+
 function text(value: unknown, max: number, allowEmpty = false): value is string {
-  return typeof value === 'string' && value.length <= max && (allowEmpty || value.trim().length > 0)
+  if (typeof value !== 'string') return false
+  const normalized = normalizedPreferenceText(value)
+  return normalized !== null && Array.from(normalized).length <= max && (allowEmpty || normalized.length > 0)
 }
 
 function uniqueTexts(value: unknown, maxItems: number, maxLength: number, allowEmpty = false): value is string[] {
   if (!Array.isArray(value) || value.length > maxItems) return false
   if (!allowEmpty && value.length === 0) return false
   if (!value.every((item) => text(item, maxLength))) return false
-  const normalized = value.map((item) => item.trim().toLocaleLowerCase('pt-BR'))
+  const normalized = value.map(preferenceKey)
   return new Set(normalized).size === normalized.length
 }
 
@@ -541,9 +617,8 @@ function exactSet(value: unknown, allowed: readonly string[]): value is string[]
 
 function labels(value: unknown, allowed: readonly string[]): value is Record<string, string> {
   if (!exactKeys(value, allowed)) return false
-  const normalized = allowed.map((key) => String(value[key]).trim().toLocaleLowerCase('pt-BR'))
   return allowed.every((key) => text(value[key], 60))
-    && new Set(normalized).size === normalized.length
+    && new Set(allowed.map((key) => preferenceKey(String(value[key])))).size === allowed.length
 }
 
 function integer(value: unknown, min: number, max: number): value is number {
@@ -697,13 +772,6 @@ npm test -- src/lib/preferences.test.ts
 
 Esperado: todos os testes passam.
 
-- [ ] **Step 5: Commit**
-
-```bash
-git add src/types/settings.ts src/lib/preferences.ts src/lib/preferences.test.ts
-git commit -m "feat: validar preferencias versionadas no cliente"
-```
-
 ---
 
 ### Task 3: Persistir preferences e salvar perfil/settings atomicamente
@@ -749,13 +817,76 @@ declare
   v_foreign_category_id uuid;
   v_payment_id uuid;
   v_state text;
-  v_audit_count int;
+  v_text text;
+  v_path text[];
+  v_max integer;
 begin
-  if pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') is null then
-    raise exception 'Execute 0011 -> 0012 -> 0013 antes deste harness de auditoria runtime.';
-  end if;
   perform set_config('request.jwt.claim.sub', v_owner::text, true);
   v_default := public.default_user_preferences();
+  if not public.validate_user_preferences(v_default)
+    or not public.backup_preferences_valid(v_default) then
+    raise exception 'Default de preferences inválido, inclusive para referenceValueCents null.';
+  end if;
+
+  for v_path, v_max in select * from (values
+    (array['company','name']::text[], 120),
+    (array['company','commercialNotes']::text[], 2000),
+    (array['company','services','0','label']::text[], 60),
+    (array['projects','checklistTemplates','0','name']::text[], 80)
+  ) as fixture(path, max_length) loop
+    v_text := pg_catalog.chr(9) || pg_catalog.chr(10) || pg_catalog.chr(11) || pg_catalog.chr(12)
+      || pg_catalog.chr(13) || ' ' || pg_catalog.chr(160) || pg_catalog.chr(5760)
+      || pg_catalog.chr(8192) || pg_catalog.chr(8193) || pg_catalog.chr(8194) || pg_catalog.chr(8195)
+      || pg_catalog.chr(8196) || pg_catalog.chr(8197) || pg_catalog.chr(8198) || pg_catalog.chr(8199)
+      || pg_catalog.chr(8200) || pg_catalog.chr(8201) || pg_catalog.chr(8202) || pg_catalog.chr(8232)
+      || pg_catalog.chr(8233) || pg_catalog.chr(8239) || pg_catalog.chr(8287) || pg_catalog.chr(12288)
+      || pg_catalog.chr(65279);
+    v_payload := jsonb_set(v_default, v_path, to_jsonb(v_text || repeat('a', 60) || v_text), true);
+    if not public.validate_user_preferences(v_payload) then
+      raise exception 'Preferences rejeitou 60 pontos de código visíveis com whitespace Unicode: %.', v_path;
+    end if;
+    v_payload := jsonb_set(v_default, v_path, to_jsonb(repeat('a', v_max)), true);
+    if not public.validate_user_preferences(v_payload) then
+      raise exception 'Preferences rejeitou o limite exato no caminho %.', v_path;
+    end if;
+    v_payload := jsonb_set(v_default, v_path, to_jsonb(repeat('a', v_max + 1)), true);
+    if public.validate_user_preferences(v_payload) then
+      raise exception 'Preferences aceitou acima do limite no caminho %.', v_path;
+    end if;
+    v_payload := jsonb_set(v_default, v_path, to_jsonb(v_text || repeat('a' || pg_catalog.chr(769), 60) || v_text), true);
+    if not public.validate_user_preferences(v_payload) then
+      raise exception 'Preferences não normalizou o caminho % para NFC.', v_path;
+    end if;
+    v_payload := jsonb_set(v_default, v_path, to_jsonb(repeat('😀', v_max)), true);
+    if not public.validate_user_preferences(v_payload) then
+      raise exception 'Preferences rejeitou o limite exato em emojis fora do BMP no caminho %.', v_path;
+    end if;
+    v_payload := jsonb_set(v_default, v_path, to_jsonb(repeat('😀', v_max + 1)), true);
+    if public.validate_user_preferences(v_payload) then
+      raise exception 'Preferences aceitou acima do limite em emojis fora do BMP no caminho %.', v_path;
+    end if;
+    if v_max in (60, 80) then
+      v_payload := jsonb_set(v_default, v_path, to_jsonb(v_text), true);
+      if public.validate_user_preferences(v_payload) then
+        raise exception 'Preferences aceitou whitespace-only onde vazio não é permitido: %.', v_path;
+      end if;
+    end if;
+  end loop;
+
+  v_payload := jsonb_set(v_default, '{projects,taskCategories}', '["Ana"," ANA "]'::jsonb, true);
+  if public.validate_user_preferences(v_payload) then
+    raise exception 'Preferences aceitou duplicidade Ana / ANA após aparamento e case folding ASCII.';
+  end if;
+  v_payload := jsonb_set(v_default, '{projects,taskCategories}', jsonb_build_array(v_text), true);
+  if public.validate_user_preferences(v_payload) then
+    raise exception 'Preferences aceitou categoria de tarefa composta somente de whitespace.';
+  end if;
+  for v_text in select unnest(array['-1', '1.5', '100000000000000']) loop
+    v_payload := jsonb_set(v_default, '{company,services,0,referenceValueCents}', to_jsonb(v_text::numeric), true);
+    if public.validate_user_preferences(v_payload) then
+      raise exception 'Preferences aceitou referenceValueCents inválido: %.', v_text;
+    end if;
+  end loop;
 
   v_payload := jsonb_build_object(
     'service_prices', jsonb_build_object('site', 1200.50, 'landing', 750, 'cardapio', null, 'catalogo', 0, 'outros', 0),
@@ -773,15 +904,10 @@ begin
   end if;
   select full_name into v_name from public.profiles where id = v_owner;
   if v_name <> 'Ana Lima' then raise exception 'Nome não foi aparado/persistido.'; end if;
-  select count(*) into v_audit_count from public.audit_events
-    where owner_id = v_owner and actor_id = v_owner and action = 'settings.updated'
-      and entity_type = 'user_settings' and entity_id = v_owner::text
-      and metadata = jsonb_build_object('settings_version', 1)::jsonb;
-  if v_audit_count <> 1 then raise exception 'Auditoria mínima de settings ausente ou duplicada.'; end if;
   begin
     perform public.save_user_settings(v_payload || jsonb_build_object('whatsapp_template', repeat('x', 4001)));
     raise exception 'Template acima do limite foi aceito.';
-  exception when check_violation then null;
+  exception when invalid_parameter_value then null;
   end;
 
   begin
@@ -789,18 +915,21 @@ begin
       'preferences', v_default || jsonb_build_object('version', 2)
     ));
     raise exception 'Versão inválida foi aceita.';
-  exception when check_violation then null;
+  exception when invalid_parameter_value then null;
   end;
 
   perform set_config('request.jwt.claim.sub', v_other::text, true);
   if exists (select 1 from public.user_settings where owner_id = v_owner) then
     raise exception 'RLS vazou settings de outro dono.';
   end if;
-  begin
-    perform public.save_configuration('Outro', v_payload);
-    raise exception 'RPC permitiu payload de outro dono.';
-  exception when insufficient_privilege then null;
-  end;
+  v_result := public.save_configuration('Outro', v_payload);
+  if (v_result ->> 'owner_id') <> v_other::text
+    or not exists (select 1 from public.user_settings where owner_id = v_other) then
+    raise exception 'Owner B não salvou as próprias settings.';
+  end if;
+  if exists (select 1 from public.user_settings where owner_id = v_owner) then
+    raise exception 'RLS vazou settings do owner A após salvamento do owner B.';
+  end if;
 end
 $$;
 
@@ -896,6 +1025,52 @@ as $$
     and (select count(distinct value) from jsonb_array_elements_text(p_value) as item(value)) = jsonb_array_length(p_value);
 $$;
 
+create or replace function public.preferences_text_trimmed(p_value text)
+returns text
+language sql
+immutable
+strict
+security invoker
+set search_path = ''
+as $$
+  select pg_catalog.btrim(
+    pg_catalog.normalize(p_value, NFC),
+    pg_catalog.chr(9) || pg_catalog.chr(10) || pg_catalog.chr(11) || pg_catalog.chr(12)
+      || pg_catalog.chr(13) || pg_catalog.chr(32) || pg_catalog.chr(160) || pg_catalog.chr(5760)
+      || pg_catalog.chr(8192) || pg_catalog.chr(8193) || pg_catalog.chr(8194) || pg_catalog.chr(8195)
+      || pg_catalog.chr(8196) || pg_catalog.chr(8197) || pg_catalog.chr(8198) || pg_catalog.chr(8199)
+      || pg_catalog.chr(8200) || pg_catalog.chr(8201) || pg_catalog.chr(8202) || pg_catalog.chr(8232)
+      || pg_catalog.chr(8233) || pg_catalog.chr(8239) || pg_catalog.chr(8287) || pg_catalog.chr(12288)
+      || pg_catalog.chr(65279)
+  );
+$$;
+
+create or replace function public.preferences_key(p_value text)
+returns text
+language sql
+immutable
+strict
+security invoker
+set search_path = ''
+as $$
+  select pg_catalog.translate(
+    public.preferences_text_trimmed(p_value),
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'
+  );
+$$;
+
+create or replace function public.preferences_text_valid(p_value text, p_max int, p_allow_empty boolean)
+returns boolean
+language sql
+immutable
+strict
+security invoker
+set search_path = ''
+as $$
+  select pg_catalog.length(public.preferences_text_trimmed(p_value)) <= p_max
+    and (p_allow_empty or pg_catalog.length(public.preferences_text_trimmed(p_value)) > 0);
+$$;
+
 create or replace function public.jsonb_labels_valid(p_value jsonb, p_keys text[])
 returns boolean
 language sql
@@ -907,9 +1082,9 @@ as $$
     and not exists (
       select 1 from unnest(p_keys) as expected(key)
       where jsonb_typeof(p_value -> expected.key) <> 'string'
-        or length(pg_catalog.btrim(p_value ->> expected.key)) not between 1 and 60
+        or not public.preferences_text_valid(p_value ->> expected.key, 60, false)
     )
-    and (select count(distinct lower(pg_catalog.btrim(value #>> '{}')))
+    and (select count(distinct public.preferences_key(value #>> '{}') collate "C")
       from jsonb_each(p_value) as item(key, value)) = pg_catalog.cardinality(p_keys);
 $$;
 
@@ -926,9 +1101,9 @@ as $$
     and not exists (
       select 1 from jsonb_array_elements(p_value) as item(value)
       where jsonb_typeof(item.value) <> 'string'
-        or length(pg_catalog.btrim(item.value #>> '{}')) not between 1 and p_max_length
+        or not public.preferences_text_valid(item.value #>> '{}', p_max_length, false)
     )
-    and (select count(distinct lower(pg_catalog.btrim(value #>> '{}')))
+    and (select count(distinct public.preferences_key(value #>> '{}') collate "C")
       from jsonb_array_elements(p_value) as item(value)) = jsonb_array_length(p_value);
 $$;
 
@@ -1002,9 +1177,9 @@ begin
   v_company := p_value -> 'company';
   if not public.jsonb_object_has_exact_keys(v_company, array['name','niches','services','paymentMethods','commercialNotes'])
     or jsonb_typeof(v_company -> 'name') <> 'string'
-    or length(v_company ->> 'name') > 120
+    or not public.preferences_text_valid(v_company ->> 'name', 120, true)
     or jsonb_typeof(v_company -> 'commercialNotes') <> 'string'
-    or length(v_company ->> 'commercialNotes') > 2000
+    or not public.preferences_text_valid(v_company ->> 'commercialNotes', 2000, true)
     or not public.jsonb_array_has_exact_texts(v_company -> 'niches', array[
       'barbearia','manicure','nail_designer','salao_beleza','restaurante','pizzaria','hamburgueria',
       'lanchonete','cafeteria','clinica_estetica','comercio','outros'
@@ -1019,9 +1194,10 @@ begin
       or jsonb_typeof(v_service -> 'code') <> 'string'
       or v_service ->> 'code' not in ('site','landing','cardapio','catalogo','outros')
       or jsonb_typeof(v_service -> 'label') <> 'string'
-      or length(pg_catalog.btrim(v_service ->> 'label')) not between 1 and 60
+      or not public.preferences_text_valid(v_service ->> 'label', 60, false)
       or not public.jsonb_int_in_range(v_service, 'defaultDays', 1, 365)
       or case
+        -- JSON null é um valor de referência válido; não entra no ramo numérico.
         when v_service -> 'referenceValueCents' = 'null'::jsonb then false
         when jsonb_typeof(v_service -> 'referenceValueCents') = 'number'
           and (v_service ->> 'referenceValueCents') ~ '^[0-9]+$'
@@ -1073,7 +1249,7 @@ begin
   for v_template in select value from jsonb_array_elements(v_projects -> 'checklistTemplates') loop
     if not public.jsonb_object_has_exact_keys(v_template, array['name','items'])
       or jsonb_typeof(v_template -> 'name') <> 'string'
-      or length(pg_catalog.btrim(v_template ->> 'name')) not between 1 and 80
+      or not public.preferences_text_valid(v_template ->> 'name', 80, false)
       or not public.jsonb_text_array_valid(v_template -> 'items', 30, 120, true) then return false;
     end if;
   end loop;
@@ -1083,6 +1259,9 @@ $$;
 
 revoke all on function public.jsonb_object_has_exact_keys(jsonb,text[]) from public, anon, authenticated;
 revoke all on function public.jsonb_array_has_exact_texts(jsonb,text[]) from public, anon, authenticated;
+revoke all on function public.preferences_text_trimmed(text) from public, anon, authenticated;
+revoke all on function public.preferences_key(text) from public, anon, authenticated;
+revoke all on function public.preferences_text_valid(text,int,boolean) from public, anon, authenticated;
 revoke all on function public.jsonb_labels_valid(jsonb,text[]) from public, anon, authenticated;
 revoke all on function public.jsonb_text_array_valid(jsonb,int,int,boolean) from public, anon, authenticated;
 revoke all on function public.jsonb_int_in_range(jsonb,text,int,int) from public, anon, authenticated;
@@ -1104,6 +1283,9 @@ $$;
 revoke all on function public.validate_user_preferences(jsonb) from public, anon, authenticated;
 grant execute on function public.jsonb_object_has_exact_keys(jsonb,text[]) to authenticated;
 grant execute on function public.jsonb_array_has_exact_texts(jsonb,text[]) to authenticated;
+grant execute on function public.preferences_text_trimmed(text) to authenticated;
+grant execute on function public.preferences_key(text) to authenticated;
+grant execute on function public.preferences_text_valid(text,int,boolean) to authenticated;
 grant execute on function public.jsonb_labels_valid(jsonb,text[]) to authenticated;
 grant execute on function public.jsonb_text_array_valid(jsonb,int,int,boolean) to authenticated;
 grant execute on function public.jsonb_int_in_range(jsonb,text,int,int) to authenticated;
@@ -1142,6 +1324,7 @@ end;
 $$;
 
 revoke all on function public.valid_service_prices(jsonb) from public, anon, authenticated;
+grant execute on function public.valid_service_prices(jsonb) to authenticated;
 alter table public.user_settings
   add constraint user_settings_service_prices_check check (public.valid_service_prices(service_prices));
 
@@ -1228,8 +1411,6 @@ begin
     whatsapp_template = excluded.whatsapp_template,
     preferences = excluded.preferences
   returning * into v_row;
-  perform public.write_audit_event(v_owner, v_owner, 'settings.updated', 'user_settings', v_owner::text,
-    jsonb_build_object('settings_version', (v_row.preferences ->> 'version')::int));
   return to_jsonb(v_row);
 end;
 $$;
@@ -1353,40 +1534,21 @@ export async function saveConfiguration(
   if (!saved.ok) throw new Error('Resposta inválida ao salvar as configurações.')
   return { ...row, preferences: saved.value }
 }
-
-export async function previewOpportunityRecalculation(): Promise<{ affected: number; byPriority: Record<string, number> }> {
-  const settings = await getSettings()
-  const { data, error } = await requireSupabase().rpc('preview_opportunity_recalculation', {
-    p_thresholds: settings.preferences.commercial.scoringThresholds,
-  })
-  throwDbError(error)
-  const row = objectData<{ affected: number; by_priority: Record<string, number> }>(data, 'Prévia de recálculo inválida.')
-  if (!Number.isSafeInteger(row.affected) || row.affected < 0 || !row.by_priority || typeof row.by_priority !== 'object') {
-    throw new Error('Prévia de recálculo inválida.')
-  }
-  return { affected: row.affected, byPriority: row.by_priority }
-}
-
-export async function confirmOpportunityRecalculation(): Promise<number> {
-  const settings = await getSettings()
-  const { data, error } = await requireSupabase().rpc('recalculate_opportunity_priorities', {
-    p_thresholds: settings.preferences.commercial.scoringThresholds,
-    p_confirmation: 'RECALCULAR',
-  })
-  throwDbError(error)
-  const row = objectData<{ updated: number }>(data, 'Resposta inválida do recálculo.')
-  if (!Number.isSafeInteger(row.updated) || row.updated < 0) throw new Error('Resposta inválida do recálculo.')
-  return row.updated
-}
 ```
 
 - [ ] **Step 4: Ampliar testes de serviço**
 
-Acrescente ao `describe` de `settingsService.test.ts`:
+Ajuste o import existente de `./settingsService` em `settingsService.test.ts` para incluir `getSettings` e `saveConfiguration`, e importe `DEFAULT_PREFERENCES`, `DEFAULT_SETTINGS` e `type UserSettings` de `../types/settings`. Em seguida, acrescente ao `describe` de `settingsService.test.ts`:
 
 ```ts
 describe('getSettings e saveConfiguration', () => {
   const rpc = vi.fn()
+  const settings: UserSettings = {
+    owner_id: userId,
+    service_prices: { ...DEFAULT_SETTINGS.service_prices },
+    whatsapp_template: '',
+    preferences: structuredClone(DEFAULT_PREFERENCES),
+  }
 
   beforeEach(() => {
     rpc.mockReset()
@@ -1431,17 +1593,12 @@ Atualize o fixture `settings` de `SettingsPage.test.tsx` para incluir `preferenc
 - [ ] **Step 5: GREEN**
 
 ```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0011_etapa3_settings.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
 npm test -- src/services/settingsService.test.ts
 ```
 
-Esperado: testes novos e antigos passam. O teste SQL só é executado se houver banco local/configuração autorizada; caso contrário fica dependente de configuração externa.
-
-- [ ] **Step 6: Commit**
-
-```bash
-git add supabase/migrations/0011_etapa3_settings.sql supabase/tests/etapa3_settings.sql src/services/settingsService.ts src/services/settingsService.test.ts src/pages/SettingsPage.test.tsx
-git commit -m "feat: persistir preferencias com validacao no banco"
-```
+Esperado: a migration é aplicada e o harness SQL cobre persistência, `22023`, owner B e RLS cruzada; os testes novos e antigos do serviço passam. Sem banco local/configuração autorizada, o SQL fica **pendente de configuração externa**, sem aprovação inventada.
 
 ### Task 4: Adicionar categorias de receita e categoria textual de tarefa
 
@@ -1462,12 +1619,23 @@ git commit -m "feat: persistir preferencias com validacao no banco"
 
 **Interfaces consumed:** `record_payment(jsonb)`, `FinancialPayment`, `PaymentInput`, `ProjectTask`, `ProjectTaskWrite`, `taskPayload`, `ProjectTaskList`.
 
+**Interfaces produced:** `record_payment_with_revenue_category(jsonb)`, que delega obrigatoriamente a `record_payment(jsonb)` sem redefini-la.
+
 - [ ] **Step 1: Escrever testes RED de banco**
 
 Acrescente ao final do `do $$` de `etapa3_settings.sql`, antes de `end\n$$;`:
 
 ```sql
   perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  v_result := public.create_revenue_category(repeat('x', 61));
+  if length(v_result ->> 'name') <> 61 then
+    raise exception 'Categoria de receita válida com 61 caracteres foi rejeitada.';
+  end if;
+  begin
+    perform public.create_revenue_category('   ');
+    raise exception 'Categoria de receita vazia foi aceita.';
+  exception when invalid_parameter_value then null;
+  end;
   v_result := public.create_revenue_category('Consultoria recorrente');
   if (v_result ->> 'name') <> 'Consultoria recorrente' then
     raise exception 'Categoria de receita não persistiu o nome.';
@@ -1476,6 +1644,9 @@ Acrescente ao final do `do $$` de `etapa3_settings.sql`, antes de `end\n$$;`:
   perform set_config('request.jwt.claim.sub', v_other::text, true);
   v_result := public.create_revenue_category('Categoria do outro dono');
   v_foreign_category_id := (v_result ->> 'id')::uuid;
+  if exists (select 1 from public.revenue_categories where id = v_category_id) then
+    raise exception 'RLS deixou visível ao owner B o ID conhecido da categoria do owner A.';
+  end if;
   perform set_config('request.jwt.claim.sub', v_owner::text, true);
   if exists (select 1 from public.revenue_categories where owner_id = v_other and id <> v_foreign_category_id) then
     raise exception 'Categoria de receita vazou para outro dono.';
@@ -1492,8 +1663,8 @@ Acrescente ao final do `do $$` de `etapa3_settings.sql`, antes de `end\n$$;`:
     'whatsapp', '', 'email', 'categoria@example.test', 'cnpj', '', 'website', '',
     'instagram', '', 'address', '', 'city', 'São Paulo', 'district', '', 'zip_code', '',
     'state', 'SP', 'niche', 'Teste', 'status', 'active', 'notes', '',
-    'service', 'Consultoria', 'total_value', '200.00', 'contracted_at', current_date,
-    'due_date', current_date + 30, 'payment_method', 'pix', 'payment_terms', 'À vista',
+    'service', 'Consultoria', 'total_value', '200.00', 'contracted_at', '2026-11-01',
+    'due_date', '2026-12-01', 'payment_method', 'pix', 'payment_terms', 'À vista',
     'contract_notes', ''
   ));
   v_client_id := ((v_result ->> 'client')::jsonb ->> 'id')::uuid;
@@ -1501,7 +1672,7 @@ Acrescente ao final do `do $$` de `etapa3_settings.sql`, antes de `end\n$$;`:
   if v_client_id is null or v_contract_id is null then raise exception 'Fixture financeira inválida.'; end if;
 
   begin
-    perform public.record_payment(jsonb_build_object(
+    perform public.record_payment_with_revenue_category(jsonb_build_object(
       'idempotency_key', gen_random_uuid(), 'contract_id', v_contract_id, 'type', 'receipt',
       'amount', '10.00', 'received_at', now(), 'revenue_category_id', v_foreign_category_id
     ));
@@ -1513,7 +1684,7 @@ Acrescente ao final do `do $$` de `etapa3_settings.sql`, antes de `end\n$$;`:
 
   v_result := public.archive_revenue_category(v_category_id);
   begin
-    perform public.record_payment(jsonb_build_object(
+    perform public.record_payment_with_revenue_category(jsonb_build_object(
       'idempotency_key', gen_random_uuid(), 'contract_id', v_contract_id, 'type', 'receipt',
       'amount', '10.00', 'received_at', now(), 'revenue_category_id', v_category_id
     ));
@@ -1525,7 +1696,7 @@ Acrescente ao final do `do $$` de `etapa3_settings.sql`, antes de `end\n$$;`:
 
   v_result := public.create_revenue_category('Consultoria ativa');
   v_category_id := (v_result ->> 'id')::uuid;
-  v_result := public.record_payment(jsonb_build_object(
+  v_result := public.record_payment_with_revenue_category(jsonb_build_object(
     'idempotency_key', '00000000-0000-4000-8000-000000000301', 'contract_id', v_contract_id,
     'type', 'receipt', 'amount', '100.00', 'received_at', now(),
     'revenue_category_id', v_category_id
@@ -1536,7 +1707,7 @@ Acrescente ao final do `do $$` de `etapa3_settings.sql`, antes de `end\n$$;`:
     raise exception 'Categoria ativa não persistiu no recebimento.';
   end if;
   perform public.archive_revenue_category(v_category_id);
-  v_result := public.record_payment(jsonb_build_object(
+  v_result := public.record_payment_with_revenue_category(jsonb_build_object(
     'idempotency_key', '00000000-0000-4000-8000-000000000301', 'contract_id', v_contract_id,
     'type', 'receipt', 'amount', '999.00', 'received_at', now(),
     'revenue_category_id', v_category_id
@@ -1557,7 +1728,7 @@ Acrescente ao final do `do $$` de `etapa3_settings.sql`, antes de `end\n$$;`:
     'client_id', v_client_id,
     'contract_id', v_contract_id, 'name', 'Projeto da fixture de categoria',
     'service', 'Site', 'contracted_value', '200.00',
-    'start_date', current_date, 'due_date', current_date + 15,
+    'start_date', '2026-11-02', 'due_date', '2026-11-17',
     'responsible_name', 'Responsável de teste', 'priority', 'high', 'description', 'Teste'
   ));
   v_project_id := (v_result ->> 'id')::uuid;
@@ -1572,13 +1743,21 @@ Acrescente ao final do `do $$` de `etapa3_settings.sql`, antes de `end\n$$;`:
 
 Esperado no RED: `create_revenue_category` e a coluna `category` ainda não existem. O teste de persistência válida da categoria é coberto pelo serviço/componente do Plano 2 estendido abaixo.
 
+Comando RED, com `0011` já aplicada no estado da Task 3:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
+```
+
+Sem banco local/configuração autorizada, classifique o RED SQL como **pendente de configuração externa**.
+
 - [ ] **Step 2: Acrescentar SQL de categorias antes do `commit;` de `0011`**
 
 ```sql
 create table public.revenue_categories (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
-  name text not null check (length(name) between 1 and 60 and pg_catalog.btrim(name) <> ''),
+  name text not null check (length(pg_catalog.btrim(name)) > 0),
   archived_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -1609,8 +1788,8 @@ declare
   v_row public.revenue_categories;
 begin
   if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
-  if length(v_name) not between 1 and 60 then
-    raise exception 'Informe um nome de categoria entre 1 e 60 caracteres.' using errcode = '22023';
+  if length(v_name) = 0 then
+    raise exception 'Informe um nome de categoria não vazio.' using errcode = '22023';
   end if;
   insert into public.revenue_categories (owner_id, name) values (v_owner, v_name)
   returning * into v_row;
@@ -1657,12 +1836,12 @@ alter table public.project_tasks
   check (category is null or (length(category) between 1 and 40 and pg_catalog.btrim(category) <> ''));
 ```
 
-- [ ] **Step 3: Redefinir `record_payment(jsonb)` aditivamente em `0011`**
+- [ ] **Step 3: Preservar `record_payment(jsonb)` e delegar a categoria de receita**
 
-Não edite `0009_etapa3_finance.sql`. Insira a redefinição completa abaixo em `0011`, copiada do corpo canônico do Plano 3 e modificada somente para aceitar `revenue_category_id` opcional. A validação da categoria fica depois do retorno idempotente para preservar replay; `pg_catalog.btrim`, ordem global de locks, saldo, estornos e alocações permanecem integralmente.
+Não edite nem redefina `0009_etapa3_finance.sql`. A RPC canônica continua sendo a única dona de validação financeira, locks, idempotência, saldo, estornos e alocações. Crie somente um wrapper aditivo que chama `record_payment` dentro da mesma transação; após um recebimento novo, ele valida e atualiza o vínculo opcional de categoria. Se a validação da categoria falhar, a exceção reverte também o pagamento canônico. Um replay idempotente retorna antes de revalidar a categoria, preservando o comportamento canônico.
 
 ```sql
-create or replace function public.record_payment(p_payload jsonb)
+create or replace function public.record_payment_with_revenue_category(p_payload jsonb)
 returns jsonb
 language plpgsql
 volatile
@@ -1671,252 +1850,44 @@ set search_path = ''
 as $$
 declare
   v_owner uuid := auth.uid();
-  v_client_id uuid;
-  v_contract_id uuid;
-  v_key uuid;
-  v_type text;
-  v_amount numeric;
-  v_amount_text text;
-  v_received_at timestamptz;
-  v_related_id uuid;
-  v_revenue_category_id uuid;
+  v_result jsonb;
   v_payment public.financial_payments;
-  v_related public.financial_payments;
-  v_contract public.contracts;
-  v_net numeric;
-  v_related_refunded numeric;
-  v_installment_count int;
-  v_allocation_sum numeric;
-  v_allocation jsonb;
-  v_installment public.contract_installments;
-  v_installment_net numeric;
-  v_related_allocation numeric;
-  v_related_refund_allocation numeric;
-  v_allocation_amount numeric;
+  v_payment_id uuid;
+  v_category_text text;
+  v_category_id uuid;
 begin
   if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
   if p_payload is null or jsonb_typeof(p_payload) <> 'object' then
     raise exception 'Dados do pagamento inválidos.' using errcode = '22023';
   end if;
-  v_key := (p_payload ->> 'idempotency_key')::uuid;
-  if v_key is null then raise exception 'Chave de idempotência inválida.' using errcode = '22023'; end if;
+  v_result := public.record_payment(p_payload);
+  if (v_result ->> 'already_existed')::boolean then return v_result; end if;
 
-  perform pg_catalog.pg_advisory_xact_lock(
-    pg_catalog.hashtextextended(v_owner::text || ':payment:' || v_key::text, 0)
-  );
-  select * into v_payment
-    from public.financial_payments
-    where owner_id = v_owner and idempotency_key = v_key;
-  if found then
-    return to_jsonb(v_payment) || jsonb_build_object(
-      'allocations', coalesce((
-        select jsonb_agg(to_jsonb(a) order by a.created_at, a.id)
-        from public.financial_payment_allocations a
-        where a.payment_id = v_payment.id and a.owner_id = v_owner
-      ), '[]'::jsonb),
-      'already_existed', true
-    );
+  v_payment_id := (v_result ->> 'id')::uuid;
+  v_category_text := nullif(pg_catalog.btrim(p_payload ->> 'revenue_category_id'), '');
+  if v_category_text is not null and v_category_text !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+    raise exception 'Categoria de receita inválida ou inativa.' using errcode = '22023';
   end if;
-
-  v_revenue_category_id := nullif(pg_catalog.btrim(p_payload ->> 'revenue_category_id'), '')::uuid;
-  if v_revenue_category_id is not null and not exists (
+  v_category_id := v_category_text::uuid;
+  if v_category_id is not null and not exists (
     select 1 from public.revenue_categories
-    where id = v_revenue_category_id and owner_id = v_owner and archived_at is null
+    where id = v_category_id and owner_id = v_owner and archived_at is null
   ) then
     raise exception 'Categoria de receita inválida ou inativa.' using errcode = '23514';
   end if;
-
-  v_contract_id := (p_payload ->> 'contract_id')::uuid;
-  v_type := p_payload ->> 'type';
-  v_amount_text := nullif(pg_catalog.btrim(p_payload ->> 'amount'), '');
-  v_received_at := (p_payload ->> 'received_at')::timestamptz;
-  v_related_id := nullif(p_payload ->> 'related_payment_id', '')::uuid;
-  if v_contract_id is null or v_type not in ('receipt','refund')
-    or v_amount_text is null or v_amount_text !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
-    or v_amount_text ~ '^0+(\.0{1,2})?$' or v_received_at is null then
-    raise exception 'Dados do pagamento inválidos.' using errcode = '22023';
-  end if;
-  v_amount := v_amount_text::numeric(14,2);
-  if v_type = 'receipt' and v_related_id is not null then
-    raise exception 'Recebimento não pode ter pagamento relacionado.' using errcode = '22023';
-  end if;
-  if v_type = 'refund' and v_related_id is null then
-    raise exception 'Estorno exige o recebimento original.' using errcode = '22023';
-  end if;
-  if p_payload -> 'allocations' is not null and jsonb_typeof(p_payload -> 'allocations') <> 'array' then
-    raise exception 'Alocações devem ser uma lista.' using errcode = '22023';
-  end if;
-  if exists (
-    select 1
-    from jsonb_array_elements(coalesce(p_payload -> 'allocations', '[]'::jsonb)) as a(value)
-    where jsonb_typeof(a.value) <> 'object'
-      or nullif(a.value ->> 'amount', '') is null
-      or (a.value ->> 'amount') !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
-      or (a.value ->> 'amount') ~ '^0+(\.0{1,2})?$'
-      or nullif(a.value ->> 'installment_id', '') is null
-  ) then
-    raise exception 'Alocação inválida.' using errcode = '22023';
-  end if;
-
-  -- A leitura sem lock descobre o cliente; nenhuma linha fica retida enquanto se espera outra advisory.
-  select * into v_contract
-    from public.contracts
-    where id = v_contract_id and owner_id = v_owner;
-  if not found then raise exception 'Contrato não encontrado ou acesso negado.' using errcode = '42501'; end if;
-  v_client_id := v_contract.client_id;
-  perform pg_catalog.pg_advisory_xact_lock(
-    pg_catalog.hashtextextended(v_owner::text || ':clients', 0)
-  );
-  perform pg_catalog.pg_advisory_xact_lock(
-    pg_catalog.hashtextextended(v_owner::text || ':contract:' || v_contract_id::text, 0)
-  );
-  select * into v_contract
-    from public.contracts
-    where id = v_contract_id and owner_id = v_owner
-    for update;
-  if not found then raise exception 'Contrato não encontrado ou acesso negado.' using errcode = '42501'; end if;
-  if v_type = 'receipt' and v_contract.status <> 'active' then
-    raise exception 'Não é possível receber em contrato cancelado.' using errcode = '23514';
-  end if;
-  select coalesce(sum(case when p.type = 'receipt' then p.amount else -p.amount end), 0)
-    into v_net
-    from public.financial_payments p
-    where p.contract_id = v_contract_id and p.owner_id = v_owner;
-
-  if v_type = 'receipt' then
-    if v_net + v_amount > v_contract.total_value then
-      raise exception 'O recebimento excede o saldo contratado.' using errcode = '23514';
-    end if;
-  else
-    select * into v_related
-      from public.financial_payments p
-      where p.id = v_related_id and p.contract_id = v_contract_id
-        and p.owner_id = v_owner and p.type = 'receipt'
-      for update;
-    if not found then raise exception 'Recebimento original não encontrado.' using errcode = '42501'; end if;
-    select coalesce(sum(p.amount), 0) into v_related_refunded
-      from public.financial_payments p
-      where p.owner_id = v_owner and p.related_payment_id = v_related.id and p.type = 'refund';
-    if v_related_refunded + v_amount > v_related.amount then
-      raise exception 'O estorno excede o recebimento original.' using errcode = '23514';
-    end if;
-    if v_net - v_amount < 0 then
-      raise exception 'O estorno tornaria o recebido líquido negativo.' using errcode = '23514';
-    end if;
-  end if;
-
-  select count(*) into v_installment_count
-    from public.contract_installments
-    where contract_id = v_contract_id and owner_id = v_owner;
-  select coalesce(sum((value ->> 'amount')::numeric), 0) into v_allocation_sum
-    from jsonb_array_elements(coalesce(p_payload -> 'allocations', '[]'::jsonb));
-
-  if v_installment_count > 0 then
-    if v_allocation_sum <> v_amount then
-      raise exception 'A soma das alocações deve ser igual ao valor do pagamento.' using errcode = '23514';
-    end if;
-    if exists (
-      select 1
-      from jsonb_array_elements(coalesce(p_payload -> 'allocations','[]'::jsonb)) as a(value)
-      group by a.value ->> 'installment_id'
-      having count(*) > 1
-    ) then
-      raise exception 'Há parcelas duplicadas nas alocações.' using errcode = '23514';
-    end if;
-
-    for v_allocation in
-      select value from jsonb_array_elements(coalesce(p_payload -> 'allocations', '[]'::jsonb))
-    loop
-      v_allocation_amount := (v_allocation ->> 'amount')::numeric;
-      select * into v_installment
-        from public.contract_installments i
-        where i.id = (v_allocation ->> 'installment_id')::uuid
-          and i.contract_id = v_contract_id and i.owner_id = v_owner
-        for update;
-      if not found then raise exception 'Parcela não encontrada neste contrato.' using errcode = '42501'; end if;
-      select coalesce(sum(case when p.type = 'receipt' then a.amount else -a.amount end), 0)
-        into v_installment_net
-        from public.financial_payment_allocations a
-        join public.financial_payments p on p.id = a.payment_id
-        where a.installment_id = v_installment.id and a.owner_id = v_owner;
-
-      if v_type = 'receipt' then
-        if v_installment_net + v_allocation_amount > v_installment.amount then
-          raise exception 'A alocação excede o saldo da parcela.' using errcode = '23514';
-        end if;
-      else
-        select coalesce(sum(a.amount), 0) into v_related_allocation
-          from public.financial_payment_allocations a
-          where a.payment_id = v_related.id
-            and a.installment_id = v_installment.id and a.owner_id = v_owner;
-        select coalesce(sum(a.amount), 0) into v_related_refund_allocation
-          from public.financial_payment_allocations a
-          join public.financial_payments p on p.id = a.payment_id
-          where p.type = 'refund' and p.related_payment_id = v_related.id
-            and a.installment_id = v_installment.id and a.owner_id = v_owner;
-        if v_related_allocation = 0
-          or v_allocation_amount > v_related_allocation - v_related_refund_allocation
-          or v_allocation_amount > v_installment_net then
-          raise exception 'O estorno excede o valor alocado à parcela.' using errcode = '23514';
-        end if;
-      end if;
-    end loop;
-  elsif coalesce(jsonb_array_length(coalesce(p_payload -> 'allocations', '[]'::jsonb)), 0) <> 0 then
-    raise exception 'Contrato sem parcelas não aceita alocações.' using errcode = '23514';
-  end if;
-
-  insert into public.financial_payments (
-    owner_id, contract_id, idempotency_key, related_payment_id, type, amount,
-    received_at, payment_method, notes, revenue_category_id
-  ) values (
-    v_owner, v_contract_id, v_key, v_related_id, v_type, v_amount, v_received_at,
-    nullif(pg_catalog.btrim(p_payload ->> 'payment_method'), ''), nullif(p_payload ->> 'notes', ''),
-    v_revenue_category_id
-  ) on conflict (idempotency_key) do nothing
-  returning * into v_payment;
-
-  if not found then
-    select * into v_payment
-      from public.financial_payments
-      where owner_id = v_owner and idempotency_key = v_key;
-    if not found then
-      raise exception 'Chave de idempotência já utilizada.' using errcode = '23505';
-    end if;
-    return to_jsonb(v_payment) || jsonb_build_object(
-      'allocations', coalesce((
-        select jsonb_agg(to_jsonb(a) order by a.created_at, a.id)
-        from public.financial_payment_allocations a
-        where a.payment_id = v_payment.id and a.owner_id = v_owner
-      ), '[]'::jsonb),
-      'already_existed', true
-    );
-  end if;
-
-  insert into public.financial_payment_allocations (
-    owner_id, contract_id, payment_id, installment_id, amount
-  )
-  select v_owner, v_contract_id, v_payment.id,
-    (value ->> 'installment_id')::uuid, (value ->> 'amount')::numeric
-  from jsonb_array_elements(coalesce(p_payload -> 'allocations', '[]'::jsonb));
-
-  insert into public.client_activities (
-    owner_id, client_id, contract_id, type, description, metadata
-  ) values (
-    v_owner, v_contract.client_id, v_contract_id, 'financial',
-    case when v_type = 'receipt' then 'Recebimento registrado.' else 'Estorno registrado.' end,
-    jsonb_build_object('payment_id', v_payment.id, 'amount', v_amount, 'payment_type', v_type)
-  );
+  update public.financial_payments set revenue_category_id = v_category_id
+    where id = v_payment_id and owner_id = v_owner
+    returning * into v_payment;
+  if not found then raise exception 'Pagamento não encontrado ou acesso negado.' using errcode = '42501'; end if;
   return to_jsonb(v_payment) || jsonb_build_object(
-    'allocations', coalesce((
-      select jsonb_agg(to_jsonb(a) order by a.created_at, a.id)
-      from public.financial_payment_allocations a
-      where a.payment_id = v_payment.id and a.owner_id = v_owner
-    ), '[]'::jsonb),
-    'already_existed', false
-  );
+    'allocations', v_result -> 'allocations', 'already_existed', false);
 end;
 $$;
+
+revoke all on function public.record_payment_with_revenue_category(jsonb) from public, anon, authenticated;
+grant execute on function public.record_payment_with_revenue_category(jsonb) to authenticated;
 ```
+
 - [ ] **Step 4: Escrever testes RED de TypeScript**
 
 Em `src/services/projectTaskService.test.ts`:
@@ -1956,7 +1927,7 @@ it('envia categoria de receita opcional sem mudar o payload legado', async () =>
     amountCents: 100, receivedAt: '2026-11-25T12:00:00-03:00', paymentMethod: 'pix',
     notes: '', relatedPaymentId: null, revenueCategoryId: 'category-1', allocations: [],
   })
-  expect(db.rpc).toHaveBeenCalledWith('record_payment', expect.objectContaining({
+  expect(db.rpc).toHaveBeenCalledWith('record_payment_with_revenue_category', expect.objectContaining({
     p_payload: expect.objectContaining({ revenue_category_id: 'category-1' }),
   }))
 })
@@ -1974,7 +1945,7 @@ Esperado: as propriedades novas não são enviadas.
 
 Em `src/types/finance.ts`, acrescente `revenue_category_id: string | null` a `FinancialPayment` e `revenueCategoryId?: string | null` a `PaymentInput`. Em `src/types/project.ts`, acrescente `category: string | null` a `ProjectTask` e `category?: string | null` a `ProjectTaskWrite`. Ausência e string vazia normalizam para `null`; criação/edição legadas sem categoria continuam válidas.
 
-Em `src/services/contractService.ts`, inclua `revenue_category_id: input.revenueCategoryId ?? null` no objeto enviado à RPC e inclua `revenue_category_id: row.revenue_category_id ?? null` em `toPayment`.
+Em `src/services/contractService.ts`, inclua `revenue_category_id: input.revenueCategoryId ?? null` no objeto enviado à RPC e inclua `revenue_category_id: row.revenue_category_id ?? null` em `toPayment`. Quando `revenueCategoryId` estiver presente, chame `record_payment_with_revenue_category`; caso contrário, preserve a chamada canônica a `record_payment`. O wrapper sempre delega a operação financeira a `record_payment` e nunca duplica suas regras.
 
 Acrescente:
 
@@ -2048,16 +2019,18 @@ Em `ProjectTaskList.tsx`:
 - Em cada cartão, mostre `{task.category && <span className="text-xs text-muted">{task.category}</span>}`.
 - Na mudança apenas de status, `writeFromTask(task, nextStatus)` já preserva a categoria; não altere `calculateProjectProgress`.
 
-- [ ] **Step 7: GREEN e commit**
+- [ ] **Step 7: GREEN**
+
+Use um banco local autorizado e descartável, restaurado à base antes de `0011`, para aplicar a migration modificada sem duplicar constraints já existentes.
 
 ```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0011_etapa3_settings.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
 npm test -- src/services/projectTaskService.test.ts src/services/contractService.test.ts src/components/finance/PaymentDialog.test.tsx src/components/projects/ProjectTaskList.test.tsx
 git diff --check
-git add supabase/migrations/0011_etapa3_settings.sql supabase/tests/etapa3_settings.sql src/types/finance.ts src/types/project.ts src/services/contractService.ts src/services/contractService.test.ts src/services/projectTaskService.ts src/services/projectTaskService.test.ts src/components/finance/PaymentDialog.tsx src/components/finance/PaymentDialog.test.tsx src/components/projects/ProjectTaskList.tsx src/components/projects/ProjectTaskList.test.tsx
-git commit -m "feat: adicionar categorias de receita e tarefa"
 ```
 
-Esperado: categoria de receita é opcional, estornos continuam válidos, tarefas antigas continuam com `category = null`, e seletores não alteram status/progresso.
+Esperado: o harness SQL comprova categorias, constraint `23514` e categoria textual; categoria de receita é opcional, estornos continuam válidos, tarefas antigas continuam com `category = null`, e seletores não alteram status/progresso. Sem banco local/configuração autorizada, o SQL fica **pendente de configuração externa**.
 
 ---
 
@@ -2068,7 +2041,9 @@ Esperado: categoria de receita é opcional, estornos continuam válidos, tarefas
 - Create: `src/components/preferences/PreferencesProvider.tsx`
 - Create: `src/components/preferences/PreferencesProvider.test.tsx`
 - Create: `src/components/preferences/OpportunityRecalculationCard.tsx`
+- Create: `src/components/preferences/OpportunityRecalculationCard.test.tsx`
 - Modify: `src/routes/AppRoutes.tsx`
+- Modify: `src/routes/AppRoutes.test.tsx`
 - Modify: `src/layouts/AppLayout.tsx`
 - Modify: `src/components/ui/StatusBadge.tsx`
 - Modify: `src/components/pipeline/KanbanColumn.tsx`
@@ -2086,9 +2061,15 @@ Esperado: categoria de receita é opcional, estornos continuam válidos, tarefas
 - Modify: `src/pages/ProjectDetailPage.test.tsx`
 - Modify: `src/lib/opportunity.ts`
 - Modify: `src/lib/opportunity.test.ts`
+- Modify: `src/services/settingsService.ts`
+- Modify: `src/services/settingsService.test.ts`
+- Modify: `supabase/migrations/0011_etapa3_settings.sql`
 - Modify: `supabase/tests/etapa3_settings.sql`
+- Create: `supabase/tests/etapa3_settings_audit.sql`
 
 **Interfaces consumed:** `getSettings`, `computeOpportunity`, `LeadSort`, `LEAD_STATUSES`, `PROJECT_STATUSES`, `public.write_audit_event(uuid,uuid,text,text,text,jsonb)`.
+
+**Interfaces produced:** `ScoringThresholds`, `OpportunityRecalculationPreview`, `previewOpportunityRecalculation(): Promise<OpportunityRecalculationPreview>`, `confirmOpportunityRecalculation(preview: OpportunityRecalculationPreview): Promise<number>` e `OpportunityRecalculationCard({ thresholds }: { thresholds: ScoringThresholds })`.
 
 - [ ] **Step 1: Testes RED do provider e thresholds**
 
@@ -2097,7 +2078,7 @@ Esperado: categoria de receita é opcional, estornos continuam válidos, tarefas
 // src/components/preferences/PreferencesProvider.test.tsx
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_PREFERENCES } from '../../types/settings'
+import { DEFAULT_PREFERENCES, DEFAULT_SETTINGS } from '../../types/settings'
 
 const { getSettings, saveConfiguration } = vi.hoisted(() => ({ getSettings: vi.fn(), saveConfiguration: vi.fn() }))
 vi.mock('../../services/settingsService', () => ({ getSettings, saveConfiguration }))
@@ -2114,7 +2095,7 @@ function SaveDensity() {
   const next = { ...preferences, ui: { ...preferences.ui, density: 'compact' as const } }
   return <>
     <span>densidade: {preferences.ui.density}</span>
-    <button type="button" onClick={() => void saveConfiguration('Ana', {}, '', next, true)
+    <button type="button" onClick={() => void saveConfiguration('Ana', DEFAULT_SETTINGS.service_prices, '', next, true)
       .then((saved) => updatePreferences(saved.preferences))}>
       Salvar densidade
     </button>
@@ -2174,13 +2155,158 @@ it('aplica thresholds injetados sem mudar o cálculo do score', () => {
 })
 ```
 
+Atualize somente o import de serviços de `settingsService.test.ts` para incluir os símbolos abaixo e acrescente o caso RED do contrato real; `DEFAULT_PREFERENCES`, `DEFAULT_SETTINGS` e `type UserSettings` já foram importados na Task 3. Mantenha os demais imports e describes existentes:
+
+```ts
+import {
+  confirmOpportunityRecalculation, getProfileName, getSettings, previewOpportunityRecalculation,
+  saveConfiguration, updateProfileName,
+  type OpportunityRecalculationPreview,
+} from './settingsService'
+import type { ScoringThresholds } from '../lib/opportunity'
+
+describe('recálculo de oportunidades com prévia canônica', () => {
+  const rpc = vi.fn()
+  const thresholds: ScoringThresholds = { veryHigh: 80, high: 60, medium: 40 }
+  const token = 'a'.repeat(64)
+  const preferences = structuredClone(DEFAULT_PREFERENCES)
+  preferences.commercial.scoringThresholds = thresholds
+  const settings: UserSettings = {
+    owner_id: userId,
+    service_prices: { ...DEFAULT_SETTINGS.service_prices },
+    whatsapp_template: '',
+    preferences,
+  }
+  const rawPreview = {
+    affected: 3,
+    by_priority: { muito_alta: 1, alta: 2 },
+    thresholds,
+    token,
+  }
+  const preview: OpportunityRecalculationPreview = {
+    affected: 3,
+    byPriority: { muito_alta: 1, alta: 2 },
+    thresholds,
+    token,
+  }
+
+  beforeEach(() => {
+    rpc.mockReset()
+    maybeSingle.mockResolvedValue({ data: settings, error: null })
+    vi.mocked(requireSupabase).mockReturnValue({ auth: { getUser }, from, rpc } as unknown as SupabaseClient)
+  })
+
+  it('chama a RPC real com os thresholds salvos e converte by_priority para byPriority', async () => {
+    rpc.mockResolvedValue({ data: rawPreview, error: null })
+
+    await expect(previewOpportunityRecalculation()).resolves.toEqual(preview)
+    expect(rpc).toHaveBeenCalledWith('preview_opportunity_recalculation', { p_thresholds: thresholds })
+  })
+
+  it.each([
+    ['affected', { ...rawPreview, affected: 1.5 }],
+    ['by_priority', { ...rawPreview, by_priority: [] }],
+    ['thresholds', { ...rawPreview, thresholds: { veryHigh: 80, high: 80, medium: 40 } }],
+    ['token', { ...rawPreview, token: 'A'.repeat(64) }],
+  ])('rejeita prévia com %s inválido', async (_field, payload) => {
+    rpc.mockResolvedValue({ data: payload, error: null })
+
+    await expect(previewOpportunityRecalculation()).rejects.toThrow('Prévia de recálculo inválida.')
+  })
+
+  it('confirma usando exatamente thresholds e token da prévia', async () => {
+    rpc.mockResolvedValue({ data: { updated: 3 }, error: null })
+
+    await expect(confirmOpportunityRecalculation(preview)).resolves.toBe(3)
+    expect(rpc).toHaveBeenCalledWith('recalculate_opportunity_priorities', {
+      p_thresholds: preview.thresholds,
+      p_confirmation: `RECALCULAR:${preview.token}`,
+    })
+  })
+
+  it('não chama a escrita quando o token da prévia é inválido', async () => {
+    await expect(confirmOpportunityRecalculation({ ...preview, token: 'invalido' }))
+      .rejects.toThrow('Token da prévia inválido.')
+    expect(rpc).not.toHaveBeenCalled()
+  })
+})
+```
+
+Crie `src/components/preferences/OpportunityRecalculationCard.test.tsx` com o RED abaixo. Ele fixa a assinatura sem argumentos da prévia, a confirmação com o objeto completo e a invalidação ao mudar thresholds:
+
+```tsx
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ScoringThresholds } from '../../lib/opportunity'
+
+const { previewOpportunityRecalculation, confirmOpportunityRecalculation } = vi.hoisted(() => ({
+  previewOpportunityRecalculation: vi.fn(),
+  confirmOpportunityRecalculation: vi.fn(),
+}))
+vi.mock('../../services/settingsService', () => ({
+  previewOpportunityRecalculation,
+  confirmOpportunityRecalculation,
+}))
+
+import { OpportunityRecalculationCard } from './OpportunityRecalculationCard'
+import type { OpportunityRecalculationPreview } from '../../services/settingsService'
+
+const thresholds: ScoringThresholds = { veryHigh: 80, high: 60, medium: 40 }
+const preview: OpportunityRecalculationPreview = {
+  affected: 2,
+  byPriority: { alta: 2 },
+  thresholds,
+  token: 'b'.repeat(64),
+}
+const confirmButton = () => screen.getByRole('button', { name: 'Confirmar recálculo' })
+
+afterEach(cleanup)
+
+beforeEach(() => {
+  previewOpportunityRecalculation.mockReset()
+  confirmOpportunityRecalculation.mockReset()
+  previewOpportunityRecalculation.mockResolvedValue(preview)
+  confirmOpportunityRecalculation.mockResolvedValue(2)
+})
+
+describe('OpportunityRecalculationCard', () => {
+  it('preserva thresholds/token da prévia e envia o objeto completo na confirmação', async () => {
+    render(<OpportunityRecalculationCard thresholds={thresholds} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Calcular prévia' }))
+    expect(await screen.findByText('2 registro(s) mudariam de prioridade.')).toBeTruthy()
+    expect(previewOpportunityRecalculation).toHaveBeenCalledWith()
+
+    fireEvent.click(confirmButton())
+    await waitFor(() => expect(confirmOpportunityRecalculation).toHaveBeenCalledWith(preview))
+  })
+
+  it('desabilita a confirmação quando thresholds mudam e só libera após nova prévia', async () => {
+    const changed: ScoringThresholds = { veryHigh: 75, high: 55, medium: 35 }
+    previewOpportunityRecalculation
+      .mockResolvedValueOnce(preview)
+      .mockResolvedValueOnce({ ...preview, thresholds: changed })
+    const { rerender } = render(<OpportunityRecalculationCard thresholds={thresholds} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Calcular prévia' }))
+    await screen.findByText('2 registro(s) mudariam de prioridade.')
+
+    rerender(<OpportunityRecalculationCard thresholds={changed} />)
+    expect(confirmButton().disabled).toBe(true)
+    expect(confirmOpportunityRecalculation).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Calcular prévia' }))
+    await waitFor(() => expect(confirmButton().disabled).toBe(false))
+  })
+})
+```
+
 Comando RED:
 
 ```bash
-npm test -- src/components/preferences/PreferencesProvider.test.tsx src/lib/opportunity.test.ts
+npm test -- src/components/preferences/PreferencesProvider.test.tsx src/components/preferences/OpportunityRecalculationCard.test.tsx src/services/settingsService.test.ts src/lib/opportunity.test.ts
 ```
 
-Esperado: provider e parâmetro opcional não existem.
+Esperado: provider e parâmetro opcional não existem; o cartão ainda não existe e o serviço ainda não produz/consome o contrato `OpportunityRecalculationPreview` com token.
 
 - [ ] **Step 2: Criar provider**
 
@@ -2233,10 +2359,32 @@ export function usePreferences(): PreferencesContextValue {
 
 - [ ] **Step 3: Conectar no layout autenticado**
 
-Em `AppRoutes.tsx`, importe `PreferencesProvider` e envolva somente o elemento `AppLayout` do layout autenticado:
+Em `AppRoutes.tsx`, acrescente o import abaixo sem remover ou duplicar imports existentes do WP3/Relatórios:
+
+```tsx
+import { PreferencesProvider } from '../components/preferences/PreferencesProvider'
+```
+
+Envolva somente o elemento `AppLayout` do layout autenticado:
 
 ```tsx
 <Route element={<PreferencesProvider><AppLayout /></PreferencesProvider>}>
+```
+
+Em `AppRoutes.test.tsx`, acrescente `import type { ReactNode } from 'react'` e o mock literal abaixo junto dos demais mocks, preservando os mocks de páginas e provedores já introduzidos pelo WP3:
+
+```tsx
+vi.mock('../components/preferences/PreferencesProvider', () => ({
+  PreferencesProvider: ({ children }: { children: ReactNode }) => (
+    <div data-testid="preferences-provider">{children}</div>
+  ),
+}))
+```
+
+No teste parametétrico de rotas protegidas, acrescente a asserção:
+
+```tsx
+expect(screen.getByTestId('preferences-provider')).toBeTruthy()
 ```
 
 Em `AppLayout.tsx`, use `usePreferences` e acrescente `data-density={preferences.ui.density}` no elemento raiz. Aplique `p-4 text-sm` quando compacto e `p-6 text-base` quando confortável no `<main>`. O import lazy de `BackupPage`, a rota `/backup` e o link de navegação pertencem exclusivamente à Task 10, depois que a página existir.
@@ -2321,31 +2469,127 @@ it('usa o rótulo de projeto preferido sem alterar o código do status', async (
 
 Inclua `vi` no import de `vitest`. Atualize as expectativas dos testes de `ProjectKanbanColumn`, `ProjectsPage` e `ProjectDetailPage` para esse mesmo rótulo; os valores de filtro, drag e RPC devem permanecer os códigos canônicos.
 
-- [ ] **Step 5: Recálculo explícito de prioridades**
+- [ ] **Step 5: Recálculo explícito de prioridades com prévia vinculada**
 
-Acrescente a RPC ao final de `0011`, antes do `commit;`:
+Antes de modificar `0011` nesta etapa, acrescente ao harness a prova read-only definida abaixo e registre o RED contra a migration da Task 4 já aplicada. Não aplique ainda o bloco SQL desta etapa.
+
+Comando RED:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
+```
+
+Esperado: falha porque `preview_opportunity_recalculation` ainda não existe. Sem banco local/configuração autorizada, classifique o RED SQL como **pendente de configuração externa**.
+
+Acrescente as funções ao final de `0011`, antes do `commit;`. As assinaturas públicas permanecem `preview_opportunity_recalculation(jsonb)` e `recalculate_opportunity_priorities(jsonb,text)`. A prévia é read-only/`security invoker` e retorna `{ affected, by_priority, thresholds, token }`; a aplicação é `security definer`, pois atualiza leads e audita. O token é SHA-256 hex do JSON canônico `{ owner, thresholds, version }`, e a escrita revalida settings, formato do token e hash atual antes do UPDATE:
 
 ```sql
+create or replace function public.opportunity_thresholds_valid(p_thresholds jsonb)
+returns boolean
+language plpgsql
+immutable
+security invoker
+set search_path = ''
+as $$
+begin
+  if p_thresholds is null or pg_catalog.jsonb_typeof(p_thresholds) <> 'object' then
+    return false;
+  end if;
+  if not public.jsonb_object_has_exact_keys(p_thresholds, array['veryHigh','high','medium']) then
+    return false;
+  end if;
+  if pg_catalog.jsonb_typeof(p_thresholds -> 'veryHigh') <> 'number'
+    or pg_catalog.jsonb_typeof(p_thresholds -> 'high') <> 'number'
+    or pg_catalog.jsonb_typeof(p_thresholds -> 'medium') <> 'number'
+    or (p_thresholds ->> 'veryHigh') !~ '^[0-9]+$'
+    or (p_thresholds ->> 'high') !~ '^[0-9]+$'
+    or (p_thresholds ->> 'medium') !~ '^[0-9]+$' then
+    return false;
+  end if;
+  if (p_thresholds ->> 'veryHigh')::numeric not between 1 and 100
+    or (p_thresholds ->> 'high')::numeric not between 1 and 100
+    or (p_thresholds ->> 'medium')::numeric not between 0 and 100 then
+    return false;
+  end if;
+  if (p_thresholds ->> 'veryHigh')::int <= (p_thresholds ->> 'high')::int
+    or (p_thresholds ->> 'high')::int <= (p_thresholds ->> 'medium')::int then
+    return false;
+  end if;
+  return true;
+end;
+$$;
+
+create or replace function public.opportunity_recalculation_token(
+  p_owner uuid, p_thresholds jsonb, p_version int
+)
+returns text
+language sql
+immutable
+security invoker
+set search_path = ''
+as $$
+  select pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+    pg_catalog.jsonb_build_object(
+      'owner', p_owner,
+      'thresholds', p_thresholds,
+      'version', p_version
+    )::text, 'UTF8')), 'hex');
+$$;
+
 create or replace function public.preview_opportunity_recalculation(p_thresholds jsonb)
 returns jsonb
 language plpgsql
 stable
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
   v_owner uuid := auth.uid();
+  v_preferences jsonb;
+  v_saved jsonb;
+  v_canonical jsonb;
+  v_version int;
   v_affected int;
+  v_by_priority jsonb;
 begin
   if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
-  select count(*) into v_affected from public.leads l
-    where l.owner_id = v_owner
-      and l.priority is distinct from case
-        when l.score >= (p_thresholds ->> 'veryHigh')::int then 'muito_alta'
-        when l.score >= (p_thresholds ->> 'high')::int then 'alta'
-        when l.score >= (p_thresholds ->> 'medium')::int then 'media'
-        else 'baixa' end;
-  return jsonb_build_object('affected', v_affected, 'by_priority', '{}'::jsonb);
+  if not public.opportunity_thresholds_valid(p_thresholds) then
+    raise exception 'Thresholds de recálculo inválidos.' using errcode = '22023';
+  end if;
+  select preferences into v_preferences from public.user_settings where owner_id = v_owner;
+  if not found then raise exception 'Configurações não encontradas.' using errcode = '42501'; end if;
+  v_saved := v_preferences -> 'commercial' -> 'scoringThresholds';
+  if p_thresholds is distinct from v_saved then
+    raise exception 'Thresholds diferem das configurações salvas.' using errcode = '22023';
+  end if;
+  v_version := (v_preferences ->> 'version')::int;
+  v_canonical := pg_catalog.jsonb_build_object(
+    'veryHigh', (p_thresholds ->> 'veryHigh')::int,
+    'high', (p_thresholds ->> 'high')::int,
+    'medium', (p_thresholds ->> 'medium')::int
+  );
+  select count(*)::int, coalesce(pg_catalog.jsonb_object_agg(new_priority, amount), pg_catalog.jsonb_build_object())
+    into v_affected, v_by_priority
+    from (
+      select case
+        when l.score >= (v_canonical ->> 'veryHigh')::int then 'muito_alta'
+        when l.score >= (v_canonical ->> 'high')::int then 'alta'
+        when l.score >= (v_canonical ->> 'medium')::int then 'media'
+        else 'baixa' end as new_priority, count(*) as amount
+      from public.leads l
+      where l.owner_id = v_owner
+        and l.priority is distinct from case
+          when l.score >= (v_canonical ->> 'veryHigh')::int then 'muito_alta'
+          when l.score >= (v_canonical ->> 'high')::int then 'alta'
+          when l.score >= (v_canonical ->> 'medium')::int then 'media'
+          else 'baixa' end
+      group by 1
+    ) ranked;
+  return pg_catalog.jsonb_build_object(
+    'affected', v_affected, 'by_priority', v_by_priority,
+    'thresholds', v_canonical,
+    'token', public.opportunity_recalculation_token(v_owner, v_canonical, v_version)
+  );
 end;
 $$;
 
@@ -2358,96 +2602,375 @@ set search_path = ''
 as $$
 declare
   v_owner uuid := auth.uid();
+  v_preferences jsonb;
+  v_saved jsonb;
+  v_canonical jsonb;
+  v_version int;
+  v_token text;
   v_updated int;
 begin
   if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
-  if p_confirmation is distinct from 'RECALCULAR' then raise exception 'Confirmação inválida.' using errcode = '22023'; end if;
+  if not public.opportunity_thresholds_valid(p_thresholds) then
+    raise exception 'Thresholds de recálculo inválidos.' using errcode = '22023';
+  end if;
+  if p_confirmation is null or p_confirmation !~ '^RECALCULAR:[0-9a-f]{64}$' then
+    raise exception 'Confirmação inválida.' using errcode = '22023';
+  end if;
+  select preferences into v_preferences from public.user_settings where owner_id = v_owner for update;
+  if not found then raise exception 'Configurações não encontradas.' using errcode = '42501'; end if;
+  v_saved := v_preferences -> 'commercial' -> 'scoringThresholds';
+  if p_thresholds is distinct from v_saved then
+    raise exception 'Thresholds diferem das configurações salvas.' using errcode = '22023';
+  end if;
+  v_version := (v_preferences ->> 'version')::int;
+  v_canonical := pg_catalog.jsonb_build_object(
+    'veryHigh', (p_thresholds ->> 'veryHigh')::int,
+    'high', (p_thresholds ->> 'high')::int,
+    'medium', (p_thresholds ->> 'medium')::int
+  );
+  v_token := public.opportunity_recalculation_token(v_owner, v_canonical, v_version);
+  if p_confirmation is distinct from ('RECALCULAR:' || v_token) then
+    raise exception 'Confirmação inválida.' using errcode = '22023';
+  end if;
+  if pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') is null then
+    raise exception 'Auditoria 0013 é obrigatória antes do recálculo.' using errcode = '42501';
+  end if;
   update public.leads set priority = case
-    when score >= (p_thresholds ->> 'veryHigh')::int then 'muito_alta'
-    when score >= (p_thresholds ->> 'high')::int then 'alta'
-    when score >= (p_thresholds ->> 'medium')::int then 'media'
+    when score >= (v_canonical ->> 'veryHigh')::int then 'muito_alta'
+    when score >= (v_canonical ->> 'high')::int then 'alta'
+    when score >= (v_canonical ->> 'medium')::int then 'media'
     else 'baixa' end
     where owner_id = v_owner
       and priority is distinct from case
-        when score >= (p_thresholds ->> 'veryHigh')::int then 'muito_alta'
-        when score >= (p_thresholds ->> 'high')::int then 'alta'
-        when score >= (p_thresholds ->> 'medium')::int then 'media'
+        when score >= (v_canonical ->> 'veryHigh')::int then 'muito_alta'
+        when score >= (v_canonical ->> 'high')::int then 'alta'
+        when score >= (v_canonical ->> 'medium')::int then 'media'
         else 'baixa' end;
   get diagnostics v_updated = row_count;
   perform public.write_audit_event(v_owner, v_owner, 'opportunities.recalculated', 'lead', v_owner::text,
-    jsonb_build_object(
-      'count', v_updated,
-      'version', coalesce((select (preferences ->> 'version')::int from public.user_settings where owner_id = v_owner), 1)
-    ));
-  return jsonb_build_object('updated', v_updated);
+    pg_catalog.jsonb_build_object('count', v_updated, 'version', v_version));
+  return pg_catalog.jsonb_build_object('updated', v_updated);
 end;
 $$;
 
+revoke all on function public.opportunity_thresholds_valid(jsonb) from public, anon, authenticated;
+revoke all on function public.opportunity_recalculation_token(uuid,jsonb,int) from public, anon, authenticated;
 revoke all on function public.preview_opportunity_recalculation(jsonb) from public, anon, authenticated;
 revoke all on function public.recalculate_opportunity_priorities(jsonb,text) from public, anon, authenticated;
+grant execute on function public.opportunity_thresholds_valid(jsonb) to authenticated;
+grant execute on function public.opportunity_recalculation_token(uuid,jsonb,int) to authenticated;
 grant execute on function public.preview_opportunity_recalculation(jsonb) to authenticated;
 grant execute on function public.recalculate_opportunity_priorities(jsonb,text) to authenticated;
 ```
 
-Acrescente ao final de `supabase/tests/etapa3_settings.sql`, imediatamente antes do `rollback;`, uma prova runtime separada. Ela só pode executar depois de `0011` → `0012` → `0013`:
+Acrescente ao final de `supabase/tests/etapa3_settings.sql`, imediatamente antes do `rollback;`, a prova read-only abaixo. Ela roda após `0011`, sem `0013`:
 
 ```sql
 do $$
 declare
   v_owner uuid := '00000000-0000-4000-8000-000000000001';
+  v_thresholds jsonb := public.default_user_preferences() -> 'commercial' -> 'scoringThresholds';
   v_result jsonb;
-  v_audit_count int;
+  v_bad jsonb;
 begin
-  if pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') is null then
-    raise exception 'Execute 0011 -> 0012 -> 0013 antes do teste runtime de recálculo.';
-  end if;
   perform set_config('request.jwt.claim.sub', v_owner::text, true);
-  v_result := public.recalculate_opportunity_priorities(
-    (public.default_user_preferences() -> 'commercial' -> 'scoringThresholds'),
-    'RECALCULAR'
-  );
-  if (v_result ->> 'updated')::int <> 0 then
-    raise exception 'Recálculo sem alterações não retornou zero.';
+  v_result := public.preview_opportunity_recalculation(v_thresholds);
+  if (v_result ->> 'affected')::int <> 0
+    or not public.jsonb_object_has_exact_keys(v_result, array['affected','by_priority','thresholds','token'])
+    or v_result -> 'thresholds' is distinct from v_thresholds
+    or (v_result ->> 'token') !~ '^[0-9a-f]{64}$'
+    or pg_catalog.jsonb_typeof(v_result -> 'by_priority') <> 'object' then
+    raise exception 'Prévia de recálculo não retornou o contrato SQL canônico.';
   end if;
-  select count(*) into v_audit_count from public.audit_events
-    where owner_id = v_owner and actor_id = v_owner and action = 'opportunities.recalculated'
-      and entity_type = 'lead' and entity_id = v_owner::text
-      and metadata = jsonb_build_object('count', 0, 'version', 1)::jsonb;
-  if v_audit_count <> 1 then
-    raise exception 'Auditoria mínima do recálculo ausente ou duplicada.';
-  end if;
+  begin
+    perform public.preview_opportunity_recalculation(null);
+    raise exception 'Prévia aceitou thresholds nulos.';
+  exception when invalid_parameter_value then null;
+  end;
+  for v_bad in select value from pg_catalog.jsonb_array_elements('[
+    {"veryHigh":80,"high":60},
+    {"veryHigh":80,"high":60,"medium":40,"extra":1},
+    {"veryHigh":"80","high":60,"medium":40},
+    {"veryHigh":80.5,"high":60,"medium":40},
+    {"veryHigh":0,"high":60,"medium":40},
+    {"veryHigh":101,"high":60,"medium":40},
+    {"veryHigh":80,"high":0,"medium":40},
+    {"veryHigh":80,"high":101,"medium":40},
+    {"veryHigh":80,"high":60,"medium":101},
+    {"veryHigh":80,"high":60,"medium":-1},
+    {"veryHigh":60,"high":60,"medium":40},
+    {"veryHigh":80,"high":40,"medium":40},
+    {"veryHigh":79,"high":60,"medium":40}
+  ]'::jsonb) as item(value) loop
+    begin
+      perform public.preview_opportunity_recalculation(v_bad);
+      raise exception 'Prévia aceitou thresholds inválidos ou divergentes: %', v_bad;
+    exception when invalid_parameter_value then null;
+    end;
+  end loop;
 end
 $$;
 ```
 
-Crie `OpportunityRecalculationCard.tsx`:
+Crie `supabase/tests/etapa3_settings_audit.sql`. Ele fica separado do harness não auditado e **pendente para o gate integrado WP5/WP6**, pois depende de `0013`; não execute no RED/GREEN de WP4 e não crie stub de auditoria:
+
+```sql
+-- supabase/tests/etapa3_settings_audit.sql
+begin;
+insert into auth.users (id, email) values
+  ('00000000-0000-4000-8000-000000000011', 'etapa3-settings-audit-owner@example.test'),
+  ('00000000-0000-4000-8000-000000000012', 'etapa3-settings-audit-other@example.test');
+reset role;
+insert into public.leads (id, owner_id, name, score, priority) values
+  ('00000000-0000-4000-8000-000000000101', '00000000-0000-4000-8000-000000000011', 'Muito alta', 85, 'baixa'),
+  ('00000000-0000-4000-8000-000000000102', '00000000-0000-4000-8000-000000000011', 'Alta antiga', 65, 'muito_alta'),
+  ('00000000-0000-4000-8000-000000000103', '00000000-0000-4000-8000-000000000011', 'Baixa antiga', 30, 'alta'),
+  ('00000000-0000-4000-8000-000000000104', '00000000-0000-4000-8000-000000000011', 'Média antiga', 55, 'media'),
+  ('00000000-0000-4000-8000-000000000105', '00000000-0000-4000-8000-000000000012', 'Lead de outro dono', 100, 'baixa');
+set local role authenticated;
+do $$
+declare
+  v_owner uuid := '00000000-0000-4000-8000-000000000011';
+  v_preferences jsonb := public.default_user_preferences();
+  v_payload jsonb;
+  v_old_thresholds jsonb;
+  v_new_thresholds jsonb;
+  v_preview jsonb;
+  v_result jsonb;
+  v_count int;
+begin
+  if pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') is null then
+    raise exception 'Execute 0011 -> 0012 -> 0013 antes do teste auditado de settings.';
+  end if;
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  v_payload := jsonb_build_object(
+    'service_prices', jsonb_build_object('site', 1200.50, 'landing', 750, 'cardapio', null, 'catalogo', 0, 'outros', 0),
+    'whatsapp_template', 'Olá!', 'preferences', v_preferences);
+  perform public.save_configuration('Ana Auditada', v_payload);
+
+  -- Asserções de auditoria pertencem exclusivamente a este harness posterior a 0013.
+  select count(*) into v_count from public.audit_events
+    where owner_id = v_owner and actor_id = v_owner and action = 'user_settings.created'
+      and entity_type = 'user_settings' and entity_id = v_owner::text
+      and metadata = jsonb_build_object('settings_version', 1)::jsonb;
+  if v_count <> 1 then raise exception 'Trigger 0013 não registrou exatamente um user_settings.created.'; end if;
+
+  v_old_thresholds := v_preferences -> 'commercial' -> 'scoringThresholds';
+  v_preview := public.preview_opportunity_recalculation(v_old_thresholds);
+  if (v_preview ->> 'affected')::int <> 3
+    or v_preview -> 'by_priority' is distinct from jsonb_build_object('muito_alta', 1, 'alta', 1, 'baixa', 1) then
+    raise exception 'Prévia não calculou a distribuição real dos leads afetados.';
+  end if;
+
+  v_new_thresholds := jsonb_build_object('veryHigh', 70, 'high', 50, 'medium', 20);
+  v_preferences := jsonb_set(v_preferences, '{commercial,scoringThresholds}', v_new_thresholds);
+  perform public.save_configuration('Ana Auditada', v_payload || jsonb_build_object('preferences', v_preferences));
+  begin
+    perform public.recalculate_opportunity_priorities(v_old_thresholds,
+      'RECALCULAR:' || (v_preview ->> 'token'));
+    raise exception 'Recálculo aceitou prévia após settings alterado.';
+  exception when invalid_parameter_value then null;
+  end;
+  if not exists (select 1 from public.leads where id = '00000000-0000-4000-8000-000000000101' and priority = 'baixa') then
+    raise exception 'Recálculo rejeitado alterou leads.';
+  end if;
+  select count(*) into v_count from public.audit_events
+    where owner_id = v_owner and action = 'opportunities.recalculated';
+  if v_count <> 0 then raise exception 'Recálculo rejeitado gerou auditoria.'; end if;
+
+  v_preview := public.preview_opportunity_recalculation(v_new_thresholds);
+  if (v_preview ->> 'affected')::int <> 4
+    or v_preview -> 'by_priority' is distinct from jsonb_build_object('muito_alta', 1, 'alta', 2, 'media', 1) then
+    raise exception 'Nova prévia não refletiu os thresholds salvos.';
+  end if;
+  begin
+    perform public.recalculate_opportunity_priorities(v_new_thresholds, 'RECALCULAR');
+    raise exception 'Recálculo aceitou confirmação sem token.';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.recalculate_opportunity_priorities(v_new_thresholds, null);
+    raise exception 'Recálculo aceitou confirmação nula.';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.recalculate_opportunity_priorities(v_new_thresholds,
+      'RECALCULAR:' || repeat('0', 64));
+    raise exception 'Recálculo aceitou token inválido.';
+  exception when invalid_parameter_value then null;
+  end;
+  if not exists (select 1 from public.leads where id = '00000000-0000-4000-8000-000000000101' and priority = 'baixa') then
+    raise exception 'Token inválido alterou leads.';
+  end if;
+  select count(*) into v_count from public.audit_events
+    where owner_id = v_owner and action = 'opportunities.recalculated';
+  if v_count <> 0 then raise exception 'Confirmação inválida gerou auditoria.'; end if;
+
+  v_result := public.recalculate_opportunity_priorities(v_new_thresholds,
+    'RECALCULAR:' || (v_preview ->> 'token'));
+  if (v_result ->> 'updated')::int <> 4 then raise exception 'Fluxo válido não atualizou somente os quatro leads afetados.'; end if;
+  if not exists (select 1 from public.leads where id = '00000000-0000-4000-8000-000000000101' and priority = 'muito_alta')
+    or not exists (select 1 from public.leads where id = '00000000-0000-4000-8000-000000000102' and priority = 'alta')
+    or not exists (select 1 from public.leads where id = '00000000-0000-4000-8000-000000000103' and priority = 'media')
+    or not exists (select 1 from public.leads where id = '00000000-0000-4000-8000-000000000104' and priority = 'alta') then
+    raise exception 'Fluxo válido não preservou os códigos canônicos de prioridade.';
+  end if;
+  select count(*) into v_count from public.audit_events
+    where owner_id = v_owner and actor_id = v_owner and action = 'opportunities.recalculated'
+      and entity_type = 'lead' and entity_id = v_owner::text
+      and metadata = jsonb_build_object('count', 4, 'version', 1)::jsonb;
+  if v_count <> 1 then raise exception 'Auditoria mínima do recálculo ausente ou duplicada.'; end if;
+  select count(*) into v_count from public.audit_events
+    where owner_id = v_owner and actor_id = v_owner and action = 'user_settings.updated'
+      and entity_type = 'user_settings' and entity_id = v_owner::text
+      and metadata = jsonb_build_object('settings_version', 1)::jsonb;
+  if v_count <> 1 then raise exception 'Trigger 0013 não registrou exatamente um user_settings.updated.'; end if;
+  select count(*) into v_count from public.audit_events
+    where owner_id = v_owner and entity_type = 'user_settings';
+  if v_count <> 2 then raise exception 'Cada salvamento deve gerar somente um evento do trigger 0013, sem duplicação.'; end if;
+  select count(*) into v_count from public.audit_events
+    where owner_id = v_owner and action = 'settings.updated';
+  if v_count <> 0 then raise exception 'Auditoria manual settings.updated não deve existir.'; end if;
+end
+$$;
+rollback;
+```
+
+Substitua as duas funções de recálculo em `src/services/settingsService.ts` pelo contrato final abaixo. A Task 3 não cria stubs de recálculo; esta é a única definição TypeScript produzida para o fluxo:
+
+```ts
+const OPPORTUNITY_PRIORITIES = ['muito_alta', 'alta', 'media', 'baixa'] as const
+
+function validThresholds(value: unknown): value is ScoringThresholds {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const thresholds = value as Record<string, unknown>
+  const keys = Object.keys(thresholds)
+  if (keys.length !== 3
+    || !Object.hasOwn(thresholds, 'veryHigh')
+    || !Object.hasOwn(thresholds, 'high')
+    || !Object.hasOwn(thresholds, 'medium')) return false
+  const { veryHigh, high, medium } = thresholds
+  return typeof veryHigh === 'number' && Number.isSafeInteger(veryHigh) && veryHigh >= 1 && veryHigh <= 100
+    && typeof high === 'number' && Number.isSafeInteger(high) && high >= 1 && high <= 100
+    && typeof medium === 'number' && Number.isSafeInteger(medium) && medium >= 0 && medium <= 100
+    && veryHigh > high && high > medium
+}
+
+function sameThresholds(left: ScoringThresholds, right: ScoringThresholds): boolean {
+  return left.veryHigh === right.veryHigh && left.high === right.high && left.medium === right.medium
+}
+
+function validByPriority(value: unknown, affected: number): value is Record<string, number> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const entries = Object.entries(value)
+  return entries.every(([priority, count]) =>
+    (OPPORTUNITY_PRIORITIES as readonly string[]).includes(priority)
+    && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)
+    && entries.reduce((total, [, count]) => total + (count as number), 0) === affected
+}
+
+export interface OpportunityRecalculationPreview {
+  affected: number
+  byPriority: Record<string, number>
+  thresholds: ScoringThresholds
+  token: string
+}
+
+function parseOpportunityRecalculationPreview(
+  data: unknown,
+  expectedThresholds: ScoringThresholds,
+): OpportunityRecalculationPreview {
+  const row = objectData<Record<string, unknown>>(data, 'Prévia de recálculo inválida.')
+  const thresholds = row.thresholds
+  const byPriority = row.by_priority
+  if (typeof row.affected !== 'number' || !Number.isSafeInteger(row.affected) || row.affected < 0
+    || !validThresholds(thresholds) || !sameThresholds(thresholds, expectedThresholds)
+    || !validByPriority(byPriority, row.affected)
+    || typeof row.token !== 'string' || !/^[0-9a-f]{64}$/.test(row.token)) {
+    throw new Error('Prévia de recálculo inválida.')
+  }
+  return {
+    affected: row.affected,
+    byPriority,
+    thresholds: { veryHigh: thresholds.veryHigh, high: thresholds.high, medium: thresholds.medium },
+    token: row.token,
+  }
+}
+
+export async function previewOpportunityRecalculation(): Promise<OpportunityRecalculationPreview> {
+  const settings = await getSettings()
+  const thresholds = settings.preferences.commercial.scoringThresholds
+  if (!validThresholds(thresholds)) throw new Error('Prévia de recálculo inválida.')
+  const { data, error } = await requireSupabase().rpc('preview_opportunity_recalculation', {
+    p_thresholds: thresholds,
+  })
+  throwDbError(error)
+  return parseOpportunityRecalculationPreview(data, thresholds)
+}
+
+export async function confirmOpportunityRecalculation(
+  preview: OpportunityRecalculationPreview,
+): Promise<number> {
+  if (!preview || typeof preview.token !== 'string' || !/^[0-9a-f]{64}$/.test(preview.token)) {
+    throw new Error('Token da prévia inválido.')
+  }
+  if (!validThresholds(preview.thresholds)
+    || typeof preview.affected !== 'number' || !Number.isSafeInteger(preview.affected) || preview.affected < 0
+    || !validByPriority(preview.byPriority, preview.affected)) {
+    throw new Error('Prévia de recálculo inválida.')
+  }
+  const { data, error } = await requireSupabase().rpc('recalculate_opportunity_priorities', {
+    p_thresholds: preview.thresholds,
+    p_confirmation: `RECALCULAR:${preview.token}`,
+  })
+  throwDbError(error)
+  const row = objectData<{ updated: number }>(data, 'Resposta inválida do recálculo.')
+  if (!Number.isSafeInteger(row.updated) || row.updated < 0) throw new Error('Resposta inválida do recálculo.')
+  return row.updated
+}
+```
+
+Importe `type ScoringThresholds` de `src/lib/opportunity.ts`.
+
+Crie `OpportunityRecalculationCard.tsx`; ele preserva thresholds e token recebidos da prévia e só confirma se ainda correspondem aos thresholds atuais:
 
 ```tsx
 import { useState } from 'react'
 import { Button } from '../ui/Button'
-import { previewOpportunityRecalculation, confirmOpportunityRecalculation } from '../../services/settingsService'
+import {
+  confirmOpportunityRecalculation, previewOpportunityRecalculation,
+  type OpportunityRecalculationPreview,
+} from '../../services/settingsService'
+import type { ScoringThresholds } from '../../lib/opportunity'
 
-export function OpportunityRecalculationCard() {
-  const [affected, setAffected] = useState<number | null>(null)
+function sameThresholds(left: ScoringThresholds, right: ScoringThresholds): boolean {
+  return left.veryHigh === right.veryHigh && left.high === right.high && left.medium === right.medium
+}
+
+export function OpportunityRecalculationCard({ thresholds }: { thresholds: ScoringThresholds }) {
+  const [preview, setPreview] = useState<OpportunityRecalculationPreview | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const canConfirm = preview !== null
+    && sameThresholds(preview.thresholds, thresholds)
+    && preview.affected > 0
 
-  async function preview() {
-    setBusy(true); setError(''); setMessage('')
+  async function calculate() {
+    setBusy(true); setError(''); setMessage(''); setPreview(null)
     try {
-      const result = await previewOpportunityRecalculation()
-      setAffected(result.affected)
+      setPreview(await previewOpportunityRecalculation())
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Não foi possível calcular a prévia.')
     } finally { setBusy(false) }
   }
 
   async function confirm() {
+    if (!preview || !canConfirm) return
     setBusy(true); setError('')
     try {
-      const updated = await confirmOpportunityRecalculation()
-      setAffected(0); setMessage(`${updated} oportunidade(s) reclassificada(s).`)
+      const updated = await confirmOpportunityRecalculation(preview)
+      setPreview(null); setMessage(`${updated} oportunidade(s) reclassificada(s).`)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Não foi possível recalcular.')
     } finally { setBusy(false) }
@@ -2455,32 +2978,32 @@ export function OpportunityRecalculationCard() {
 
   return <section className="rounded-xl border border-border p-4">
     <h3 className="font-semibold">Recalcular prioridades salvas</h3>
-    <p className="text-sm text-muted">Usa os thresholds já salvos. Não recalcula o score nem altera necessidades.</p>
+    <p className="text-sm text-muted">Usa os thresholds salvos. Não recalcula o score nem altera necessidades.</p>
     <div className="mt-3 flex gap-2">
-      <Button type="button" variant="secondary" loading={busy} onClick={() => void preview()}>Calcular prévia</Button>
-      <Button type="button" disabled={busy || affected === null || affected === 0} onClick={() => void confirm()}>
-        Confirmar recálculo
-      </Button>
+      <Button type="button" variant="secondary" loading={busy} onClick={() => void calculate()}>Calcular prévia</Button>
+      <Button type="button" disabled={busy || !canConfirm} onClick={() => void confirm()}>Confirmar recálculo</Button>
     </div>
-    {affected !== null && <p className="mt-2 text-sm">{affected} registro(s) mudariam de prioridade.</p>}
+    {preview && <p className="mt-2 text-sm">{preview.affected} registro(s) mudariam de prioridade.</p>}
     {message && <p role="status" className="mt-2 text-sm text-success">{message}</p>}
     {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
   </section>
 }
 ```
 
-Renderize o cartão na seção Comercial de `SettingsPage`. O recálculo só usa thresholds salvos; o usuário salva primeiro e confirma a prévia depois.
+O teste RED de `OpportunityRecalculationCard.test.tsx` definido no Step 1 verifica a prévia sem argumentos, a confirmação com o objeto completo e a desabilitação ao mudar thresholds. A Task 5 não edita `SettingsPage.tsx`; a Task 6 será a única a importar e renderizar o cartão em `SettingsPage`.
 
-- [ ] **Step 6: GREEN e commit**
+- [ ] **Step 6: GREEN**
+
+Use um banco local autorizado e descartável, restaurado à base antes de `0011`, para aplicar a migration modificada sem duplicar constraints já existentes.
 
 ```bash
-npm test -- src/components/preferences/PreferencesProvider.test.tsx src/lib/opportunity.test.ts src/components/ui/StatusBadge.test.tsx src/pages/LeadsPage.test.tsx src/pages/PipelinePage.test.tsx src/components/projects/ProjectStatusBadge.test.tsx src/components/projects/ProjectKanbanColumn.test.tsx src/pages/ProjectsPage.test.tsx src/pages/ProjectDetailPage.test.tsx
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0011_etapa3_settings.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
+npm test -- src/routes/AppRoutes.test.tsx src/components/preferences/PreferencesProvider.test.tsx src/components/preferences/OpportunityRecalculationCard.test.tsx src/services/settingsService.test.ts src/lib/opportunity.test.ts src/components/ui/StatusBadge.test.tsx src/pages/LeadsPage.test.tsx src/pages/PipelinePage.test.tsx src/components/projects/ProjectStatusBadge.test.tsx src/components/projects/ProjectKanbanColumn.test.tsx src/pages/ProjectsPage.test.tsx src/pages/ProjectDetailPage.test.tsx
 git diff --check
-git add src/components/preferences src/routes/AppRoutes.tsx src/layouts/AppLayout.tsx src/components/ui/StatusBadge.tsx src/components/pipeline/KanbanColumn.tsx src/components/opportunities src/components/leads/OpportunityPanel.tsx src/components/projects/ProjectStatusBadge.tsx src/components/projects/ProjectKanbanColumn.tsx src/components/projects/ProjectStatusBadge.test.tsx src/components/projects/ProjectKanbanColumn.test.tsx src/pages/LeadsPage.tsx src/pages/PipelinePage.tsx src/pages/ProjectsPage.tsx src/pages/ProjectsPage.test.tsx src/pages/ProjectDetailPage.tsx src/pages/ProjectDetailPage.test.tsx src/lib/opportunity.ts src/lib/opportunity.test.ts src/lib/preferences.ts supabase/migrations/0011_etapa3_settings.sql supabase/tests/etapa3_settings.sql
-git commit -m "feat: aplicar preferencias comerciais e de interface"
 ```
 
-Esperado: defaults mantêm comportamento atual, labels/ordem/paginação vêm das preferências e recálculo exige confirmação.
+Esperado: o harness SQL não auditado comprova o contrato `{ affected, by_priority, thresholds, token }` e as validações `22023`; o serviço converte `by_priority` → `byPriority`, preserva thresholds/token e o cartão só confirma a prévia ainda vigente. Defaults mantêm comportamento atual, labels/ordem/paginação vêm das preferências e recálculo exige confirmação. `etapa3_settings_audit.sql` é apenas versionado e permanece **pendente para WP5/WP6**; sem banco local/configuração autorizada, o SQL não auditado fica **pendente de configuração externa**.
 
 ---
 
@@ -2491,61 +3014,241 @@ Esperado: defaults mantêm comportamento atual, labels/ordem/paginação vêm da
 - Modify: `src/pages/SettingsPage.tsx`
 - Modify: `src/pages/SettingsPage.test.tsx`
 
-**Interfaces consumed:** `getSettings`, `getProfileName`, `saveConfiguration`, `DEFAULT_PREFERENCES`, `applyServicePriceReferences`.
+**Interfaces consumed:** `getSettings`, `getProfileName`, `saveConfiguration`, `usePreferences().refresh`, `DEFAULT_PREFERENCES`, `validatePreferences`, `applyServicePriceReferences`, `parseMoneyInput`, `formatMoney`, `Select`, `OpportunityRecalculationCard`.
 
 - [ ] **Step 1: Escrever testes RED da página**
 
-Acrescente em `SettingsPage.test.tsx`:
+Em `SettingsPage.test.tsx`, substitua integralmente os imports de serviço/tipos, o import de `SettingsPage` e o bloco `vi.mock` pelo trecho abaixo, mantendo os demais imports:
 
 ```tsx
-it('salva perfil, preços legados, template e preferences em uma única ação', async () => {
-  renderPage()
-  await screen.findByDisplayValue('Ana Silva')
-  fireEvent.change(screen.getByLabelText('Nome da empresa'), { target: { value: 'Ber Studio' } })
-  fireEvent.change(screen.getByLabelText('Notas comerciais'), { target: { value: 'Atendimento remoto.' } })
-  fireEvent.change(screen.getByLabelText('Itens por página'), { target: { value: '50' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Salvar configurações' }))
-  await waitFor(() => expect(saveConfiguration).toHaveBeenCalledTimes(1))
-  expect(saveConfiguration).toHaveBeenCalledWith(
-    'Ana Silva', expect.any(Object), expect.any(String),
-    expect.objectContaining({
-      company: expect.objectContaining({ name: 'Ber Studio', commercialNotes: 'Atendimento remoto.' }),
-      ui: expect.objectContaining({ itemsPerPage: 50 }),
-    }),
-    true,
-  )
-  expect(saveSettings).not.toHaveBeenCalled()
-  expect(updateProfileName).not.toHaveBeenCalled()
-})
+import { getProfileName, getSettings, saveConfiguration } from '../services/settingsService'
+import { applyServicePriceReferences } from '../lib/preferences'
+import { DEFAULT_PREFERENCES, type UserSettings } from '../types/settings'
+import { SettingsPage } from './SettingsPage'
 
-it('mostra erro de validação e não salva itens por página inválidos', async () => {
-  renderPage()
-  await screen.findByDisplayValue('Ana Silva')
-  fireEvent.change(screen.getByLabelText('Itens por página'), { target: { value: '15' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Salvar configurações' }))
-  expect((await screen.findByRole('alert')).textContent).toContain('Itens por página inválido.')
-  expect(saveConfiguration).not.toHaveBeenCalled()
-})
+const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }))
+vi.mock('../services/settingsService', () => ({
+  getSettings: vi.fn(),
+  getProfileName: vi.fn(),
+  saveConfiguration: vi.fn(),
+  previewOpportunityRecalculation: vi.fn(),
+  confirmOpportunityRecalculation: vi.fn(),
+}))
+vi.mock('../components/preferences/PreferencesProvider', () => ({
+  usePreferences: () => ({ refresh }),
+}))
+```
 
-it('preserva preços em reais e converte a referência exibida em centavos', async () => {
-  renderPage()
-  await screen.findByDisplayValue('Ana Silva')
-  fireEvent.change(screen.getByLabelText('Site (R$)'), { target: { value: '1200,50' } })
-  expect(screen.getByText('Referência: R$ 1.200,50').textContent).toBe('Referência: R$ 1.200,50')
+Use o fixture e o `beforeEach` abaixo. Nos dois testes de falha de carregamento, substitua o par de asserções dos métodos antigos por:
+
+```tsx
+expect(saveConfiguration).not.toHaveBeenCalled()
+```
+
+```tsx
+const settings: UserSettings = {
+  owner_id: '00000000-0000-0000-0000-000000000201',
+  service_prices: { site: 1200, landing: 750, cardapio: 900, catalogo: 1400, outros: 300 },
+  whatsapp_template: 'Olá!\nPodemos conversar?',
+  preferences: structuredClone(DEFAULT_PREFERENCES),
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  consoleError = vi.spyOn(console, 'error')
+  consoleWarn = vi.spyOn(console, 'warn')
+  vi.mocked(getSettings).mockResolvedValue(settings)
+  vi.mocked(getProfileName).mockResolvedValue('Ana Lima')
+  vi.mocked(saveConfiguration).mockResolvedValue({
+    ...settings,
+    preferences: applyServicePriceReferences(settings.preferences, settings.service_prices),
+  })
+  refresh.mockResolvedValue(undefined)
 })
 ```
 
-Atualize os mocks para `saveConfiguration`. Comando RED:
+Substitua integralmente o describe de preços, template e salvamento por:
+
+```tsx
+describe('SettingsPage preços, template e salvamento', () => {
+  it('salva perfil, preços legados, template e preferences em uma única ação', async () => {
+    await renderLoaded()
+
+    fireEvent.change(screen.getByLabelText('Seu nome'), { target: { value: '  Ana Silva  ' } })
+    fireEvent.change(screen.getByLabelText('Nome da empresa'), { target: { value: 'Ber Studio' } })
+    fireEvent.change(screen.getByLabelText('Notas comerciais'), { target: { value: 'Atendimento remoto.' } })
+    fireEvent.change(screen.getByLabelText('Itens por página'), { target: { value: '50' } })
+    fireEvent.change(screen.getByLabelText('Site (R$)'), { target: { value: '2500,50' } })
+    fireEvent.change(screen.getByLabelText('Template (editável a cada envio)'), {
+      target: { value: 'Nova mensagem\nPara o lead.' },
+    })
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(saveConfiguration).toHaveBeenCalledWith(
+      'Ana Silva',
+      { site: 2500.5, landing: 750, cardapio: 900, catalogo: 1400, outros: 300 },
+      'Nova mensagem\nPara o lead.',
+      expect.objectContaining({
+        company: expect.objectContaining({
+          name: 'Ber Studio',
+          commercialNotes: 'Atendimento remoto.',
+          services: expect.arrayContaining([
+            expect.objectContaining({ code: 'site', referenceValueCents: 250050 }),
+          ]),
+        }),
+        ui: expect.objectContaining({ itemsPerPage: 50 }),
+      }),
+      true,
+    ))
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    expect(toast).toHaveBeenCalledWith('Configurações salvas.')
+  })
+
+  it('mostra erro de validação e não salva itens por página inválidos', async () => {
+    await renderLoaded()
+
+    fireEvent.change(screen.getByLabelText('Itens por página'), { target: { value: '15' } })
+    fireEvent.click(saveButton())
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Itens por página inválido.')
+    expect(saveConfiguration).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('normaliza preço negativo para zero e aceita vírgula decimal', async () => {
+    await renderLoaded()
+
+    const site = screen.getByLabelText('Site (R$)') as HTMLInputElement
+    expect(site.type).toBe('text')
+    expect(site.inputMode).toBe('decimal')
+
+    fireEvent.change(site, { target: { value: '-80' } })
+    expect(site.value).toBe('0')
+
+    fireEvent.change(site, { target: { value: '249,90' } })
+    expect(site.value).toBe('249.9')
+  })
+
+  it('mostra o preview do template e o oculta quando só há espaços', async () => {
+    await renderLoaded()
+
+    expect(screen.getByText('Preview:').nextElementSibling?.textContent).toBe(settings.whatsapp_template)
+
+    fireEvent.change(screen.getByLabelText('Template (editável a cada envio)'), { target: { value: '   ' } })
+    expect(screen.queryByText('Preview:')).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('Template (editável a cada envio)'), {
+      target: { value: 'Olá,\nTudo bem?' },
+    })
+    expect(screen.getByText('Preview:').nextElementSibling?.textContent).toBe('Olá,\nTudo bem?')
+  })
+
+  it('mantém o botão bloqueado até a RPC e libera após o refresh do provider', async () => {
+    const pendingSave = deferred<UserSettings>()
+    vi.mocked(saveConfiguration).mockReturnValue(pendingSave.promise)
+    await renderLoaded()
+
+    fireEvent.click(saveButton())
+    expect(saveButton().disabled).toBe(true)
+    expect(within(saveButton()).getByLabelText('Carregando')).toBeTruthy()
+    expect(refresh).not.toHaveBeenCalled()
+
+    await act(async () => { pendingSave.resolve(settings) })
+
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+    expect(within(saveButton()).queryByLabelText('Carregando')).toBeNull()
+    expect(toast).toHaveBeenCalledWith('Configurações salvas.')
+  })
+
+  it('mostra erro de salvamento sem anunciar sucesso nem atualizar o provider', async () => {
+    vi.mocked(saveConfiguration).mockRejectedValue(new Error('Não foi possível salvar as configurações.'))
+    await renderLoaded()
+
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Não foi possível salvar as configurações.', 'error'))
+    expect(toast).not.toHaveBeenCalledWith('Configurações salvas.')
+    expect(refresh).not.toHaveBeenCalled()
+    expect(saveButton().disabled).toBe(false)
+  })
+
+  it('consome a referência persistida e normalizada depois de salvar', async () => {
+    const nextPrices = { ...settings.service_prices, site: 1200.5 }
+    const saved = {
+      ...settings,
+      service_prices: nextPrices,
+      preferences: applyServicePriceReferences(DEFAULT_PREFERENCES, nextPrices),
+    }
+    vi.mocked(saveConfiguration).mockResolvedValue(saved)
+    await renderLoaded()
+
+    fireEvent.change(screen.getByLabelText('Site (R$)'), { target: { value: '1200,50' } })
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(saveConfiguration).toHaveBeenCalledWith(
+      'Ana Lima',
+      nextPrices,
+      settings.whatsapp_template,
+      expect.objectContaining({
+        company: expect.objectContaining({
+          services: expect.arrayContaining([
+            expect.objectContaining({ code: 'site', referenceValueCents: 120050 }),
+          ]),
+        }),
+      }),
+      true,
+    ))
+    expect((await screen.findByText('Referência: R$ 1.200,50')).textContent)
+      .toBe('Referência: R$ 1.200,50')
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+  })
+
+  it('não soma preços alternativos e preserva os avisos de estimativa e envio manual', async () => {
+    await renderLoaded()
+
+    expect(screen.getByText(/Valores estimados não são faturamento/)).toBeTruthy()
+    expect(screen.getByText(/Você revisa e envia manualmente no WhatsApp/)).toBeTruthy()
+    expect(screen.queryByText(/Valor potencial total dos serviços/)).toBeNull()
+  })
+})
+```
+
+Comando RED:
 
 ```bash
 npm test -- src/pages/SettingsPage.test.tsx
 ```
 
-Esperado: seções/controles não existem e ainda há chamadas paralelas antigas.
+Esperado no BASE: a página ainda não renderiza Empresa, Comercial, Oportunidades, Projetos, Financeiro, Interface nem o cartão; os controles ausentes fazem os testes falharem antes de exercer a API atômica. O BASE também usa as duas gravações antigas, portanto `saveConfiguration` e `refresh()` não são chamados. Não trate esse RED como evidência de GREEN.
 
 - [ ] **Step 2: Manter o carregamento existente e adicionar estado de preferences**
 
-Em `SettingsPage.tsx`, importe `useRef`, `formatMoney`, `DEFAULT_PREFERENCES`, `type UserPreferences`, `validatePreferences`, `applyServicePriceReferences`, `saveConfiguration` e `usePreferences`. Obtenha `const { updatePreferences } = usePreferences()` e acrescente:
+Substitua integralmente o bloco de imports de `SettingsPage.tsx` por:
+
+```tsx
+import { useEffect, useRef, useState } from 'react'
+import { Save } from 'lucide-react'
+import { getProfileName, getSettings, saveConfiguration } from '../services/settingsService'
+import {
+  DEFAULT_PREFERENCES, DEFAULT_SETTINGS, SERVICE_LABELS,
+  type ServicePrices, type UserPreferences,
+} from '../types/settings'
+import { useAuth } from '../hooks/useAuth'
+import { useToast } from '../hooks/useToast'
+import { Button } from '../components/ui/Button'
+import { Card } from '../components/ui/Card'
+import { Input } from '../components/ui/Input'
+import { Select } from '../components/ui/Select'
+import { Skeleton } from '../components/ui/Skeleton'
+import { Textarea } from '../components/ui/Textarea'
+import { OpportunityRecalculationCard } from '../components/preferences/OpportunityRecalculationCard'
+import { usePreferences } from '../components/preferences/PreferencesProvider'
+import { formatMoney, parseMoneyInput } from '../lib/money'
+import { applyServicePriceReferences, validatePreferences } from '../lib/preferences'
+```
+
+Obtenha `const { refresh } = usePreferences()` e acrescente:
 
 ```tsx
 const [preferences, setPreferences] = useState<UserPreferences>(() => structuredClone(DEFAULT_PREFERENCES))
@@ -2566,11 +3269,11 @@ const save = async () => {
     const validation = validatePreferences(preferences)
     if (!validation.ok) throw new Error(validation.errors.join(' '))
     const nextPreferences = applyServicePriceReferences(validation.value, prices)
-    const saved = await saveConfiguration(fullName, prices, template, nextPreferences, true)
+    const saved = await saveConfiguration(fullName.trim(), prices, template, nextPreferences, true)
     setPreferences(saved.preferences)
-    updatePreferences(saved.preferences)
     setPrices(saved.service_prices)
     setTemplate(saved.whatsapp_template)
+    await refresh()
     toast('Configurações salvas.')
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : 'Não foi possível salvar as configurações.'
@@ -2584,6 +3287,12 @@ const save = async () => {
 ```
 
 Mantenha o botão existente com `onClick={() => void save()}` e renderize `{error && <p role="alert" className="text-sm text-danger">{error}</p>}` antes dele. Preserve skeleton, retry, preview do template e bloqueio de duplo clique.
+
+Imediatamente antes do `return (` principal, depois dos guards de carregamento e erro, derive as referências do estado que será exibido:
+
+```tsx
+const referenceValues = applyServicePriceReferences(preferences, prices)
+```
 
 - [ ] **Step 3: Adicionar os controles literais**
 
@@ -2655,7 +3364,7 @@ Depois da seção de preços legados, adicione:
         scoringThresholds: { ...current.commercial.scoringThresholds, [key]: Number(event.target.value) },
       } }))} />)}
   </div>
-  <OpportunityRecalculationCard />
+  <OpportunityRecalculationCard thresholds={preferences.commercial.scoringThresholds} />
 </section>
 ```
 
@@ -2726,18 +3435,50 @@ Adicione Financeiro e Interface:
 </section>
 ```
 
-Na seção de preços, ao lado de cada campo, mostre `Referência: {formatMoney(referenceValueCents)}` quando o valor não for nulo.
+Substitua integralmente a seção de preços legados pela abaixo. Ela mantém os valores em reais, aceita vírgula decimal, aplica `applyServicePriceReferences` ao estado antes da exibição e usa `referenceValues`, derivado imediatamente antes do render, para mostrar a referência em centavos:
 
-- [ ] **Step 4: GREEN e commit**
+```tsx
+<Card title="Preços padrão por serviço" dot="lime">
+  <p className="mb-3 text-xs text-muted">
+    Usados como sugestão de valor estimado ao cadastrar leads. Valores estimados não são faturamento.
+  </p>
+  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+    {(Object.keys(SERVICE_LABELS) as Array<keyof ServicePrices>).map((key) => {
+      const referenceValueCents = referenceValues.company.services
+        .find((service) => service.code === key)?.referenceValueCents
+      return <div key={key} className="space-y-1">
+        <Input
+          label={`${SERVICE_LABELS[key]} (R$)`}
+          type="text"
+          inputMode="decimal"
+          value={String(prices[key])}
+          onChange={(event) => {
+            const parsed = Number(event.target.value.replace(',', '.'))
+            if (!Number.isFinite(parsed)) return
+            const value = Math.max(0, parsed)
+            if (parseMoneyInput(String(value)) === null) return
+            const nextPrices = { ...prices, [key]: value }
+            setPrices(nextPrices)
+            setPreferences((current) => applyServicePriceReferences(current, nextPrices))
+          }}
+        />
+        {referenceValueCents !== null && referenceValueCents !== undefined && (
+          <p className="text-xs text-muted">Referência: {formatMoney(referenceValueCents)}</p>
+        )}
+      </div>
+    })}
+  </div>
+</Card>
+```
+
+- [ ] **Step 4: GREEN**
 
 ```bash
 npm test -- src/pages/SettingsPage.test.tsx src/services/settingsService.test.ts src/lib/preferences.test.ts
 git diff --check
-git add src/pages/SettingsPage.tsx src/pages/SettingsPage.test.tsx
-git commit -m "feat: completar configuracoes versionadas na interface"
 ```
 
-Esperado: uma única RPC atômica, validação visível, todas as seções presentes, preços legados em reais e nenhuma recalculação implícita.
+Esperado no GREEN: uma única RPC atômica, `refresh()` do provider após o sucesso, referência persistida/normalizada exibida em centavos, validação visível, todas as seções presentes, preços legados em reais e nenhuma recalculação implícita.
 
 ### Task 7: Contratos e formato local do backup
 
@@ -2749,9 +3490,9 @@ Esperado: uma única RPC atômica, validação visível, todas as seções prese
 - Create: `src/lib/backupFormat.ts`
 - Create: `src/lib/backupFormat.test.ts`
 
-**Interfaces consumed:** nenhum contrato de runtime anterior; os tipos de domínio e `leads.maps_url` vêm dos Planos 1–3 e da Etapa 2.
+**Interfaces consumed:** `protectCsvCell` de `src/lib/csv.ts` (WP3/Relatórios), que é a política canônica única de proteção no TypeScript; os tipos de domínio e `leads.maps_url` vêm dos Planos 1–3 e da Etapa 2. O formatador de Backup não redefine detecção de fórmula.
 
-**Interfaces produced:** `BACKUP_LIMITS`, `BACKUP_TABLES`, `emptyBackupTables`, `createBackupPackage`, `createBackupArchive`, `parseBackupArchive`, `sha256Hex`, `toCsvCell`, `fromCsvCell`, `BackupManifest`, `BackupPackage`, `RestorePreview`, `BackupDiagnostics`, `BackupDiagnosticCheck` e `RestoreResult`.
+**Interfaces produced:** `BACKUP_LIMITS`, `BACKUP_TABLES`, `emptyBackupTables`, `createBackupPackage`, `createBackupArchive`, `parseBackupArchive`, `backupRpcBytes`, `backupUncompressedBytes`, `sha256Hex`, `toCsvCell`, `fromCsvCell`, `BackupManifest`, `BackupPackage`, `RestorePreview`, `BackupDiagnostics`, `BackupDiagnosticCheck` e `RestoreResult`.
 
 - [ ] **Step 1: Instalar somente a dependência de ZIP**
 
@@ -2768,9 +3509,11 @@ Esperado: `fflate` entra em `dependencies` fixado em `0.8.2` e o lockfile é atu
 import { describe, expect, it } from 'vitest'
 import { strFromU8, strToU8, zipSync } from 'fflate'
 import {
-  BACKUP_LIMITS, BACKUP_TABLES, createBackupArchive, createBackupPackage, emptyBackupTables,
+  BACKUP_LIMITS, BACKUP_TABLES, backupRpcBytes, backupUncompressedBytes,
+  createBackupArchive, createBackupPackage, emptyBackupTables,
   parseBackupArchive, sha256Hex, toCsvCell, fromCsvCell,
 } from './backupFormat'
+import { protectCsvCell } from '../lib/csv'
 import type { BackupPackage } from '../types/backup'
 
 const OWNER = '11111111-1111-4111-8111-111111111111'
@@ -2827,20 +3570,35 @@ function forgeUncompressedSize(bytes: Uint8Array, fileName: string, size: number
 
 describe('backupFormat', () => {
   it('faz round-trip com BOM, delimitador, null, JSON e proteção de fórmula', async () => {
-    expect(toCsvCell('=COMANDO()')).toBe("'=COMANDO()")
-    expect(fromCsvCell("'=COMANDO()")).toBe('=COMANDO()')
-    expect(toCsvCell(null)).toBe('\\N')
-    expect(fromCsvCell('\\N')).toBeNull()
-    expect(fromCsvCell('[]')).toBe('[]')
-    expect(toCsvCell({ b: 2, a: ['á', null, 1e21] })).toBe('{"a":["á",null,1000000000000000000000],"b":2}')
+    expect(toCsvCell('=cmd')).toBe("'=cmd")
+    expect(fromCsvCell("'=cmd")).toBe('=cmd')
+    expect(toCsvCell('  =cmd')).toBe("'  =cmd")
+    expect(toCsvCell('\t=cmd')).toBe("'\t=cmd")
+    expect(toCsvCell('\r=cmd')).toBe("'\r=cmd")
     expect(toCsvCell('\n=cmd')).toBe("'\n=cmd")
     expect(toCsvCell('  +cmd')).toBe("'  +cmd")
     expect(toCsvCell('\t@cmd')).toBe("'\t@cmd")
     expect(toCsvCell("'=cmd")).toBe("''=cmd")
     expect(toCsvCell('-1')).toBe("'-1")
+    expect(toCsvCell('@cmd')).toBe("'@cmd")
+    expect(toCsvCell('texto normal')).toBe('texto normal')
+    expect(toCsvCell(null)).toBe('\\N')
+    expect(fromCsvCell('\\N')).toBeNull()
+    expect(toCsvCell('\\N')).toBe('\\\\N')
+    expect(fromCsvCell('\\\\N')).toBe('\\N')
+    expect(fromCsvCell('[]')).toBe('[]')
+    expect(toCsvCell({ b: 2, a: ['á', null, 1e21] })).toBe('{"a":["á",null,1000000000000000000000],"b":2}')
     expect(fromCsvCell("''=cmd")).toBe("'=cmd")
     expect(fromCsvCell("'-1")).toBe('-1')
-    expect(toCsvCell('texto normal')).toBe('texto normal')
+    expect(fromCsvCell("'texto normal")).toBe("'texto normal")
+    expect(fromCsvCell("''texto normal")).toBe("'texto normal")
+    for (const value of [
+      '=cmd', '  =cmd', '\t=cmd', '\r=cmd', '\n=cmd', '  +cmd', '\t@cmd', "'=cmd", '-1', '@cmd', 'texto normal', '\\N',
+    ]) {
+      expect(fromCsvCell(toCsvCell(value))).toBe(value)
+    }
+    expect(toCsvCell('ab')).toBe(protectCsvCell('ab'))
+    expect(fromCsvCell(protectCsvCell('ab'))).toBe('ab')
     expect(() => toCsvCell('x'.repeat(BACKUP_LIMITS.fieldBytes + 1))).toThrow('1 MiB')
     const maxProtected = `'=${'x'.repeat(BACKUP_LIMITS.fieldBytes - 1)}`
     expect(fromCsvCell(maxProtected)).toBe(`=${'x'.repeat(BACKUP_LIMITS.fieldBytes - 1)}`)
@@ -2859,6 +3617,46 @@ describe('backupFormat', () => {
     expect(parsed.csvText).toEqual(pkg.csvText)
     expect(parsed.manifest.files).toHaveLength(BACKUP_TABLES.length)
     expect(parsed.manifest.totalRows).toBe(1)
+  })
+
+  it('preserva exatamente os vetores de proteção CSV do WP3', () => {
+    const protectedCells: Array<[string, string]> = [
+      ["'inicio", "''inicio"], ['=1+1', "'=1+1"], ['+1', "'+1"], ['-1', "'-1"],
+      ['@SUM(A1)', "'@SUM(A1)"], ['\t=1', "'\t=1"], ['  =1', "'  =1"], ['\n=1', "'\n=1"],
+      ['linha\nquebra', "'linha\nquebra"], ['\u001F', "'\u001F"], ['\u007F', "'\u007F"],
+      ['\u00A0=1', "'\u00A0=1"], ['\u2003=1', "'\u2003=1"], ['\u2028=1', "'\u2028=1"],
+      ['\u2029=1', "'\u2029=1"], ['\u3000=1', "'\u3000=1"], ['\uFEFF=1', "'\uFEFF=1"],
+    ]
+    for (const [input, expected] of protectedCells) {
+      expect(toCsvCell(input)).toBe(expected)
+      expect(toCsvCell(input)).toBe(protectCsvCell(input))
+    }
+    for (const input of ['', 'Maria', '\u0085=1', '\u009F', '\u200B=1']) {
+      expect(toCsvCell(input)).toBe(input)
+      expect(toCsvCell(input)).toBe(protectCsvCell(input))
+    }
+  })
+
+  it('ordena uma cópia por bytes UTF-8 e rejeita chave ausente ou não textual', async () => {
+    const input = emptyBackupTables()
+    const base = tables().leads[0]
+    input.leads = [
+      { ...base, id: '\u{10000}', name: 'segundo' },
+      { ...base, id: '\uE000', name: 'primeiro' },
+    ]
+    const originalIds = input.leads.map((row) => row.id)
+    const pkg = await createBackupPackage(input, OWNER, '2026-11-26T12:00:00.000Z')
+    expect(input.leads.map((row) => row.id)).toEqual(originalIds)
+    expect(pkg.csvText.leads.indexOf('"primeiro"')).toBeLessThan(pkg.csvText.leads.indexOf('"segundo"'))
+
+    const absent = tables()
+    absent.leads[0].id = undefined
+    await expect(createBackupPackage(absent, OWNER, '2026-11-26T12:00:00.000Z'))
+      .rejects.toThrow('Chave textual ausente')
+    const nonTextual = tables()
+    nonTextual.leads[0].id = 123
+    await expect(createBackupPackage(nonTextual, OWNER, '2026-11-26T12:00:00.000Z'))
+      .rejects.toThrow('Chave textual ausente')
   })
 
   it('rejeita CSV alterado sem recalcular o hash do manifesto', async () => {
@@ -2929,6 +3727,18 @@ describe('backupFormat', () => {
       .rejects.toThrow('Ordem ou conteúdo canônico')
   })
 
+  it('aplica a métrica canônica de bytes no limite exato de 50 MiB descompactados', async () => {
+    const pkg = await createBackupPackage(emptyBackupTables(), OWNER, '2026-11-26T12:00:00.000Z')
+    pkg.csvText.leads = ''
+    const padding = BACKUP_LIMITS.uncompressedBytes - backupUncompressedBytes(pkg.manifest, pkg.csvText)
+    pkg.csvText.leads = 'x'.repeat(padding)
+    expect(backupUncompressedBytes(pkg.manifest, pkg.csvText)).toBe(BACKUP_LIMITS.uncompressedBytes)
+    await expect(createBackupArchive(pkg)).resolves.toBeInstanceOf(Uint8Array)
+    pkg.csvText.leads += 'x'
+    expect(backupUncompressedBytes(pkg.manifest, pkg.csvText)).toBe(BACKUP_LIMITS.uncompressedBytes + 1)
+    await expect(createBackupArchive(pkg)).rejects.toThrow('50 MiB')
+  }, 30_000)
+
   it('calcula SHA-256 hexadecimal', async () => {
     expect(await sha256Hex(strToU8('abc'))).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
   })
@@ -2962,6 +3772,8 @@ export interface BackupFileManifest {
   rows: number
   sha256: string
   columns: string[]
+  /** Timestamp do fim da coleta desta tabela, não do pacote inteiro. */
+  collectedAt: string
 }
 
 export interface BackupManifest {
@@ -2969,6 +3781,10 @@ export interface BackupManifest {
   version: 1
   createdAt: string
   ownerId: string
+  /** Coleta lógica multi-query; não é snapshot transacional do PostgreSQL. */
+  snapshotMode: 'logical_multi_query'
+  /** Afirmativa operacional do exportador após confirmação da pausa de escritas. */
+  writesPaused: true
   files: BackupFileManifest[]
   totalRows: number
 }
@@ -3012,17 +3828,20 @@ export interface BackupDiagnostics {
 
 export interface RestoreResult {
   inserted: Record<string, number>
-  auditEventId: string
+  auditEventId?: string | null
 }
 ```
 
 - [ ] **Step 4: Criar o registry e o formatador**
+
+`toCsvCell` serializa JSON/números/texto, valida o limite de 1 MiB e trata o marcador nulo `\N` antes de delegar a proteção a `protectCsvCell`. `fromCsvCell` usa a mesma primitiva para decidir se um apóstrofo inicial é proteção; não recria conjunto de caracteres perigosos nem regex local. A ordem BOM/`;`/aspas/newline e os formatos específicos de Backup permanecem neste formatador.
 
 ```ts
 // src/lib/backupFormat.ts
 import Papa from 'papaparse'
 import { concatU8, strFromU8, strToU8, Unzip, UnzipInflate, UnzipPassThrough, zipSync } from 'fflate'
 import { BACKUP_LIMITS, type BackupManifest, type BackupPackage } from '../types/backup'
+import { protectCsvCell } from '../lib/csv'
 
 export interface BackupTableDefinition {
   table: string
@@ -3059,8 +3878,6 @@ export const BACKUP_TABLES: readonly BackupTableDefinition[] = [
 ]
 
 const JSON_COLUMNS = new Set(['needs','score_reasons','metadata','service_prices','preferences'])
-const DANGEROUS = new Set(["'", '=', '+', '-', '@'])
-const LEADING_IGNORABLE = /^[\s\u0000-\u001f\u007f-\u009f]*/
 
 const HEADER_OVERRIDES: Record<string, string> = {
   id: 'ID', owner_id: 'Proprietário', lead_id: 'Lead', client_id: 'Cliente', project_id: 'Projeto',
@@ -3088,10 +3905,6 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
 
 export function emptyBackupTables(): Record<string, Array<Record<string, unknown>>> {
   return Object.fromEntries(BACKUP_TABLES.map((definition) => [definition.table, []]))
-}
-
-function firstSignificantCharacter(value: string): string {
-  return value.charAt(value.match(LEADING_IGNORABLE)?.[0].length ?? 0)
 }
 
 function compareUtf8(left: string, right: string): number {
@@ -3136,6 +3949,19 @@ function canonicalJson(value: unknown): string {
   throw new Error('Valor JSON não serializável.')
 }
 
+export function backupRpcBytes(pkg: BackupPackage): number {
+  return new TextEncoder().encode(canonicalJson(pkg)).byteLength
+}
+
+export function backupUncompressedBytes(manifest: BackupManifest, csvText: Record<string, string>): number {
+  const csvBytes = BACKUP_TABLES.reduce((total, definition) => {
+    const text = csvText[definition.file]
+    if (typeof text !== 'string') throw new Error(`CSV ausente em ${definition.file}.`)
+    return total + new TextEncoder().encode(text).byteLength
+  }, 0)
+  return csvBytes + new TextEncoder().encode(canonicalJson(manifest)).byteLength
+}
+
 function assertFieldBytes(text: string): void {
   if (new TextEncoder().encode(text).byteLength > BACKUP_LIMITS.fieldBytes) {
     throw new Error('Campo textual excede 1 MiB.')
@@ -3151,15 +3977,16 @@ export function toCsvCell(value: unknown): string {
       : typeof value === 'string' || typeof value === 'boolean' ? String(value) : (() => { throw new Error('Valor CSV não serializável.') })()
   assertFieldBytes(text)
   if (text === '\\N') return '\\\\N'
-  if (DANGEROUS.has(firstSignificantCharacter(text))) return `'${text}`
-  return text
+  return protectCsvCell(text)
 }
 
 export function fromCsvCell(value: string): unknown {
   if (value === '\\N') return null
   if (value === '\\\\N') return '\\N'
-  const decoded = value.startsWith("'") && DANGEROUS.has(firstSignificantCharacter(value.slice(1)))
-    ? value.slice(1)
+  // Remove somente o apóstrofo que a política canônica de proteção adicionaria.
+  const textoRestante = value.startsWith("'") ? value.slice(1) : value
+  const decoded = textoRestante !== value && protectCsvCell(textoRestante) !== textoRestante
+    ? textoRestante
     : value
   assertFieldBytes(decoded)
   return decoded
@@ -3172,10 +3999,12 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 function encodeCsv(definition: BackupTableDefinition, rows: Array<Record<string, unknown>>): { text: string; bytes: Uint8Array } {
-  const data = rows.map((row) => {
+  const ordered = rows.map((row) => {
     if (!exactKeys(row, definition.columns)) throw new Error(`Colunas inválidas em ${definition.file}.`)
-    return definition.columns.map((column) => toCsvCell(row[column]))
-  })
+    if (typeof row[definition.key] !== 'string') throw new Error(`Chave textual ausente em ${definition.file}.`)
+    return row
+  }).sort((left, right) => compareUtf8(left[definition.key] as string, right[definition.key] as string))
+  const data = ordered.map((row) => definition.columns.map((column) => toCsvCell(row[column])))
   const csv = Papa.unparse({
     fields: definition.columns.map(headerFor), data,
   }, { delimiter: ';', quotes: true, quoteChar: '"', escapeChar: '"', newline: '\n', header: true })
@@ -3301,35 +4130,41 @@ export async function createBackupPackage(
   tables: Record<string, Array<Record<string, unknown>>>,
   ownerId: string,
   createdAt: string,
+  collectedAtByTable: Record<string, string> = Object.fromEntries(
+    BACKUP_TABLES.map((definition) => [definition.table, createdAt]),
+  ),
 ): Promise<BackupPackage> {
+  if (Number.isNaN(Date.parse(createdAt))) throw new Error('Timestamp inicial inválido.')
   const files: BackupManifest['files'] = []
   const csvText: Record<string, string> = {}
   let totalRows = 0
-  let uncompressedBytes = 0
   for (const definition of BACKUP_TABLES) {
     const rows = tables[definition.table] ?? []
     if (rows.length > BACKUP_LIMITS.rows) throw new Error('Backup excede o limite de linhas.')
     totalRows += rows.length
     if (totalRows > BACKUP_LIMITS.rows) throw new Error('Backup excede o limite de linhas.')
     const encoded = encodeCsv(definition, rows)
-    uncompressedBytes += encoded.bytes.byteLength
-    if (uncompressedBytes > BACKUP_LIMITS.uncompressedBytes) throw new Error('Backup excede o limite descompactado de 50 MiB.')
-    files.push({ name: definition.file, rows: rows.length, sha256: await sha256Hex(encoded.bytes), columns: [...definition.columns] })
+    const collectedAt = collectedAtByTable[definition.table] ?? createdAt
+    if (Number.isNaN(Date.parse(collectedAt))) throw new Error(`Timestamp inválido para ${definition.table}.`)
+    files.push({ name: definition.file, rows: rows.length, sha256: await sha256Hex(encoded.bytes), columns: [...definition.columns], collectedAt })
     csvText[definition.file] = encoded.text
   }
   const manifest: BackupManifest = {
-    format: 'ber-crm-backup', version: 1, createdAt, ownerId, files, totalRows,
+    format: 'ber-crm-backup', version: 1, createdAt, ownerId,
+    snapshotMode: 'logical_multi_query', writesPaused: true, files, totalRows,
   }
-  uncompressedBytes += new TextEncoder().encode(JSON.stringify(manifest, null, 2)).byteLength
-  if (uncompressedBytes > BACKUP_LIMITS.uncompressedBytes) throw new Error('Backup excede o limite descompactado de 50 MiB.')
+  if (backupUncompressedBytes(manifest, csvText) > BACKUP_LIMITS.uncompressedBytes) {
+    throw new Error('Backup excede o limite descompactado de 50 MiB.')
+  }
   return { manifest, tables, csvText }
 }
 
 export async function createBackupArchive(pkg: BackupPackage): Promise<Uint8Array> {
   const entries = Object.fromEntries(BACKUP_TABLES.map((definition) => [definition.file, strToU8(pkg.csvText[definition.file])]))
-  entries['manifest.json'] = strToU8(JSON.stringify(pkg.manifest, null, 2))
-  const uncompressedBytes = Object.values(entries).reduce((total, bytes) => total + bytes.byteLength, 0)
-  if (uncompressedBytes > BACKUP_LIMITS.uncompressedBytes) throw new Error('Backup excede o limite descompactado de 50 MiB.')
+  entries['manifest.json'] = strToU8(canonicalJson(pkg.manifest))
+  if (backupUncompressedBytes(pkg.manifest, pkg.csvText) > BACKUP_LIMITS.uncompressedBytes) {
+    throw new Error('Backup excede o limite descompactado de 50 MiB.')
+  }
   const result = zipSync(entries, { level: 6 })
   if (result.byteLength > BACKUP_LIMITS.zipBytes) throw new Error('ZIP excede o limite de 25 MiB.')
   return result
@@ -3373,6 +4208,8 @@ export async function parseBackupArchive(bytes: Uint8Array, expectedOwnerId: str
   const entries = unzipBounded(bytes, directory)
   const manifest = JSON.parse(strFromU8(entries['manifest.json'])) as BackupManifest
   if (manifest.format !== 'ber-crm-backup' || manifest.version !== 1
+    || manifest.snapshotMode !== 'logical_multi_query' || manifest.writesPaused !== true
+    || Number.isNaN(Date.parse(manifest.createdAt))
     || manifest.ownerId !== expectedOwnerId || !Number.isSafeInteger(manifest.totalRows)
     || manifest.totalRows < 0 || manifest.totalRows > BACKUP_LIMITS.rows
     || !Array.isArray(manifest.files) || manifest.files.length !== BACKUP_TABLES.length) {
@@ -3386,6 +4223,7 @@ export async function parseBackupArchive(bytes: Uint8Array, expectedOwnerId: str
     const definition = BACKUP_TABLES[index]
     if (!definition || file.name !== definition.file || seen.has(file.name) || file.rows !== Math.trunc(file.rows) || file.rows < 0
       || file.sha256 === '0'.repeat(64) || file.sha256.length !== 64 || !/^[0-9a-f]{64}$/.test(file.sha256)
+      || typeof file.collectedAt !== 'string' || Number.isNaN(Date.parse(file.collectedAt))
       || !Array.isArray(file.columns) || file.columns.length !== definition.columns.length
       || file.columns.some((column, index) => column !== definition.columns[index])) {
       throw new Error(`Colunas ou hashes inválidos em ${file.name}.`)
@@ -3407,20 +4245,20 @@ export async function parseBackupArchive(bytes: Uint8Array, expectedOwnerId: str
 }
 ```
 
-- [ ] **Step 5: GREEN e commit**
+- [ ] **Step 5: GREEN**
 
 ```bash
 npm test -- src/lib/backupFormat.test.ts
 git diff --check
-git add package.json package-lock.json src/types/backup.ts src/lib/backupFormat.ts src/lib/backupFormat.test.ts
-git commit -m "feat: criar formato local e verificado de backup"
 ```
 
-Esperado: round-trip preserva valores, hashes detectam adulteração, ZIP/linhas/colunas/owner têm limites estritos e não há campos de credencial no registry.
+Esperado: round-trip preserva valores e os marcadores `\N`, a proteção consome `protectCsvCell` para fórmulas com prefixos simples ou precedidos por espaço/tab/CR/LF, hashes detectam adulteração, ZIP/linhas/colunas/owner têm limites estritos e não há campos de credencial no registry.
 
 ---
 
-### Task 8: Exportar snapshot paginado do proprietário
+### Task 8: Exportar snapshot lógico paginado do proprietário
+
+A exportação é uma coleta lógica multi-query (`snapshotMode: 'logical_multi_query'`), não um backup ponto-no-tempo do PostgreSQL e não uma coleção com consistência transacional entre consultas. A interface deve exigir confirmação de pausa de escritas antes de chamar o serviço; o operador precisa pausar todas as sessões, clientes e jobs escritores e manter a pausa até a coleta e o download terminarem. Essa confirmação é operacional e declarativa: o navegador não cria lock transacional nem impede escritas de outros clients. Sem pausa real, as consultas podem refletir instantes diferentes. O manifesto registra `writesPaused: true` e um `collectedAt` por tabela; `writesPaused` é uma declaração do operador, não prova de lock transacional. A interface e a documentação devem avisar que o arquivo não substitui backup gerenciado do banco.
 
 **Files:**
 
@@ -3432,7 +4270,7 @@ Esperado: round-trip preserva valores, hashes detectam adulteração, ZIP/linhas
 - `requireSupabase(): SupabaseClient`
 - `throwDbError(error: unknown): void`
 - `BACKUP_TABLES: readonly BackupTableDefinition[]`
-- `createBackupPackage(tables: Record<string, Array<Record<string, unknown>>>, ownerId: string, createdAt: string): Promise<BackupPackage>`
+- `createBackupPackage(tables, ownerId, createdAt, collectedAtByTable?): Promise<BackupPackage>`; `collectedAtByTable` é opcional somente para fixtures e registra um timestamp por tabela. Exportação real deve fornecer todos os tempos.
 - `createBackupArchive(pkg: BackupPackage): Promise<Uint8Array>`
 - `parseBackupArchive(bytes: Uint8Array, expectedOwnerId: string): Promise<BackupPackage>`
 - `BACKUP_LIMITS` com `rows`, `zipBytes` e `rpcBytes`
@@ -3440,8 +4278,8 @@ Esperado: round-trip preserva valores, hashes detectam adulteração, ZIP/linhas
 
 **Interfaces produced:**
 
-- `exportSnapshot(): Promise<BackupPackage>`
-- `exportBackup(): Promise<Blob>`
+- `exportSnapshot(writesPaused: boolean): Promise<BackupPackage>`
+- `exportBackup(writesPaused: boolean): Promise<Blob>`
 - `importBackupFile(file: File): Promise<BackupPackage>`
 - `previewRestore(pkg: BackupPackage): Promise<RestorePreview>`
 - `restoreBackup(pkg: BackupPackage, previewHash: string): Promise<RestoreResult>`
@@ -3460,8 +4298,8 @@ vi.mock('../lib/db', () => ({
 }))
 
 import { BACKUP_LIMITS, type BackupPackage } from '../types/backup'
-import { createBackupPackage, emptyBackupTables } from '../lib/backupFormat'
-import { exportBackup, previewRestore, restoreBackup, getDiagnostics } from './backupService'
+import { BACKUP_TABLES, backupRpcBytes, createBackupPackage, emptyBackupTables } from '../lib/backupFormat'
+import { exportBackup, exportSnapshot, previewRestore, restoreBackup, getDiagnostics } from './backupService'
 
 const owner = '11111111-1111-4111-8111-111111111111'
 const createdAt = '2026-11-26T12:00:00.000Z'
@@ -3502,8 +4340,17 @@ describe('backupService', () => {
     query.eq.mockReturnValue(query)
     query.order.mockReturnValue(query)
     from.mockImplementation((table: string) => { currentTable = table; return query })
-    const blob = await exportBackup()
+    await expect(exportSnapshot(false)).rejects.toThrow('Pause as escritas')
+    expect(from).not.toHaveBeenCalled()
+    const pkg = await exportSnapshot(true)
+    expect(pkg.manifest.snapshotMode).toBe('logical_multi_query')
+    expect(pkg.manifest.writesPaused).toBe(true)
+    expect(pkg.manifest.files.map((file) => file.name)).toEqual(BACKUP_TABLES.map((definition) => definition.file))
+    expect(pkg.manifest.files.every((file) => typeof file.collectedAt === 'string'
+      && !Number.isNaN(Date.parse(file.collectedAt)))).toBe(true)
+    const blob = await exportBackup(true)
     expect(blob.type).toBe('application/zip')
+    await expect(exportBackup(false)).rejects.toThrow('Pause as escritas')
     expect(query.eq).toHaveBeenCalledWith('owner_id', owner)
     expect(range).toHaveBeenNthCalledWith(1, 0, 999)
     expect(range).toHaveBeenNthCalledWith(2, 1000, 1999)
@@ -3522,20 +4369,38 @@ describe('backupService', () => {
     expect(preview.packageHash).toBe(previewHash)
     expect(rpc).toHaveBeenCalledWith('preview_backup_restore', { p_package: pkg })
 
-    rpc.mockResolvedValueOnce({ data: { inserted: { leads: 1 }, audit_event_id: 'audit' }, error: null })
-    await restoreBackup(pkg, preview.packageHash)
+    const auditEventId = '00000000-0000-4000-8000-000000000501'
+    rpc.mockResolvedValueOnce({ data: { inserted: { leads: 1 }, audit_event_id: auditEventId }, error: null })
+    await expect(restoreBackup(pkg, preview.packageHash)).resolves.toEqual({ inserted: { leads: 1 }, auditEventId })
     expect(rpc).toHaveBeenLastCalledWith('restore_backup', {
       p_package: pkg, p_preview_hash: previewHash, p_confirmation: 'RESTAURAR',
     })
   })
 
-  it('aplica 4 MiB somente ao payload RPC e valida o hash da prévia', async () => {
+  it('aceita auditoria ausente ou nula e rejeita identificador inválido no restore', async () => {
     const pkg = await canonicalPackage()
-    pkg.csvText.leads = 'x'.repeat(BACKUP_LIMITS.rpcBytes + 1)
+    rpc.mockResolvedValueOnce({ data: { inserted: { leads: 0 } }, error: null })
+    await expect(restoreBackup(pkg, previewHash)).resolves.toEqual({ inserted: { leads: 0 }, auditEventId: undefined })
+    rpc.mockResolvedValueOnce({ data: { inserted: { leads: 0 }, audit_event_id: null }, error: null })
+    await expect(restoreBackup(pkg, previewHash)).resolves.toEqual({ inserted: { leads: 0 }, auditEventId: null })
+    rpc.mockResolvedValueOnce({ data: { inserted: { leads: 0 }, audit_event_id: 'identificador-invalido' }, error: null })
+    await expect(restoreBackup(pkg, previewHash)).rejects.toThrow('Resposta de restore inválida.')
+  })
+
+  it('aplica 4 MiB ao payload RPC canônico exato e valida o hash da prévia', async () => {
+    const pkg = await canonicalPackage()
+    pkg.csvText.leads = ''
+    pkg.csvText.leads = 'x'.repeat(BACKUP_LIMITS.rpcBytes - backupRpcBytes(pkg))
+    expect(backupRpcBytes(pkg)).toBe(BACKUP_LIMITS.rpcBytes)
+    rpc.mockResolvedValueOnce({ data: { preview_id: previewHash, package_hash: previewHash,
+      can_restore: true, totals: { new: 0, identical: 0, conflict: 0 }, tables: [], issues: [] }, error: null })
+    await expect(previewRestore(pkg)).resolves.toMatchObject({ packageHash: previewHash })
+    pkg.csvText.leads += 'x'
+    expect(backupRpcBytes(pkg)).toBe(BACKUP_LIMITS.rpcBytes + 1)
     await expect(previewRestore(pkg)).rejects.toThrow('4 MiB')
-    expect(rpc).not.toHaveBeenCalled()
+    expect(rpc).toHaveBeenCalledTimes(1)
     await expect(restoreBackup(await canonicalPackage(), 'invalid')).rejects.toThrow('Hash de prévia inválido')
-    expect(rpc).not.toHaveBeenCalled()
+    expect(rpc).toHaveBeenCalledTimes(1)
   })
 
   it('converte diagnóstico snake_case e rejeita sessão ausente', async () => {
@@ -3549,7 +4414,7 @@ describe('backupService', () => {
       sampleIds: ['22222222-2222-4222-8222-222222222222'] }])
     expect(result.limits).toEqual(limits)
     getUser.mockResolvedValueOnce({ data: { user: null }, error: null })
-    await expect(exportBackup()).rejects.toThrow('Sua sessão expirou')
+    await expect(exportBackup(true)).rejects.toThrow('Sua sessão expirou')
   })
 })
 ```
@@ -3568,7 +4433,7 @@ Esperado: serviço não existe.
 // src/services/backupService.ts
 import { requireSupabase, throwDbError } from '../lib/db'
 import { BACKUP_LIMITS, type BackupDiagnostics, type BackupPackage, type RestorePreview, type RestoreResult } from '../types/backup'
-import { BACKUP_TABLES, createBackupArchive, createBackupPackage, emptyBackupTables, parseBackupArchive } from '../lib/backupFormat'
+import { BACKUP_TABLES, backupRpcBytes, createBackupArchive, createBackupPackage, emptyBackupTables, parseBackupArchive } from '../lib/backupFormat'
 
 function objectData<T>(data: unknown, message: string): T {
   const value = Array.isArray(data) ? data[0] : data
@@ -3585,15 +4450,21 @@ async function ownerId(): Promise<string> {
 }
 
 function checkPackageSize(pkg: BackupPackage): void {
-  if (new TextEncoder().encode(JSON.stringify(pkg)).byteLength > BACKUP_LIMITS.rpcBytes) {
+  if (backupRpcBytes(pkg) > BACKUP_LIMITS.rpcBytes) {
     throw new Error('Pacote excede 4 MiB. Exporte um backup menor.')
   }
 }
 
-export async function exportSnapshot(): Promise<BackupPackage> {
+export async function exportSnapshot(writesPaused: boolean): Promise<BackupPackage> {
+  // A confirmação é declarativa; o operador mantém pausadas todas as escritas externas.
+  if (writesPaused !== true) {
+    throw new Error('Pause as escritas antes de exportar. A coleta multi-query não é um snapshot transacional.')
+  }
   const owner = await ownerId()
   const client = requireSupabase()
   const tables = emptyBackupTables()
+  const collectedAtByTable: Record<string, string> = {}
+  const startedAt = new Date().toISOString()
   let totalRows = 0
   for (const definition of BACKUP_TABLES) {
     const rows: Array<Record<string, unknown>> = []
@@ -3611,12 +4482,13 @@ export async function exportSnapshot(): Promise<BackupPackage> {
       if (page.length < 1000) break
     }
     tables[definition.table] = rows
+    collectedAtByTable[definition.table] = new Date().toISOString()
   }
-  return createBackupPackage(tables, owner, new Date().toISOString())
+  return createBackupPackage(tables, owner, startedAt, collectedAtByTable)
 }
 
-export async function exportBackup(): Promise<Blob> {
-  const pkg = await exportSnapshot()
+export async function exportBackup(writesPaused: boolean): Promise<Blob> {
+  const pkg = await exportSnapshot(writesPaused)
   const bytes = await createBackupArchive(pkg)
   return new Blob([bytes.slice()], { type: 'application/zip' })
 }
@@ -3651,9 +4523,15 @@ export async function restoreBackup(pkg: BackupPackage, previewHash: string): Pr
     p_package: pkg, p_preview_hash: previewHash, p_confirmation: 'RESTAURAR',
   })
   throwDbError(error)
-  const row = objectData<{ inserted: Record<string, number>; audit_event_id: string }>(data, 'Resposta de restore inválida.')
-  if (!row.inserted || typeof row.inserted !== 'object' || !row.audit_event_id) throw new Error('Resposta de restore inválida.')
-  return { inserted: row.inserted, auditEventId: row.audit_event_id }
+  const row = objectData<{ inserted: Record<string, number>; audit_event_id?: string | null }>(data, 'Resposta de restore inválida.')
+  const auditEventId = row.audit_event_id
+  if (!row.inserted || typeof row.inserted !== 'object' || Array.isArray(row.inserted)
+    || (auditEventId !== undefined && auditEventId !== null
+      && (typeof auditEventId !== 'string'
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(auditEventId)))) {
+    throw new Error('Resposta de restore inválida.')
+  }
+  return { inserted: row.inserted, auditEventId }
 }
 
 export async function getDiagnostics(): Promise<BackupDiagnostics> {
@@ -3681,16 +4559,14 @@ export async function getDiagnostics(): Promise<BackupDiagnostics> {
 }
 ```
 
-- [ ] **Step 3: GREEN e commit**
+- [ ] **Step 3: GREEN**
 
 ```bash
 npm test -- src/services/backupService.test.ts
 git diff --check
-git add src/services/backupService.ts src/services/backupService.test.ts
-git commit -m "feat: exportar backup paginado do proprietario"
 ```
 
-Esperado: todas as consultas filtram `owner_id`, usam página de até 1000, param em 50.000 linhas e não leem `profiles`/`auth`.
+Esperado: todas as consultas filtram `owner_id`, usam página de até 1000, param em 50.000 linhas e não leem `profiles`/`auth`. Sem confirmação de pausa não há consulta; o pacote declara snapshot lógico multi-query e registra timestamp válido para cada tabela, sem alegar consistência transacional.
 
 ### Task 9: Preview read-only e restore transacional no PostgreSQL
 
@@ -3717,7 +4593,7 @@ Esperado: todas as consultas filtram `owner_id`, usam página de até 1000, para
 - `public.restore_backup_financial_rows() returns jsonb`
 - `public.lock_backup_restore() returns void`
 - `public.get_backup_diagnostics() returns jsonb`
-- Helpers internos `backup_json_canonical`, `backup_header`, `backup_csv_cell`, `backup_package_hash`, `add_backup_issue`, `backup_id_exists`, `backup_unique_issues`, `backup_relation_issues`, `backup_semantic_issues`, `backup_url_decode`, `backup_maps_url_valid`, `backup_preferences_valid`, `backup_service_prices_valid`, `backup_diagnostic_definition` e `backup_owner_exists`. `lock_backup_restore` e os validadores/formatadores internos não recebem EXECUTE de `authenticated`, exceto `backup_url_decode`, `backup_maps_url_valid`, `backup_preferences_valid`, `backup_service_prices_valid` e `backup_owner_exists`. `backup_diagnostic_definition` é chamado somente pelo agregador `security definer`.
+- Helpers internos `backup_json_canonical`, `backup_package_bytes`, `backup_uncompressed_bytes`, `backup_header`, `backup_csv_cell`, `backup_package_hash`, `validate_backup_package`, `stage_backup_package`, `classify_backup_package`, `add_backup_issue`, `backup_id_exists`, `backup_unique_issues`, `backup_relation_issues`, `backup_semantic_issues`, `backup_url_decode`, `backup_maps_url_valid`, `backup_preferences_valid`, `backup_service_prices_valid` e `backup_diagnostic_definition`. Como a prévia é `security invoker`, `authenticated` recebe EXECUTE apenas no fecho transitivo necessário: hash/validação do pacote, serialização JSON canônica, métricas canônicas de bytes, staging/classificação, emissores de issues, validadores puros e a definição do diagnóstico. Esses helpers são puros, validam somente o pacote/registry ou escrevem apenas em `pg_temp` e leem dados de negócio sob RLS; nenhum escreve em `public`. `lock_backup_restore`, `restore_backup_financial_rows` e os formatadores CSV não recebem EXECUTE de `authenticated`. `backup_diagnostic_definition` também é `security invoker`.
 
 `0012` não cria `audit_events`, `write_audit_event` nem triggers genéricas de auditoria. `0013` é seu único dono.
 
@@ -3759,13 +4635,15 @@ begin
     'name', file_name,
     'rows', jsonb_array_length(v_tables -> table_name),
     'sha256', encode(sha256(convert_to(v_csv ->> file_name, 'UTF8')), 'hex'),
-    'columns', columns
+    'columns', columns,
+    'collectedAt', '2026-11-26T12:00:00Z'
   ) order by insert_order) into v_files from public.backup_table_registry;
   select sum(jsonb_array_length(value)) into v_total from jsonb_each(v_tables);
   return jsonb_build_object(
     'manifest', jsonb_build_object(
       'format', 'ber-crm-backup', 'version', 1, 'createdAt', '2026-11-26T12:00:00Z',
-      'ownerId', p_owner, 'files', v_files, 'totalRows', v_total
+      'ownerId', p_owner, 'snapshotMode', 'logical_multi_query', 'writesPaused', true,
+      'files', v_files, 'totalRows', v_total
     ),
     'tables', v_tables,
     'csvText', v_csv
@@ -3785,6 +4663,7 @@ declare
   v_preview jsonb;
   v_result jsonb;
   v_count int;
+  v_state text;
   v_normal_updated_at timestamptz;
 begin
   insert into auth.users (id, email) values
@@ -3826,9 +4705,17 @@ begin
   ));
   v_package := pg_temp.etapa3_test_package(v_owner, jsonb_build_object('leads', jsonb_build_array(v_row)));
   v_preview := public.preview_backup_restore(v_package);
-  if (v_preview ->> 'can_restore')::bool is not false then
-    raise exception 'ID de outro proprietário não abortou a prévia.';
+  if (v_preview ->> 'can_restore')::bool is not true
+    or (v_preview -> 'totals' ->> 'new')::int <> 1 then
+    raise exception 'Prévia invader expôs colisão de ID oculta por RLS.';
   end if;
+  begin
+    perform public.restore_backup(v_package, v_preview ->> 'package_hash', 'RESTAURAR');
+    raise exception 'Restore aceitou ID de outro proprietário.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '23514' or sqlerrm <> 'Restore abortado: existem conflitos ou relações inválidas.' then raise; end if;
+  end;
 
   v_row := pg_temp.etapa3_test_row('leads', to_jsonb(v_existing) || jsonb_build_object(
     'id', gen_random_uuid(), 'name', 'Lead telefone A', 'phone', '(11) 99999-0001'));
@@ -4053,9 +4940,9 @@ begin
     values (v_installment, v_owner, v_contract, 1, 100.00, '2020-02-01',
       '2020-01-04T00:00:00Z', '2020-01-05T00:00:00Z');
   insert into public.expense_categories (id, owner_id, name, created_at, updated_at)
-    values (v_expense_category, v_owner, 'Ferramentas', '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z');
+    values (v_expense_category, v_owner, repeat('x', 61), '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z');
   insert into public.revenue_categories (id, owner_id, name, created_at, updated_at)
-    values (v_revenue_category, v_owner, 'Projetos web', '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z');
+    values (v_revenue_category, v_owner, repeat('x', 61), '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z');
   insert into public.financial_payments (id, owner_id, contract_id, idempotency_key, type,
     amount, received_at, payment_method, revenue_category_id, created_by, created_at)
     values (v_receipt, v_owner, v_contract, gen_random_uuid(), 'receipt', 100.00,
@@ -4088,7 +4975,7 @@ begin
   v_package := pg_temp.etapa3_test_package(v_owner, v_tables);
   v_preview := public.preview_backup_restore(v_package);
   if (v_preview ->> 'can_restore')::bool is not true then
-    raise exception 'Pacote financeiro completo foi rejeitado: %', v_preview ->> 'issues';
+    raise exception 'Pacote financeiro com categorias de 61 caracteres foi rejeitado: %', v_preview ->> 'issues';
   end if;
 
   reset role;
@@ -4112,11 +4999,31 @@ begin
     or (v_result -> 'inserted' ->> 'financial_expenses')::int <> 1 then
     raise exception 'Restore financeiro não inseriu a cadeia completa.';
   end if;
+  if (v_result -> 'inserted' ->> 'expense_categories')::int <> 1
+    or (v_result -> 'inserted' ->> 'revenue_categories')::int <> 1
+    or not exists (select 1 from public.expense_categories
+      where id = v_expense_category and name = repeat('x', 61))
+    or not exists (select 1 from public.revenue_categories
+      where id = v_revenue_category and name = repeat('x', 61)) then
+    raise exception 'Restore não aceitou nomes de categoria com 61 caracteres.';
+  end if;
   select count(*) into v_count from public.financial_payments p
     join public.financial_payment_allocations a on a.payment_id = p.id
     join public.contract_installments i on i.id = a.installment_id
     where p.id = v_receipt and a.amount = 100.00 and i.amount = 100.00;
   if v_count <> 1 then raise exception 'Pagamento, alocação e parcela restaurados não conferem.'; end if;
+  if not exists (select 1 from public.financial_payments p
+    where p.id = v_receipt and p.created_at = '2020-02-01T12:00:00Z'::timestamptz
+      and p.created_by = v_owner and p.revenue_category_id = v_revenue_category)
+    or not exists (select 1 from public.financial_payment_allocations a
+      where a.id = v_allocation and a.created_at = '2020-02-01T12:00:00Z'::timestamptz) then
+    raise exception 'Restore não preservou UUIDs, timestamps ou categoria do pagamento.';
+  end if;
+  if exists (select 1 from public.client_activities
+    where owner_id = v_owner and contract_id = v_contract and type = 'financial'
+      and metadata ->> 'payment_id' = v_receipt::text) then
+    raise exception 'Restore duplicou a atividade financeira gerada por record_payment.';
+  end if;
   select count(*) into v_count from public.lead_activities
     where owner_id = v_owner and lead_id = v_lead and type = 'conversao';
   if v_count <> 1 then raise exception 'Atividade legítima de conversão não foi restaurada.'; end if;
@@ -4207,7 +5114,7 @@ begin
 
   v_tables := v_base_tables;
   v_rows := (select jsonb_agg(case when value ->> 'id' = v_expense_category::text
-    then value || jsonb_build_object('name', repeat('x', 61)) else value end)
+    then value || jsonb_build_object('name', '   ') else value end)
     from jsonb_array_elements(v_tables -> 'expense_categories') as row(value));
   v_tables := jsonb_set(v_tables, '{expense_categories}', v_rows);
   v_package := pg_temp.etapa3_test_package(v_owner, v_tables);
@@ -4215,7 +5122,7 @@ begin
   if (v_preview ->> 'can_restore')::bool is not false
     or not exists (select 1 from jsonb_array_elements(v_preview -> 'issues') as issue(value)
       where value #>> '{}' like '%Nome de categoria inválido%') then
-    raise exception 'Nome de categoria acima do limite não foi bloqueado.';
+    raise exception 'Nome de categoria vazio não foi bloqueado.';
   end if;
 
   v_package := pg_temp.etapa3_test_package(v_owner, jsonb_build_object('leads', jsonb_build_array(
@@ -4360,15 +5267,6 @@ begin
     if sqlerrm not like '%Campo textual excede 1 MiB%' then raise; end if;
   end;
 
-  v_package := pg_temp.etapa3_test_package(v_owner);
-  v_package := jsonb_set(v_package, '{csvText,leads.csv}', to_jsonb(repeat('x', 4194305)));
-  begin
-    perform public.preview_backup_restore(v_package);
-    raise exception 'Payload acima de 4 MiB foi aceito.';
-  exception when others then
-    if sqlerrm not like '%Pacote excede 4 MiB%' then raise; end if;
-  end;
-
   select count(*) into v_before from public.leads where owner_id = v_owner;
   v_result := public.get_backup_diagnostics();
   select count(*) into v_count from public.leads where owner_id = v_owner;
@@ -4376,13 +5274,73 @@ begin
     or (v_result -> 'limits' ->> 'fieldBytes')::int <> 1048576
     or (v_result -> 'limits' ->> 'files')::int <> 32
     or (v_result -> 'limits' ->> 'columns')::int <> 64
-    or has_function_privilege('authenticated', 'public.backup_diagnostic_definition(text,text,text,text,text)', 'EXECUTE')
-    or not exists (select 1 from pg_catalog.pg_proc p
-      where p.oid = 'public.get_backup_diagnostics()'::regprocedure and p.prosecdef and p.provolatile = 's')
-    or exists (select 1 from pg_catalog.pg_proc p
+    or exists (
+      select 1 from pg_catalog.pg_proc p
+      where p.oid in (
+        'public.preview_backup_restore(jsonb)'::regprocedure,
+        'public.get_backup_diagnostics()'::regprocedure
+      ) and (
+        p.prosecdef
+        or (p.oid = 'public.preview_backup_restore(jsonb)'::regprocedure and p.provolatile <> 'v')
+        or (p.oid = 'public.get_backup_diagnostics()'::regprocedure and p.provolatile <> 's')
+        or not coalesce('search_path=' = any(p.proconfig), false)
+      )
+    ) or exists (
+      select 1 from pg_catalog.pg_proc p
+      where p.oid in (
+        'public.backup_json_canonical(jsonb)'::regprocedure,
+        'public.backup_package_hash(jsonb)'::regprocedure,
+        'public.backup_package_bytes(jsonb)'::regprocedure,
+        'public.backup_uncompressed_bytes(jsonb,jsonb)'::regprocedure,
+        'public.stage_backup_package(jsonb)'::regprocedure,
+        'public.add_backup_issue(text,text,text)'::regprocedure,
+        'public.backup_id_exists(text,uuid)'::regprocedure,
+        'public.classify_backup_package()'::regprocedure,
+        'public.backup_unique_issues()'::regprocedure,
+        'public.backup_relation_issues()'::regprocedure,
+        'public.backup_semantic_issues()'::regprocedure,
+        'public.backup_url_decode(text)'::regprocedure,
+        'public.backup_maps_url_valid(text)'::regprocedure,
+        'public.backup_preferences_valid(jsonb)'::regprocedure,
+        'public.backup_service_prices_valid(jsonb)'::regprocedure,
+        'public.valid_service_prices(jsonb)'::regprocedure
+      ) and p.prosecdef
+    ) or exists (
+      select 1
+      from pg_catalog.unnest(array[
+        'public.backup_json_canonical(jsonb)'::regprocedure,
+        'public.backup_package_hash(jsonb)'::regprocedure,
+        'public.backup_package_bytes(jsonb)'::regprocedure,
+        'public.backup_uncompressed_bytes(jsonb,jsonb)'::regprocedure,
+        'public.validate_backup_package(jsonb)'::regprocedure,
+        'public.stage_backup_package(jsonb)'::regprocedure,
+        'public.add_backup_issue(text,text,text)'::regprocedure,
+        'public.backup_id_exists(text,uuid)'::regprocedure,
+        'public.classify_backup_package()'::regprocedure,
+        'public.backup_unique_issues()'::regprocedure,
+        'public.backup_relation_issues()'::regprocedure,
+        'public.backup_semantic_issues()'::regprocedure,
+        'public.backup_url_decode(text)'::regprocedure,
+        'public.backup_maps_url_valid(text)'::regprocedure,
+        'public.backup_preferences_valid(jsonb)'::regprocedure,
+        'public.backup_service_prices_valid(jsonb)'::regprocedure,
+        'public.valid_service_prices(jsonb)'::regprocedure,
+        'public.backup_diagnostic_definition(text,text,text,text,text)'::regprocedure,
+        'public.preview_backup_restore(jsonb)'::regprocedure,
+        'public.get_backup_diagnostics()'::regprocedure
+      ]) as required(function_oid)
+      join pg_catalog.pg_proc p on p.oid = required.function_oid
+      where not has_function_privilege('authenticated', p.oid, 'EXECUTE')
+        or exists (
+          select 1 from pg_catalog.aclexplode(
+            coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))
+          ) acl
+          where acl.grantee = 0 or acl.grantee = 'anon'::regrole
+        )
+    ) or exists (select 1 from pg_catalog.pg_proc p
       where p.oid = 'public.backup_diagnostic_definition(text,text,text,text,text)'::regprocedure and p.prosecdef)
-    or not has_function_privilege('authenticated', 'public.get_backup_diagnostics()', 'EXECUTE') then
-    raise exception 'Diagnóstico read-only, limites ou privilégios inválidos.';
+    then
+      raise exception 'Diagnóstico, prévia read-only, helpers RLS ou privilégios inválidos.';
   end if;
 
   perform set_config('request.jwt.claim.sub', v_other::text, true);
@@ -4398,6 +5356,7 @@ begin
     if sqlerrm <> 'Restore financeiro fora do contexto de restore.' then raise; end if;
   end;
   if has_table_privilege('authenticated', 'public.financial_payments', 'INSERT')
+    or has_table_privilege('authenticated', 'public.financial_payment_allocations', 'INSERT')
     or has_function_privilege('authenticated', 'public.restore_backup_financial_rows()', 'EXECUTE') then
     raise exception 'Escrita financeira direta ou RPC financeira exposta ao cliente.';
   end if;
@@ -4430,9 +5389,214 @@ begin
   v_function := pg_catalog.pg_get_functiondef('public.restore_backup_financial_rows()'::regprocedure);
   if position('perform public.lock_backup_restore();' in v_function) > 0
     or position('public.restore_backup_financial_rows();' in pg_catalog.pg_get_functiondef(
-      'public.restore_backup(jsonb,text,text)'::regprocedure)) = 0 then
-    raise exception 'Restore financeiro não usa exclusivamente os locks do restore canônico.';
+      'public.restore_backup(jsonb,text,text)'::regprocedure)) = 0
+    or position('public.record_payment(v_payload)' in v_function) = 0
+    or position('public.record_payment(v_payload)' in v_function)
+      > position('insert into public.financial_payment_allocations' in v_function)
+    or position('delete from public.financial_payment_allocations' in v_function) = 0
+    or position('update public.financial_payments set id = v_payment.id' in v_function) = 0
+    or position('insert into public.financial_payments' in v_function) > 0 then
+    raise exception 'Restore financeiro não usa exclusivamente os locks canônicos e record_payment de 0009.';
   end if;
+end
+$$;
+
+do $$
+declare
+  v_value text;
+  v_expected text;
+  v_function text;
+begin
+  -- B-R5: os mesmos vetores e resultados explícitos do protectCsvCell do WP3.
+  foreach v_value in array array[
+    '''inicio', '=1+1', '+1', '-1', '@SUM(A1)', E'\t=1', '  =1', E'\n=1',
+    E'linha\nquebra', U&'\001F', U&'\007F', U&'\00A0=1', U&'\2003=1',
+    U&'\2028=1', U&'\2029=1', U&'\3000=1', U&'\FEFF=1'
+  ] loop
+    v_expected := '''' || v_value;
+    if public.backup_csv_cell(to_jsonb(v_value), false) <> v_expected then
+      raise exception 'Vetor CSV protegido divergente: %', v_value;
+    end if;
+  end loop;
+  foreach v_value in array array['', 'Maria', U&'\0085=1', U&'\009F', U&'\200B=1'] loop
+    if public.backup_csv_cell(to_jsonb(v_value), false) <> v_value then
+      raise exception 'Vetor CSV não protegido foi alterado: %', v_value;
+    end if;
+  end loop;
+  v_function := lower(pg_catalog.pg_get_functiondef('public.backup_csv_cell(jsonb,boolean)'::regprocedure));
+  if position('[[:space:]]' in v_function) > 0 or position('[[:cntrl:]]' in v_function) > 0 then
+    raise exception 'Espelho CSV ainda depende de classes POSIX.';
+  end if;
+end
+$$;
+
+do $$
+declare
+  v_owner uuid := gen_random_uuid();
+  v_package jsonb;
+  v_manifest jsonb;
+  v_csv jsonb;
+  v_expected numeric;
+  v_state text;
+begin
+  insert into auth.users (id, email) values
+    (v_owner, 'etapa3-backup-bytes-owner-' || v_owner::text || '@example.test');
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  set local role authenticated;
+
+  -- M-02: paridade numérica explícita com o texto canônico do TypeScript.
+  if public.backup_json_canonical(jsonb_build_array(
+    (-1)::numeric,
+    1.5::numeric,
+    0.000001::numeric,
+    1000000000000000000000::numeric
+  )) <> '[-1,1.5,0.000001,1000000000000000000000]' then
+    raise exception 'Texto canônico numérico divergente entre SQL e TypeScript.';
+  end if;
+
+  -- B-R4: equivalência com JSON canônico UTF-8, inclusive com multibyte.
+  v_manifest := jsonb_build_object('label', U&'\00E3\00E3', 'items', jsonb_build_array(1, true, null));
+  v_csv := jsonb_build_object('b.csv', U&'\00E3\+01F600', 'a.csv', E'x\n');
+  v_package := jsonb_build_object('manifest', v_manifest, 'csvText', v_csv);
+  if public.backup_package_bytes(v_package) <> pg_catalog.octet_length(
+    pg_catalog.convert_to(public.backup_json_canonical(v_package), 'UTF8')) then
+    raise exception 'backup_package_bytes não equivale ao JSON canônico UTF-8.';
+  end if;
+  v_expected := pg_catalog.octet_length(
+      pg_catalog.convert_to(public.backup_json_canonical(v_manifest), 'UTF8'))
+    + coalesce((
+      select pg_catalog.sum(pg_catalog.octet_length(
+        pg_catalog.convert_to(value #>> '{}', 'UTF8')))
+      from pg_catalog.jsonb_each(v_csv)
+    ), 0);
+  if public.backup_uncompressed_bytes(v_manifest, v_csv) <> v_expected then
+    raise exception 'backup_uncompressed_bytes não equivale à soma canônica de UTF-8.';
+  end if;
+
+  -- B-R1: a ordenação canônica do servidor usa a chave do registry e collate C.
+  if position('order by value ->> v_def.key_column collate "C"' in pg_catalog.pg_get_functiondef(
+    'public.backup_csv_for_table(text,jsonb)'::regprocedure)) = 0 then
+    raise exception 'Ordenação canônica das linhas CSV ausente no servidor.';
+  end if;
+
+  -- B-R4: rejeição exata de 4 MiB + 1 byte no payload canônico.
+  v_package := jsonb_build_object(
+    'manifest', '{}'::jsonb, 'tables', '{}'::jsonb,
+    'csvText', jsonb_build_object('leads.csv', ''));
+  v_package := jsonb_set(v_package, '{csvText,leads.csv}', to_jsonb(repeat(
+    'x', (4194305 - public.backup_package_bytes(v_package))::int)));
+  if public.backup_package_bytes(v_package) <> 4194305 then
+    raise exception 'Fixture não atingiu exatamente 4 MiB + 1 byte canônicos.';
+  end if;
+  begin
+    perform public.validate_backup_package(v_package);
+    raise exception 'Payload canônico de 4 MiB + 1 byte foi aceito.';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    if v_state <> '22023' or sqlerrm <> 'Pacote excede 4 MiB.' then raise; end if;
+  end;
+  reset role;
+end
+$$;
+
+do $$
+declare
+  v_owner uuid := gen_random_uuid();
+  v_client uuid := gen_random_uuid();
+  v_contract uuid := gen_random_uuid();
+  v_project uuid := gen_random_uuid();
+  v_task uuid := gen_random_uuid();
+  v_revision uuid := gen_random_uuid();
+  v_count int;
+  v_function text;
+begin
+  insert into auth.users (id, email) values
+    (v_owner, 'etapa3-backup-triggers-owner-' || v_owner::text || '@example.test');
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  perform set_config('ber.restore', 'on', true);
+  insert into public.clients (id, owner_id, creation_key, name, status, created_at, updated_at)
+    values (v_client, v_owner, gen_random_uuid(), 'Cliente de regressão', 'active',
+      '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z');
+  insert into public.contracts (id, owner_id, client_id, creation_key, service, total_value,
+    contracted_at, status, created_at, updated_at)
+    values (v_contract, v_owner, v_client, gen_random_uuid(), 'Site', 100.00,
+      '2020-01-03', 'active', '2020-01-03T00:00:00Z', '2020-01-04T00:00:00Z');
+  insert into public.projects (id, owner_id, client_id, contract_id, name, service,
+    contracted_value, status, priority, created_at, updated_at)
+    values (v_project, v_owner, v_client, v_contract, 'Projeto de regressão', 'Site', 60.00,
+      'not_started', 'medium', '2020-01-04T00:00:00Z', '2020-01-05T00:00:00Z');
+  insert into public.project_tasks (id, owner_id, project_id, title, status, created_at, updated_at)
+    values (v_task, v_owner, v_project, 'Tarefa de regressão', 'pending',
+      '2020-01-05T00:00:00Z', '2020-01-05T00:00:00Z');
+  insert into public.project_revisions (id, owner_id, project_id, requested_at, description,
+    status, completed_at, approved_at, created_at, updated_at)
+    values (v_revision, v_owner, v_project, '2020-01-05T00:00:00Z', 'Revisão de regressão',
+      'approved', '2020-01-06T00:00:00Z', '2020-01-06T00:00:00Z',
+      '2020-01-05T00:00:00Z', '2020-01-05T00:00:00Z');
+  perform set_config('ber.restore', 'off', true);
+
+  -- B-R2: provas estáticas dos corpos canônicos que o restore não pode enfraquecer.
+  v_function := lower(pg_catalog.pg_get_functiondef('public.log_project_task_event()'::regprocedure));
+  if position('join public.clients c on c.owner_id = p.owner_id and c.id = p.client_id' in v_function) = 0
+    or position('if not found then' in v_function) = 0
+    or position('return old;' in v_function) = 0
+    or position('return case when tg_op = ''delete'' then old else new end;' in v_function) = 0 then
+    raise exception 'log_project_task_event perdeu o join/guard canônico de 0008.';
+  end if;
+  v_function := lower(pg_catalog.pg_get_functiondef('public.set_project_revision_timestamps()'::regprocedure));
+  if position('new.id is distinct from old.id' in v_function) = 0
+    or position('new.requested_at is distinct from old.requested_at' in v_function) = 0
+    or position('new.created_at is distinct from old.created_at' in v_function) = 0 then
+    raise exception 'set_project_revision_timestamps perdeu comparadores canônicos de 0008.';
+  end if;
+  if position('if current_setting(''ber.restore'', true) = ''on'' then return null;' in lower(
+    pg_catalog.pg_get_functiondef('public.sync_followup_next_contact()'::regprocedure))) = 0 then
+    raise exception 'sync_followup_next_contact não retorna null durante o restore.';
+  end if;
+
+  set local role authenticated;
+  if current_setting('ber.restore', true) = 'on' then
+    raise exception 'Regressões de triggers executaram durante o restore.';
+  end if;
+  select count(*) into v_count from public.client_activities
+    where owner_id = v_owner and project_id = v_project;
+  if v_count <> 0 then raise exception 'Setup de triggers gerou atividade indevida.'; end if;
+
+  begin
+    update public.project_revisions set id = gen_random_uuid() where id = v_revision;
+    raise exception 'Revisão aprovada aceitou alteração de id.';
+  exception when check_violation then
+    if sqlerrm <> 'Uma revisão aprovada não pode ser alterada.' then raise; end if;
+  end;
+  begin
+    update public.project_revisions set requested_at = requested_at + interval '1 second'
+      where id = v_revision;
+    raise exception 'Revisão aprovada aceitou alteração de requested_at.';
+  exception when check_violation then
+    if sqlerrm <> 'Uma revisão aprovada não pode ser alterada.' then raise; end if;
+  end;
+  begin
+    update public.project_revisions set created_at = created_at + interval '1 second'
+      where id = v_revision;
+    raise exception 'Revisão aprovada aceitou alteração de created_at.';
+  exception when check_violation then
+    if sqlerrm <> 'Uma revisão aprovada não pode ser alterada.' then raise; end if;
+  end;
+
+  update public.project_tasks set status = 'completed' where id = v_task;
+  select count(*) into v_count from public.client_activities
+    where owner_id = v_owner and project_id = v_project and type = 'status_change'
+      and description = 'Tarefa concluída: Tarefa de regressão.'
+      and metadata ->> 'task_id' = v_task::text;
+  if v_count <> 1 then raise exception 'Conclusão de tarefa não gerou exatamente um evento canônico.'; end if;
+
+  delete from public.project_tasks where id = v_task;
+  select count(*) into v_count from public.client_activities
+    where owner_id = v_owner and project_id = v_project and type = 'note'
+      and description = 'Tarefa excluída: Tarefa de regressão.'
+      and metadata ->> 'task_id' = v_task::text;
+  if v_count <> 1 then raise exception 'Delete de tarefa não gerou a nota canônica.'; end if;
+  reset role;
 end
 $$;
 
@@ -4553,6 +5717,8 @@ declare
   v_missing_revision_date uuid := gen_random_uuid();
   v_invalid_expense_category uuid := gen_random_uuid();
   v_invalid_revenue_category uuid := gen_random_uuid();
+  v_valid_expense_category uuid := gen_random_uuid();
+  v_valid_revenue_category uuid := gen_random_uuid();
   v_invalid_task_category uuid := gen_random_uuid();
   v_invalid_revision_description uuid := gen_random_uuid();
   v_invalid_expense_description uuid := gen_random_uuid();
@@ -4735,10 +5901,16 @@ begin
     'id', v_invalid_expense_description, 'owner_id', v_owner, 'description', '   ', 'amount', 0,
     'expense_date', '2020-01-01', 'status', 'pending', 'created_at', now(), 'updated_at', now()));
   perform pg_temp.diag_insert('expense_categories', jsonb_build_object(
-    'id', v_invalid_expense_category, 'owner_id', v_owner, 'name', repeat('x', 61),
+    'id', v_invalid_expense_category, 'owner_id', v_owner, 'name', '   ',
     'created_at', now(), 'updated_at', now()));
   perform pg_temp.diag_insert('revenue_categories', jsonb_build_object(
     'id', v_invalid_revenue_category, 'owner_id', v_owner, 'name', null,
+    'created_at', now(), 'updated_at', now()));
+  perform pg_temp.diag_insert('expense_categories', jsonb_build_object(
+    'id', v_valid_expense_category, 'owner_id', v_owner, 'name', repeat('x', 61),
+    'created_at', now(), 'updated_at', now()));
+  perform pg_temp.diag_insert('revenue_categories', jsonb_build_object(
+    'id', v_valid_revenue_category, 'owner_id', v_owner, 'name', repeat('x', 61),
     'created_at', now(), 'updated_at', now()));
 
   for v_mapping in select * from (values
@@ -4788,7 +5960,6 @@ begin
   end loop;
 
   for v_mapping in select * from public.backup_table_registry loop
-    v_expected := v_expected || array['orphan.owner.' || v_mapping.table_name];
     if 'created_at' = any(v_mapping.columns) then
       v_expected := v_expected || array['invalid.timestamps.' || v_mapping.table_name];
     end if;
@@ -4802,11 +5973,9 @@ begin
   perform set_config('session_replication_role', 'origin', true);
   alter table public.leads disable row level security;
   delete from public.profiles where id = v_owner;
-  delete from auth.users where id = v_owner;
   perform pg_temp.capture_diag_snapshot('diag_before');
   v_sample_assertions := jsonb_build_array(
     jsonb_build_object('code','rls.disabled','id','leads'),
-    jsonb_build_object('code','orphan.owner.leads','id',v_owner_lead::text),
     jsonb_build_object('code','duplicate.leads.contact','id',v_owner_lead::text),
     jsonb_build_object('code','duplicate.leads.cnpj','id',v_owner_lead::text),
     jsonb_build_object('code','duplicate.clients.contact','id',v_client_a::text),
@@ -4857,6 +6026,14 @@ begin
   set local role authenticated;
   perform set_config('request.jwt.claim.sub', v_owner::text, true);
   v_result := public.get_backup_diagnostics();
+  for v_mapping in select * from public.backup_table_registry loop
+    if not exists (
+      select 1 from pg_catalog.jsonb_array_elements(v_result -> 'checks') check_row(value)
+      where value ->> 'code' = 'orphan.owner.' || v_mapping.table_name
+    ) then
+      raise exception 'Diagnóstico não publicou o check de owner governado por RLS: %', v_mapping.table_name;
+    end if;
+  end loop;
   for v_code in select unnest(v_expected) loop
     if not exists (
       select 1 from pg_catalog.jsonb_array_elements(v_result -> 'checks') check_row(value)
@@ -4875,6 +6052,15 @@ begin
         v_sample ->> 'code', v_sample ->> 'id';
     end if;
   end loop;
+  if exists (
+    select 1
+    from pg_catalog.jsonb_array_elements(v_result -> 'checks') check_row(value),
+      pg_catalog.jsonb_array_elements_text(value -> 'sample_ids') sample(id)
+    where value ->> 'code' = 'invalid.text_lengths'
+      and sample.id in (v_valid_expense_category::text, v_valid_revenue_category::text)
+  ) then
+    raise exception 'Diagnóstico rejeitou nome de categoria válido com 61 caracteres.';
+  end if;
   if exists (
     select 1 from pg_catalog.jsonb_array_elements(v_result -> 'checks') check_row(value)
     where pg_catalog.jsonb_array_length(value -> 'sample_ids') > 20
@@ -4924,7 +6110,7 @@ Comando RED:
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_backup.sql
 ```
 
-Esperado: falha porque `0012` e o registry não existem. Sem banco/configuração autorizada, classificar como dependente de configuração externa.
+Esperado: falha porque `0012` e o registry não existem. Sem banco/configuração autorizada, classificar como dependente de configuração externa. O harness completo inclui restore/auditoria e, depois do RED, fica separado do SQL de settings e **pendente para o gate integrado WP5/WP6**; WP4 não o executa como GREEN.
 
 - [ ] **Step 2: Criar registry e validação de pacote**
 
@@ -5006,7 +6192,7 @@ as $$
     when 'null' then 'null'
     when 'boolean' then p_value::text
     when 'string' then pg_catalog.to_jsonb(p_value #>> '{}')::text
-    when 'number' then pg_catalog.trim_scale(p_value)::text
+    when 'number' then pg_catalog.trim_scale((p_value #>> '{}')::numeric)::text
     when 'array' then '[' || coalesce((
       select pg_catalog.string_agg(public.backup_json_canonical(value), ',' order by ordinality)
       from pg_catalog.jsonb_array_elements(p_value) with ordinality
@@ -5016,6 +6202,30 @@ as $$
       from pg_catalog.jsonb_each(p_value)
     ), '') || '}'
   end;
+$$;
+
+create or replace function public.backup_package_bytes(p_package jsonb)
+returns bigint
+language sql
+immutable
+security invoker
+set search_path = ''
+as $$
+  select pg_catalog.octet_length(pg_catalog.convert_to(public.backup_json_canonical(p_package), 'UTF8'));
+$$;
+
+create or replace function public.backup_uncompressed_bytes(p_manifest jsonb, p_csv jsonb)
+returns bigint
+language sql
+immutable
+security invoker
+set search_path = ''
+as $$
+  select pg_catalog.octet_length(pg_catalog.convert_to(public.backup_json_canonical(p_manifest), 'UTF8'))
+    + coalesce((
+      select pg_catalog.sum(pg_catalog.octet_length(pg_catalog.convert_to(value #>> '{}', 'UTF8')))
+      from pg_catalog.jsonb_each(p_csv)
+    ), 0);
 $$;
 
 create or replace function public.backup_header(p_column text)
@@ -5044,6 +6254,8 @@ as $$
   end;
 $$;
 
+-- Espelho canônico no PostgreSQL da política protectCsvCell do WP3, necessário
+-- para regenerar o CSV e os hashes no servidor; não é uma política alternativa do cliente.
 create or replace function public.backup_csv_cell(p_value jsonb, p_json boolean)
 returns text
 language plpgsql
@@ -5062,7 +6274,7 @@ begin
   elsif pg_catalog.jsonb_typeof(p_value) = 'boolean' then
     v_text := p_value::text;
   elsif pg_catalog.jsonb_typeof(p_value) = 'number' then
-    v_text := pg_catalog.trim_scale(p_value)::text;
+    v_text := pg_catalog.trim_scale((p_value #>> '{}')::numeric)::text;
   else
     raise exception 'Coluna textual recebeu JSON estruturado.' using errcode = '22023';
   end if;
@@ -5070,8 +6282,17 @@ begin
     raise exception 'Campo textual excede 1 MiB.' using errcode = '22023';
   end if;
   if v_text = '\N' then return '\\N'; end if;
-  if pg_catalog.left(pg_catalog.regexp_replace(v_text, '^([[:space:]]|[[:cntrl:]])*', ''), 1)
-    in ('=', '+', '-', '@', '''') then return ''' || v_text; end if;
+  if pg_catalog.left(v_text, 1) = ''''
+    or v_text ~ ('^[' || pg_catalog.chr(9) || pg_catalog.chr(10) || pg_catalog.chr(11)
+      || pg_catalog.chr(12) || pg_catalog.chr(13) || pg_catalog.chr(32) || pg_catalog.chr(160)
+      || pg_catalog.chr(5760) || pg_catalog.chr(8192) || pg_catalog.chr(8193) || pg_catalog.chr(8194)
+      || pg_catalog.chr(8195) || pg_catalog.chr(8196) || pg_catalog.chr(8197) || pg_catalog.chr(8198)
+      || pg_catalog.chr(8199) || pg_catalog.chr(8200) || pg_catalog.chr(8201) || pg_catalog.chr(8202)
+      || pg_catalog.chr(8232) || pg_catalog.chr(8233) || pg_catalog.chr(8239) || pg_catalog.chr(8287)
+      || pg_catalog.chr(12288) || pg_catalog.chr(65279) || ']*[=+\-@]')
+    or v_text ~ ('[' || pg_catalog.chr(1) || '-' || pg_catalog.chr(31) || pg_catalog.chr(127) || ']') then
+    return '''' || v_text;
+  end if;
   return v_text;
 end;
 $$;
@@ -5098,7 +6319,8 @@ begin
     select pg_catalog.string_agg(public.backup_header(column_name), '";"' order by ordinality)
     from pg_catalog.unnest(v_def.columns) with ordinality as columns(column_name, ordinality)
   ), '"', '""') || '"' || E'\n';
-  for v_row in select value from pg_catalog.jsonb_array_elements(p_rows) loop
+  for v_row in select value from pg_catalog.jsonb_array_elements(p_rows)
+    order by value ->> v_def.key_column collate "C" loop
     v_cells := '{}'::text[];
     for v_index in 1..pg_catalog.array_length(v_def.columns, 1) loop
       v_cells[v_index] := '"' || pg_catalog.replace(public.backup_csv_cell(
@@ -5112,10 +6334,15 @@ begin
 end;
 $$;
 
-revoke all on function public.backup_json_canonical(jsonb) from public, anon, authenticated;
+revoke all on function public.backup_json_canonical(jsonb) from public, anon;
+grant execute on function public.backup_json_canonical(jsonb) to authenticated;
+revoke all on function public.backup_package_bytes(jsonb) from public, anon, authenticated;
+revoke all on function public.backup_uncompressed_bytes(jsonb,jsonb) from public, anon, authenticated;
 revoke all on function public.backup_header(text) from public, anon, authenticated;
 revoke all on function public.backup_csv_cell(jsonb,boolean) from public, anon, authenticated;
 revoke all on function public.backup_csv_for_table(text,jsonb) from public, anon, authenticated;
+grant execute on function public.backup_package_bytes(jsonb) to authenticated;
+grant execute on function public.backup_uncompressed_bytes(jsonb,jsonb) to authenticated;
 
 create or replace function public.backup_package_hash(p_package jsonb)
 returns text
@@ -5124,10 +6351,11 @@ immutable
 security invoker
 set search_path = ''
 as $$
-  select encode(sha256(convert_to(p_package::text, 'UTF8')), 'hex');
+  select encode(sha256(convert_to(public.backup_json_canonical(p_package), 'UTF8')), 'hex');
 $$;
 
 revoke all on function public.backup_package_hash(jsonb) from public, anon, authenticated;
+grant execute on function public.backup_package_hash(jsonb) to authenticated;
 
 create or replace function public.validate_backup_package(p_package jsonb)
 returns void
@@ -5155,14 +6383,14 @@ begin
     or not public.jsonb_object_has_exact_keys(p_package, array['manifest','tables','csvText']) then
     raise exception 'Pacote de backup inválido.' using errcode = '22023';
   end if;
-  if octet_length(p_package::text) > 4194304 then
+  if public.backup_package_bytes(p_package) > 4194304 then
     raise exception 'Pacote excede 4 MiB.' using errcode = '22023';
   end if;
   v_manifest := p_package -> 'manifest';
   v_tables := p_package -> 'tables';
   v_csv := p_package -> 'csvText';
   if v_manifest is null or pg_catalog.jsonb_typeof(v_manifest) <> 'object'
-    or not public.jsonb_object_has_exact_keys(v_manifest, array['format','version','createdAt','ownerId','files','totalRows']) then
+    or not public.jsonb_object_has_exact_keys(v_manifest, array['format','version','createdAt','ownerId','snapshotMode','writesPaused','files','totalRows']) then
     raise exception 'Manifesto inválido ou de outro proprietário.' using errcode = '42501';
   end if;
   if pg_catalog.jsonb_typeof(v_manifest -> 'format') <> 'string'
@@ -5172,6 +6400,10 @@ begin
     or pg_catalog.jsonb_typeof(v_manifest -> 'ownerId') <> 'string'
     or v_manifest ->> 'ownerId' !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
     or (v_manifest ->> 'ownerId')::uuid <> v_owner
+    or pg_catalog.jsonb_typeof(v_manifest -> 'snapshotMode') <> 'string'
+    or v_manifest ->> 'snapshotMode' <> 'logical_multi_query'
+    or pg_catalog.jsonb_typeof(v_manifest -> 'writesPaused') <> 'boolean'
+    or (v_manifest -> 'writesPaused') <> 'true'::jsonb
     or pg_catalog.jsonb_typeof(v_manifest -> 'createdAt') <> 'string'
     or (v_manifest ->> 'createdAt')::timestamptz is null
     or pg_catalog.jsonb_typeof(v_manifest -> 'files') <> 'array' then
@@ -5198,11 +6430,14 @@ begin
       where not (v_tables ? r.table_name) or not (v_csv ? r.file_name)
     ) then raise exception 'Tabelas ou CSVs do pacote não correspondem ao registry.' using errcode = '22023';
   end if;
+  if public.backup_uncompressed_bytes(v_manifest, v_csv) > 52428800 then
+    raise exception 'Conteúdo descompactado excede 50 MiB.' using errcode = '22023';
+  end if;
 
   for v_def in select * from public.backup_table_registry order by insert_order loop
     v_file := v_manifest -> 'files' -> (v_def.insert_order - 1);
     if v_file is null or pg_catalog.jsonb_typeof(v_file) <> 'object'
-      or not public.jsonb_object_has_exact_keys(v_file, array['name','rows','sha256','columns']) then
+      or not public.jsonb_object_has_exact_keys(v_file, array['name','rows','sha256','columns','collectedAt']) then
       raise exception 'Arquivo, ordem ou colunas inválidos no manifesto: ' || v_def.file_name using errcode = '22023';
     end if;
     if pg_catalog.jsonb_typeof(v_file -> 'name') <> 'string'
@@ -5214,6 +6449,8 @@ begin
       or pg_catalog.jsonb_typeof(v_file -> 'sha256') <> 'string'
       or v_file ->> 'sha256' !~ '^[0-9a-f]{64}$'
       or v_file ->> 'sha256' = repeat('0', 64)
+      or pg_catalog.jsonb_typeof(v_file -> 'collectedAt') <> 'string'
+      or (v_file ->> 'collectedAt')::timestamptz is null
       or pg_catalog.jsonb_typeof(v_file -> 'columns') <> 'array'
       or pg_catalog.jsonb_array_length(v_file -> 'columns') > 64
       or exists (select 1 from pg_catalog.jsonb_array_elements(v_file -> 'columns') as column(value)
@@ -5267,16 +6504,11 @@ begin
   if v_total <> (v_manifest ->> 'totalRows')::int or v_total > 50000 then
     raise exception 'Total de linhas não confere.' using errcode = '22023';
   end if;
-  if pg_catalog.octet_length(v_manifest::text) + (
-    select coalesce(sum(pg_catalog.octet_length(value #>> '{}')), 0)
-    from pg_catalog.jsonb_each(v_csv)
-  ) > 52428800 then
-    raise exception 'Conteúdo descompactado excede 50 MiB.' using errcode = '22023';
-  end if;
 end;
 $$;
 
 revoke all on function public.validate_backup_package(jsonb) from public, anon, authenticated;
+grant execute on function public.validate_backup_package(jsonb) to authenticated;
 ```
 
 - [ ] **Step 3: Criar staging temporária e classificação**
@@ -5286,7 +6518,7 @@ create or replace function public.stage_backup_package(p_package jsonb)
 returns void
 language plpgsql
 volatile
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
@@ -5371,7 +6603,7 @@ create or replace function public.add_backup_issue(p_table text, p_key text, p_m
 returns void
 language plpgsql
 volatile
-security definer
+security invoker
 set search_path = ''
 as $$
 begin
@@ -5382,13 +6614,15 @@ end;
 $$;
 
 revoke all on function public.stage_backup_package(jsonb) from public, anon, authenticated;
+grant execute on function public.stage_backup_package(jsonb) to authenticated;
 revoke all on function public.add_backup_issue(text,text,text) from public, anon, authenticated;
+grant execute on function public.add_backup_issue(text,text,text) to authenticated;
 
 create or replace function public.backup_id_exists(p_table text, p_id uuid)
 returns boolean
 language plpgsql
 stable
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
@@ -5411,7 +6645,7 @@ create or replace function public.classify_backup_package()
 returns jsonb
 language plpgsql
 volatile
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
@@ -5468,7 +6702,9 @@ end;
 $$;
 
 revoke all on function public.backup_id_exists(text,uuid) from public, anon, authenticated;
+grant execute on function public.backup_id_exists(text,uuid) to authenticated;
 revoke all on function public.classify_backup_package() from public, anon, authenticated;
+grant execute on function public.classify_backup_package() to authenticated;
 ```
 
 A função `classify_backup_package` usa `v_stage` apenas para montar o nome da staging; a atribuição está no argumento de `format` e não altera a classe da linha.
@@ -5480,7 +6716,7 @@ create or replace function public.backup_unique_issues()
 returns void
 language plpgsql
 volatile
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
@@ -5635,7 +6871,7 @@ create or replace function public.backup_relation_issues()
 returns void
 language plpgsql
 volatile
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
@@ -5897,7 +7133,7 @@ create or replace function public.backup_service_prices_valid(p_value jsonb)
 returns boolean
 language plpgsql
 immutable
-security definer
+security invoker
 set search_path = ''
 as $$
 begin
@@ -5914,7 +7150,7 @@ create or replace function public.backup_semantic_issues()
 returns void
 language plpgsql
 volatile
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
@@ -5947,13 +7183,13 @@ begin
   end loop;
 
   for v_key in select s.id::text from pg_temp.backup_stage_expense_categories s
-    where length(s.name) not between 1 and 60 or pg_catalog.btrim(s.name) = ''
+    where length(pg_catalog.btrim(s.name)) = 0
   loop
     perform public.add_backup_issue('expense_categories', v_key, 'Nome de categoria inválido.');
   end loop;
 
   for v_key in select s.id::text from pg_temp.backup_stage_revenue_categories s
-    where length(s.name) not between 1 and 60 or pg_catalog.btrim(s.name) = ''
+    where length(pg_catalog.btrim(s.name)) = 0
   loop
     perform public.add_backup_issue('revenue_categories', v_key, 'Nome de categoria inválido.');
   end loop;
@@ -6304,13 +7540,18 @@ end;
 $$;
 
 revoke all on function public.backup_unique_issues() from public, anon, authenticated;
+grant execute on function public.backup_unique_issues() to authenticated;
 revoke all on function public.backup_relation_issues() from public, anon, authenticated;
+grant execute on function public.backup_relation_issues() to authenticated;
 revoke all on function public.backup_semantic_issues() from public, anon, authenticated;
+grant execute on function public.backup_semantic_issues() to authenticated;
 ```
 
 - [ ] **Step 5: Criar preview, restore e diagnóstico**
 
-O diagnóstico agregador é `security definer` com `search_path = ''` e somente consultas `stable`. Isso é necessário porque policies de filhos dependem do pai e ocultariam exatamente os órfãos que o diagnóstico deve encontrar. `backup_diagnostic_definition` apenas monta JSON, não executa SQL e não recebe EXECUTE de `authenticated`; o SQL dinâmico é executado somente dentro do agregador, a partir de fragments literais e mappings allowlisted, com filtro explícito por `auth.uid()` em toda leitura de dados do owner. O check `rls.disabled` consulta apenas metadado do registry. Retorne no máximo 20 IDs de amostra por check, sem dados pessoais adicionais.
+`get_backup_diagnostics()` é `stable security invoker` e usa `search_path = ''`, porque somente lê. `preview_backup_restore(jsonb)` é `volatile security invoker` e usa `search_path = ''` exclusivamente porque sua cadeia usa staging `pg_temp`: `stage_backup_package` executa DROP/CREATE TEMP TABLE/INSERT, e `classify_backup_package`/`add_backup_issue` escrevem em `pg_temp`. A prévia não escreve em tabelas `public`; RLS é a autoridade para todas as leituras de dados de negócio, e a staging é descartada no commit. `stage_backup_package`, `classify_backup_package` e os helpers de classificação que consultam `public` também são invoker. Para essa cadeia invoker executar, `authenticated` recebe EXECUTE somente no fecho transitivo de hash/validação do pacote, staging/classificação, emissores de issues e validadores puros; nenhum desses helpers escreve em `public`, e as leituras de negócio continuam sob RLS. `validate_backup_package` valida somente o pacote e o registry allowlisted, sem consultar dados de negócio. Não consulte `auth.users` nem prometa enxergar filhos que as policies ocultam: o check `orphan.owner` apenas verifica owner nulo/diferente de `auth.uid()` no universo visível. `backup_diagnostic_definition` é uma função pura que só monta JSON e recebe EXECUTE de `authenticated` para permitir a composição invoker; o SQL dinâmico usa apenas fragments literais e mappings allowlisted, objetos qualificados e filtro explícito por `auth.uid()`. O check `rls.disabled` consulta apenas metadado do registry. Retorne no máximo 20 IDs de amostra por check, sem dados pessoais adicionais. A prévia invoker não afirma ausência de colisões ocultas por RLS; o restore amplo `security definer` reclassifica o pacote e aborta se encontrar qualquer conflito.
+
+O restore amplo continua `security definer`. Para pagamentos, nunca insira diretamente em `financial_payments`: chame `public.record_payment` canônico de `0009` com idempotency key, UUIDs, valores, datas e alocações do staging, preservando a validação e os locks canônicos. Como a RPC gera IDs e uma atividade financeira, remova somente os artefatos transitórios que ela criou, remapeie o pagamento para o UUID do pacote e grave as alocações arquivadas com seus IDs/timestamps; a atividade original do pacote já foi restaurada pelo caminho genérico. O INSERT interno de alocações é somente a rematerialização dos UUIDs/timestamps após a RPC canônica; não substitui sua validação, e `authenticated` não recebe INSERT direto em pagamentos ou alocações. Recebíveis precedem estornos para que a cadeia canônica seja validada.
 
 ```sql
 create or replace function public.lock_backup_restore()
@@ -6463,6 +7704,10 @@ declare
   v_columns text;
   v_count int;
   v_inserted jsonb := '{}'::jsonb;
+  v_payment record;
+  v_payload jsonb;
+  v_result jsonb;
+  v_generated_id uuid;
 begin
   if v_owner is null or current_setting('ber.restore', true) is distinct from 'on' then
     raise exception 'Restore financeiro fora do contexto de restore.' using errcode = '42501';
@@ -6481,26 +7726,66 @@ begin
     v_inserted := jsonb_set(v_inserted, array[v_table], to_jsonb(v_count), true);
   end loop;
 
-  v_stage := 'backup_stage_financial_payments';
-  select pg_catalog.array_to_string(columns, ',') into v_columns
-    from public.backup_table_registry where table_name = 'financial_payments';
-  foreach v_table in array array['receipt','refund'] loop
-    execute format(
-      'insert into public.financial_payments (%s) select %s from pg_temp.%I s '
-      'join pg_temp.backup_classification c on c.table_name = ''financial_payments'' and c.row_key = s.id::text '
-      'where c.status = ''new'' and s.type = %L order by s.id',
-      v_columns, v_columns, v_stage, v_table
+  for v_payment in
+    select s.* from pg_temp.backup_stage_financial_payments s
+      join pg_temp.backup_classification c on c.table_name = 'financial_payments' and c.row_key = s.id::text
+      where c.status = 'new'
+      order by case s.type when 'receipt' then 0 else 1 end, s.id
+  loop
+    v_payload := jsonb_build_object(
+      'contract_id', v_payment.contract_id,
+      'idempotency_key', v_payment.idempotency_key,
+      'related_payment_id', v_payment.related_payment_id,
+      'type', v_payment.type,
+      'amount', v_payment.amount::text,
+      'received_at', v_payment.received_at,
+      'payment_method', v_payment.payment_method,
+      'notes', v_payment.notes,
+      'allocations', coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'installment_id', a.installment_id, 'amount', a.amount::text)
+          order by a.installment_id, a.id)
+        from pg_temp.backup_stage_financial_payment_allocations a
+          join pg_temp.backup_classification ac
+            on ac.table_name = 'financial_payment_allocations' and ac.row_key = a.id::text
+        where a.payment_id = v_payment.id and ac.status = 'new'
+      ), '[]'::jsonb)
     );
-    get diagnostics v_count = row_count;
-    if v_table = 'receipt' then
-      v_inserted := jsonb_set(v_inserted, array['financial_payments'], to_jsonb(v_count), true);
-    else
-      v_inserted := jsonb_set(v_inserted, array['financial_payments'],
-        to_jsonb((v_inserted ->> 'financial_payments')::int + v_count), true);
+    v_result := public.record_payment(v_payload);
+    if (v_result ->> 'already_existed')::boolean then
+      raise exception 'Restore reutilizou pagamento existente em linha classificada como nova.' using errcode = '23514';
     end if;
+    v_generated_id := (v_result ->> 'id')::uuid;
+    update public.financial_payments
+      set created_at = v_payment.created_at, created_by = v_payment.created_by,
+        revenue_category_id = v_payment.revenue_category_id
+      where id = v_generated_id and owner_id = v_owner;
+    delete from public.financial_payment_allocations where payment_id = v_generated_id and owner_id = v_owner;
+    delete from public.client_activities
+      where owner_id = v_owner and contract_id = v_payment.contract_id and type = 'financial'
+        and metadata ->> 'payment_id' = v_generated_id::text;
+    get diagnostics v_count = row_count;
+    if v_count <> 1 then
+      raise exception 'Atividade gerada por record_payment não foi removida antes da remapeação do UUID.' using errcode = '23514';
+    end if;
+    update public.financial_payments set id = v_payment.id
+      where id = v_generated_id and owner_id = v_owner;
+    insert into public.financial_payment_allocations
+      (id, owner_id, contract_id, payment_id, installment_id, amount, created_at)
+    select a.id, a.owner_id, a.contract_id, v_payment.id, a.installment_id, a.amount, a.created_at
+      from pg_temp.backup_stage_financial_payment_allocations a
+      join pg_temp.backup_classification ac
+        on ac.table_name = 'financial_payment_allocations' and ac.row_key = a.id::text
+      where a.payment_id = v_payment.id and ac.status = 'new'
+      order by a.id;
+    get diagnostics v_count = row_count;
+    v_inserted := jsonb_set(v_inserted, array['financial_payments'],
+      to_jsonb((v_inserted ->> 'financial_payments')::int + 1), true);
+    v_inserted := jsonb_set(v_inserted, array['financial_payment_allocations'],
+      to_jsonb((v_inserted ->> 'financial_payment_allocations')::int + v_count), true);
   end loop;
 
-  foreach v_table in array array['financial_payment_allocations','financial_expenses'] loop
+  foreach v_table in array array['financial_expenses'] loop
     v_stage := 'backup_stage_' || v_table;
     select pg_catalog.array_to_string(columns, ',') into v_columns
       from public.backup_table_registry where table_name = v_table;
@@ -6523,7 +7808,7 @@ create or replace function public.preview_backup_restore(p_package jsonb)
 returns jsonb
 language plpgsql
 volatile
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
@@ -6625,28 +7910,13 @@ as $$
 $$;
 
 revoke all on function public.backup_diagnostic_definition(text,text,text,text,text) from public, anon, authenticated;
-
-create or replace function public.backup_owner_exists(p_owner uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select case
-    when p_owner is null or p_owner is distinct from auth.uid() then false
-    else exists (select 1 from auth.users u where u.id = p_owner)
-  end;
-$$;
-
-revoke all on function public.backup_owner_exists(uuid) from public, anon, authenticated;
-grant execute on function public.backup_owner_exists(uuid) to authenticated;
+grant execute on function public.backup_diagnostic_definition(text,text,text,text,text) to authenticated;
 
 create or replace function public.get_backup_diagnostics()
 returns jsonb
 language plpgsql
 stable
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
@@ -6674,7 +7944,7 @@ begin
       'orphan.owner.' || v_mapping.table_name, 'critical',
       format('coalesce(c.%I::text,c.owner_id::text)', v_mapping.key_column),
       format('public.%I c', v_mapping.table_name),
-      format('c.owner_id = %s and not public.backup_owner_exists(c.owner_id)', v_owner_literal)));
+      format('c.owner_id is null or c.owner_id is distinct from auth.uid()')));
   end loop;
 
   for v_mapping in select * from public.backup_table_registry
@@ -6949,8 +8219,8 @@ begin
       format('a.owner_id = %s and (a.type is null or a.type not in ('
         '''conversion'',''contact'',''meeting'',''approval'',''status_change'',''delivery'',''financial'',''note''))', v_owner_literal)),
     public.backup_diagnostic_definition('invalid.text_lengths', 'critical', 'x.id::text',
-      '(select id from public.expense_categories where owner_id = ' || v_owner_literal || ' and (name is null or length(name) not between 1 and 60 or pg_catalog.btrim(name) = '''') '
-      'union all select id from public.revenue_categories where owner_id = ' || v_owner_literal || ' and (name is null or length(name) not between 1 and 60 or pg_catalog.btrim(name) = '''') '
+      '(select id from public.expense_categories where owner_id = ' || v_owner_literal || ' and (name is null or length(pg_catalog.btrim(name)) = 0) '
+      'union all select id from public.revenue_categories where owner_id = ' || v_owner_literal || ' and (name is null or length(pg_catalog.btrim(name)) = 0) '
       'union all select id from public.project_tasks where owner_id = ' || v_owner_literal || ' and category is not null and (length(category) not between 1 and 40 or pg_catalog.btrim(category) = '''') '
       'union all select id from public.project_revisions where owner_id = ' || v_owner_literal || ' and (description is null or pg_catalog.btrim(description) = '''') '
       'union all select id from public.financial_expenses where owner_id = ' || v_owner_literal || ' and (description is null or pg_catalog.btrim(description) = '''')) x', 'true'),
@@ -7114,9 +8384,17 @@ declare
   v_project public.projects;
   v_description text;
 begin
-  if current_setting('ber.restore', true) = 'on' then return new; end if;
+  if current_setting('ber.restore', true) = 'on' then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
   if tg_op = 'DELETE' then
-    select * into v_project from public.projects where id = old.project_id and owner_id = old.owner_id;
+    select p.* into v_project
+      from public.projects p
+      join public.clients c on c.owner_id = p.owner_id and c.id = p.client_id
+      where p.id = old.project_id and p.owner_id = old.owner_id;
+    if not found then
+      return old;
+    end if;
     v_description := 'Tarefa excluída: ' || old.title || '.';
   elsif old.status is distinct from new.status and new.status in ('completed','cancelled') then
     select * into v_project from public.projects where id = new.project_id and owner_id = new.owner_id;
@@ -7159,7 +8437,10 @@ begin
       if new.status is distinct from old.status then
         raise exception 'Uma revisão aprovada não pode voltar para outro status.' using errcode = '23514';
       end if;
-      if new.description is distinct from old.description
+      if new.id is distinct from old.id
+        or new.requested_at is distinct from old.requested_at
+        or new.created_at is distinct from old.created_at
+        or new.description is distinct from old.description
         or new.responsible_name is distinct from old.responsible_name
         or new.notes is distinct from old.notes
         or new.project_id is distinct from old.project_id
@@ -7234,21 +8515,17 @@ commit;
 
 Não pule `enforce_contract_project_allocation` nem locks de mutação. O restore só insere linhas novas e a validação de alocação ocorre antes da escrita.
 
-- [ ] **Step 7: GREEN, revisão e commit**
+- [ ] **Step 7: GREEN e revisão**
 
-Em ambiente autorizado, aplique `0011`, `0012` e `0013` nesta ordem antes do GREEN. Se `0013` ainda não existir, o preflight do restore deve falhar e o resultado será registrado como dependência externa, nunca como teste aprovado.
+Em WP4, aplique somente `0011` e `0012` em ambiente autorizado e faça a revisão estática do harness. `supabase/tests/etapa3_backup.sql` contém restore e auditoria, depende de `0013` e fica separado do SQL não auditado de settings: está **pendente para o gate integrado WP5/WP6**, sem execução ou aprovação neste gate.
 
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0011_etapa3_settings.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0012_etapa3_backup.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0013_etapa3_security_audit.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_backup.sql
 git diff --check
-git add supabase/migrations/0012_etapa3_backup.sql supabase/tests/etapa3_backup.sql
-git commit -m "feat: adicionar preview e restore transacional de backup"
 ```
 
-Esperado: prévia não altera dados; CSV, hash e tabelas convergem; Maps inválido e conflitos abortam; idênticos são ignorados; a cadeia financeira é restaurada pela RPC dedicada; estorno e parcelas inválidos abortam; IDs e timestamps são preservados; outro dono não acessa; a auditoria final é obrigatória e reverte tudo se falhar. A prova estática da ordem dos locks não substitui um teste de concorrência com duas sessões; se esse teste não for executado, classifique a concorrência runtime como dependência externa.
+Esperado em WP4: `0012` aplica sem criar objetos de auditoria e a revisão estática confirma registry, staging, prévia read-only, validação do pacote e ausência de INSERT direto concedido a `authenticated`. A execução de `etapa3_backup.sql` — conflitos, idempotência, cadeia financeira, timestamps, RLS cruzada, auditoria e rollback — permanece **pendente para WP5/WP6**; a prova estática da ordem dos locks não substitui concorrência runtime.
 
 ### Task 10: Página de backup, prévia, confirmação e diagnóstico
 
@@ -7360,14 +8637,33 @@ describe('BackupPage', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     render(<BackupPage />)
 
-    expect(screen.getByText(/O backup manual não substitui o backup do banco/).textContent)
-      .toContain('não substitui o backup do banco')
-    fireEvent.click(screen.getByRole('button', { name: 'Exportar backup ZIP' }))
+    expect(screen.getByText(/O backup manual não substitui o backup gerenciado do banco/).textContent)
+      .toContain('limites de retenção e tamanho')
+    expect(screen.getByText(/snapshot lógico multi-query/).textContent)
+      .toContain('sem consistência transacional')
+    expect(screen.getByText(/snapshot lógico multi-query/).textContent)
+      .toContain('podem refletir instantes diferentes')
+    const exportButton = screen.getByRole('button', { name: 'Exportar backup ZIP' }) as HTMLButtonElement
+    expect(exportButton.disabled).toBe(true)
+    fireEvent.click(screen.getByRole('checkbox', { name: /Confirmo que todas as escritas estão pausadas/ }))
+    expect(exportButton.disabled).toBe(false)
+    fireEvent.click(exportButton)
 
     await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1))
+    expect(mocks.exportBackup).toHaveBeenCalledWith(true)
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:backup')
     expect((await screen.findByRole('status')).textContent)
       .toContain('Backup ZIP gerado localmente')
+    expect((screen.getByRole('checkbox', { name: /Confirmo que todas as escritas/ }) as HTMLInputElement).checked)
+      .toBe(false)
+    expect((screen.getByRole('button', { name: 'Exportar backup ZIP' }) as HTMLButtonElement).disabled)
+      .toBe(true)
+  })
+
+  it('bloqueia exportação sem pausa confirmada', () => {
+    render(<BackupPage />)
+    expect((screen.getByRole('button', { name: 'Exportar backup ZIP' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(mocks.exportBackup).not.toHaveBeenCalled()
   })
 
   it('exige confirmação explícita e restaura somente a prévia sem conflito', async () => {
@@ -7384,8 +8680,24 @@ describe('BackupPage', () => {
 
     await waitFor(() => expect(mocks.restoreBackup).toHaveBeenCalledWith(pkg, PACKAGE_HASH))
     expect((await screen.findByRole('status')).textContent).toContain('2 linha(s) inserida(s)')
+    expect((await screen.findByRole('status')).textContent)
+      .toContain('Auditoria: 00000000-0000-4000-8000-000000000501.')
     await waitFor(() => expect(mocks.getDiagnostics).toHaveBeenCalledTimes(2))
     expect(screen.queryByText('2 nova(s), 1 idêntica(s), 0 conflito(s).')).toBeNull()
+  })
+
+  it.each([undefined, null])('preserva o sucesso sem renderizar auditoria ausente (%s)', async (auditEventId) => {
+    mocks.restoreBackup.mockResolvedValue({ inserted: { leads: 2 }, auditEventId })
+    render(<BackupPage />)
+    chooseFile()
+    await screen.findByText('2 nova(s), 1 idêntica(s), 0 conflito(s).')
+    fireEvent.click(screen.getByRole('checkbox', { name: /Confirmo que a prévia não contém conflitos/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar restore' }))
+
+    const message = (await screen.findByRole('status')).textContent ?? ''
+    expect(message).toContain('2 linha(s) inserida(s)')
+    expect(message).not.toContain('Auditoria:')
+    expect(message).not.toContain('undefined')
   })
 
   it('bloqueia restore quando a prévia contém conflito', async () => {
@@ -7540,6 +8852,7 @@ export function BackupPage() {
   const [pkg, setPkg] = useState<BackupPackage | null>(null)
   const [preview, setPreview] = useState<RestorePreview | null>(null)
   const [confirmed, setConfirmed] = useState(false)
+  const [writesPausedConfirmed, setWritesPausedConfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -7583,6 +8896,7 @@ export function BackupPage() {
     setPkg(null)
     setPreview(null)
     setConfirmed(false)
+    setWritesPausedConfirmed(false)
     setError('')
     setMessage('')
     if (user?.id) void refreshDiagnostics()
@@ -7601,14 +8915,14 @@ export function BackupPage() {
 
   async function download() {
     const owner = sessionRef.current
-    if (!owner || busyRef.current) return
+    if (!owner || !writesPausedConfirmed || busyRef.current) return
     const current = ++requestRef.current
     busyRef.current = true
     setBusy(true)
     setError('')
     setMessage('')
     try {
-      const blob = await exportBackup()
+      const blob = await exportBackup(true)
       if (!operationIsCurrent(current, owner)) return
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
@@ -7621,7 +8935,7 @@ export function BackupPage() {
         anchor.remove()
         URL.revokeObjectURL(url)
       }
-      setMessage('Backup ZIP gerado localmente. Guarde o arquivo em local seguro.')
+      setMessage('Backup ZIP gerado localmente. Guarde o arquivo em local seguro e mantenha a pausa até o navegador concluir o download.')
     } catch (cause) {
       if (operationIsCurrent(current, owner)) {
         setError(cause instanceof Error ? cause.message : 'Não foi possível exportar o backup.')
@@ -7630,6 +8944,7 @@ export function BackupPage() {
       if (operationIsCurrent(current, owner)) {
         busyRef.current = false
         setBusy(false)
+        setWritesPausedConfirmed(false)
       }
     }
   }
@@ -7678,7 +8993,8 @@ export function BackupPage() {
     try {
       const result = await restoreBackup(pkg, preview.packageHash)
       if (!operationIsCurrent(current, owner)) return
-      setMessage(`${sumInserted(result.inserted)} linha(s) inserida(s). Conflitos não foram sobrescritos. Auditoria: ${result.auditEventId}.`)
+      const auditMessage = result.auditEventId ? ` Auditoria: ${result.auditEventId}.` : ''
+      setMessage(`${sumInserted(result.inserted)} linha(s) inserida(s). Conflitos não foram sobrescritos.${auditMessage}`)
       setPreview(null)
       setPkg(null)
       setConfirmed(false)
@@ -7705,8 +9021,18 @@ export function BackupPage() {
 
       <section className="space-y-4 rounded-2xl border border-line bg-surface p-5">
         <h2 className="font-display text-sm font-semibold text-ink">Exportar</h2>
-        <p className="text-sm text-muted">O backup manual não substitui o backup do banco. Planos gratuitos têm limites de retenção e tamanho.</p>
-        <Button type="button" loading={busy} onClick={() => void download()}>Exportar backup ZIP</Button>
+        <p className="text-sm text-muted">O backup manual não substitui o backup gerenciado do banco. Planos gratuitos têm limites de retenção e tamanho.</p>
+        <p className="text-sm text-muted">A coleta usa consultas independentes (snapshot lógico multi-query), sem consistência transacional entre tabelas. Sem pausa real de todas as sessões, clientes e jobs escritores, as consultas podem refletir instantes diferentes. Pause todas as escritas e mantenha a pausa até o download terminar; o manifesto registra o horário de cada tabela.</p>
+        <label className="flex items-start gap-2 text-sm text-ink">
+          <input
+            type="checkbox"
+            checked={writesPausedConfirmed}
+            disabled={busy}
+            onChange={(event) => setWritesPausedConfirmed(event.target.checked)}
+          />
+          Confirmo que todas as escritas, inclusive de outras sessões, clientes e jobs, estão pausadas até o término da exportação.
+        </label>
+        <Button type="button" loading={busy} disabled={!writesPausedConfirmed} onClick={() => void download()}>Exportar backup ZIP</Button>
       </section>
 
       <section className="space-y-4 rounded-2xl border border-line bg-surface p-5">
@@ -7801,7 +9127,7 @@ Os refs têm responsabilidades distintas: `mountedRef` e `activeRef` bloqueiam a
 
 - [ ] **Step 3: Adicionar o mock de BackupPage no topo do teste de rotas**
 
-Em `src/routes/AppRoutes.test.tsx`, junto dos demais mocks de página e antes de qualquer `it`, acrescente:
+Em `src/routes/AppRoutes.test.tsx`, junto dos demais mocks de página e antes de qualquer `it`, acrescente o mock de `BackupPage`, preservando integralmente o mock de `PreferencesProvider` da Task 5 e o mock de `ReportsPage` introduzido pelo WP3:
 
 ```tsx
 vi.mock('../pages/BackupPage', () => ({ BackupPage: () => <h1>Backup</h1> }))
@@ -7823,12 +9149,9 @@ O teste é assíncrono porque o módulo lazy ainda não foi resolvido. Não use 
 
 - [ ] **Step 4: Criar a rota lazy autenticada**
 
-Em `src/routes/AppRoutes.tsx`, altere a importação do React Router e acrescente a constante após os imports:
+Em `src/routes/AppRoutes.tsx`, preserve integralmente o import `import { lazy, Suspense } from 'react'` já introduzido pelo WP3/Relatórios. Não o acrescente novamente e não substitua os imports de `ReportsPage`, `PreferencesProvider` ou demais rotas. Se o baseline autorizado não contiver esse import, acrescente-o uma única vez; nunca duplique os bindings.
 
-```tsx
-import { lazy, Suspense } from 'react'
-import { Route, Routes } from 'react-router-dom'
-```
+Acrescente após os imports existentes, sem remover `ReportsPage`:
 
 ```tsx
 const BackupPage = lazy(() => import('../pages/BackupPage').then((module) => ({ default: module.BackupPage })))
@@ -7881,17 +9204,15 @@ it('exibe os dez links navegáveis na ordem e mantém Follow-ups apenas no sino'
 
 Não crie o link antes de `BackupPage.tsx` existir.
 
-- [ ] **Step 6: GREEN, revisão e commit**
+- [ ] **Step 6: GREEN e revisão**
 
 ```bash
 npm test -- src/pages/BackupPage.test.tsx src/routes/AppRoutes.test.tsx src/layouts/AppLayout.test.tsx
 npm test -- src/services/backupService.test.ts src/lib/backupFormat.test.ts
 git diff --check
-git add src/pages/BackupPage.tsx src/pages/BackupPage.test.tsx src/routes/AppRoutes.tsx src/routes/AppRoutes.test.tsx src/layouts/AppLayout.tsx src/layouts/AppLayout.test.tsx
-git commit -m "feat: entregar jornada local de backup e restore"
 ```
 
-Esperado: exportação local; importação inválida bloqueada; diagnóstico com `checks` e sete limites; prévia conflitante bloqueia restore; confirmação explícita necessária; sucesso mostra o ID de auditoria; falha preserva a prévia e exige nova confirmação; respostas antigas não aparecem após troca de usuário; `/backup` é protegida e lazy; o link aparece na ordem definida. O build completo pertence ao gate final da Task 12.
+Esperado: exportação local bloqueada até a confirmação operacional de pausa de todas as escritas, com aviso de snapshot lógico e ausência de consistência transacional; importação inválida bloqueada; diagnóstico com `checks` e sete limites; prévia conflitante bloqueia restore; confirmação explícita necessária; sucesso mostra o ID de auditoria quando informado e não renderiza `undefined` quando ausente/nulo; falha preserva a prévia e exige nova confirmação; respostas antigas não aparecem após troca de usuário; `/backup` é protegida e lazy; o link aparece na ordem definida. O build completo pertence ao gate final da Task 12.
 
 ---
 
@@ -7909,7 +9230,7 @@ Esperado: exportação local; importação inválida bloqueada; diagnóstico com
 - [ ] **Step 1: Capturar RED da documentação ausente**
 
 ```bash
-node --input-type=module -e "import fs from 'node:fs'; const p='docs/backup-restore.md'; if (!fs.existsSync(p)) { console.error('RED: docs/backup-restore.md ausente'); process.exit(1); } const text=fs.readFileSync(p,'utf8'); const required=['0011_etapa3_settings.sql','0012_etapa3_backup.sql','0013_etapa3_security_audit.sql','50.000','25 MiB','50 MiB','4 MiB','security definer','write_audit_event','backup manual','Configuração externa']; const missing=required.filter((token)=>!text.includes(token)); if (missing.length) { console.error('RED: conteúdo obrigatório ausente:',missing.join(', ')); process.exit(1); }"
+node --input-type=module -e "import fs from 'node:fs'; const p='docs/backup-restore.md'; if (!fs.existsSync(p)) { console.error('RED: docs/backup-restore.md ausente'); process.exit(1); } const text=fs.readFileSync(p,'utf8'); const required=['0011_etapa3_settings.sql','0012_etapa3_backup.sql','0013_etapa3_security_audit.sql','50.000','25 MiB','50 MiB','4 MiB','security definer','write_audit_event','backup manual','Configuração externa','logical_multi_query','snapshot lógico','writesPaused','collectedAt','sem consistência transacional','não substitui backup gerenciado','backup automático','disponibilidade','armazenamento ilimitados','protectCsvCell']; const missing=required.filter((token)=>!text.includes(token)); if (missing.length) { console.error('RED: conteúdo obrigatório ausente:',missing.join(', ')); process.exit(1); }"
 ```
 
 Esperado: exit 1 porque o arquivo ainda não existe. Não crie um README paralelo nem altere a documentação que pertence ao plano de Segurança.
@@ -7923,7 +9244,7 @@ Esperado: exit 1 porque o arquivo ainda não existe. Não crie um README paralel
 
 Este documento descreve as configurações do proprietário, a exportação ZIP local, a prévia de restauração, o restore transacional e o diagnóstico read-only. O CRM não envia mensagens automaticamente, não publica arquivos em terceiros e não inclui senhas, tokens, chaves ou credenciais no pacote.
 
-O backup manual não substitui o backup do banco. O Supabase Free e a Vercel Hobby têm limites de retenção, armazenamento, tráfego e execução; não há promessa de backup automático, disponibilidade ou armazenamento ilimitados neste plano.
+O backup manual não substitui o backup gerenciado do banco. O Supabase Free e a Vercel Hobby têm limites de retenção, armazenamento, tráfego e execução; não há promessa de backup automático, disponibilidade ou armazenamento ilimitados neste plano.
 
 ## Pré-requisitos e migrations
 
@@ -7949,7 +9270,9 @@ Aplique as migrations existentes em ordem. Quando Relatórios estiver instalado,
 
 A rota protegida `/backup` gera um ZIP no navegador. O ZIP contém `manifest.json` e os CSVs canônicos das 18 tabelas do registry: leads, atividades de lead, follow-ups, verificações digitais, clientes, vínculos lead–cliente, contratos, projetos, atividades de cliente, tarefas, revisões, parcelas, categorias de despesa, categorias de receita, pagamentos, alocações de pagamento, despesas e `user_settings`.
 
-O manifesto registra formato, versão, data, owner, contagens, nomes de arquivos, colunas e SHA-256. Os CSVs usam UTF-8 com BOM, separador `;`, cabeçalhos em português, todos os campos entre aspas, escape `""` e newline final. Células com primeiro caractere significativo perigoso recebem apóstrofo de proteção contra fórmula.
+A exportação é um snapshot lógico multi-query (`snapshotMode: 'logical_multi_query'`), não um backup ponto-no-tempo do PostgreSQL. As consultas são independentes, sem consistência transacional entre tabelas. Antes de iniciar, pause todas as escritas de todas as sessões, clientes e jobs e mantenha a pausa até a coleta e o download terminarem. A confirmação da interface é operacional e declarativa; ela não cria lock transacional nem impede outros clients. Sem pausa real, as consultas podem refletir instantes diferentes; nesse caso, não trate o ZIP como coleta consistente. O manifesto registra `writesPaused: true` e `collectedAt` por tabela; `writesPaused` é uma declaração do operador, não prova de lock transacional. O arquivo não substitui backup gerenciado do banco.
+
+O manifesto registra formato, versão, data, owner, contagens, nomes de arquivos, colunas, timestamp de coleta por tabela e SHA-256. Os CSVs usam UTF-8 com BOM, separador `;`, cabeçalhos em português, todos os campos entre aspas, escape `""` e newline final. A proteção contra fórmula consome `protectCsvCell` de `src/lib/csv.ts`; células com primeiro caractere significativo perigoso ou controle recebem apóstrofo de proteção.
 
 O servidor regenera o CSV canônico e recalcula cada SHA-256 durante a importação. O hash informado pelo cliente é apenas comparação; o manifesto não é autoridade. `profiles` e `auth.users` não são exportados.
 
@@ -7984,7 +9307,7 @@ Durante `ber.restore = 'on'`, os triggers preservam os timestamps do pacote e a 
 
 ## Diagnóstico read-only
 
-O diagnóstico usa RPC `security definer`, `search_path = ''` e consultas `stable`, com filtro explícito por `auth.uid()` em todas as leituras de dados. Ele não depende das policies que ocultariam filhos órfãos e nunca corrige ou exclui dados. Os checks têm `code`, `severity`, `count` e até 20 IDs de amostra. Categorias cobertas:
+O diagnóstico usa `get_backup_diagnostics()`, uma RPC `stable security invoker` que somente lê; a prévia usa `preview_backup_restore(jsonb)`, uma RPC `volatile security invoker` porque cria e escreve staging `pg_temp`, sem escrever em `public`. Ambas usam `search_path = ''` e objetos qualificados, com filtro explícito por `auth.uid()` nas leituras de dados. RLS é a autoridade: filhos ocultos pelas policies não entram nas contagens, e uma contagem zero não prova sua inexistência. A staging da prévia é temporária por sessão e descartada no commit; o restore amplo permanece `security definer` e revalida o pacote antes de qualquer escrita. Nenhum dos dois diagnósticos corrige ou exclui dados. Os checks têm `code`, `severity`, `count` e até 20 IDs de amostra. Categorias cobertas:
 
 - RLS desativada e owners incompatíveis;
 - órfãos e relações lead–cliente, cliente–contrato–projeto, tarefa–projeto, revisão–projeto e finanças;
@@ -7998,7 +9321,7 @@ Uma contagem zero não substitui evidência runtime de dois usuários autenticad
 
 ## Segurança e auditoria
 
-Toda leitura e escrita é limitada ao `owner_id = auth.uid()`. RPCs de leitura usam `security invoker`; o diagnóstico read-only é a exceção `security definer` para enxergar órfãos ocultos por policies, com `search_path = ''`, consultas `stable` e filtro explícito pelo owner. RPCs sensíveis usam `security definer`, `search_path = ''`, objetos qualificados e grants mínimos. A validação do cliente é conveniência; RLS e as RPCs são a autoridade final.
+Toda leitura e escrita é limitada ao `owner_id = auth.uid()`. RPCs de leitura, prévia e diagnóstico usam `security invoker`, `search_path = ''`, objetos qualificados e grants mínimos; RLS é a autoridade para o universo visível. O restore amplo e os writers sensíveis usam `security definer`, `search_path = ''`, objetos qualificados e grants mínimos. A validação do cliente é conveniência; RLS e as RPCs são a autoridade final.
 
 A auditoria é append-only e registra usuário, tipo, IDs, data e apenas metadados mínimos allowlisted. Nunca grave payload bruto, URL, e-mail, senha, token ou chave. A falha de auditoria obrigatória reverte a operação principal.
 
@@ -8024,23 +9347,12 @@ O documento deve usar a grafia “Configuração externa” na classificação e
 - [ ] **Step 3: Validar GREEN, conteúdo e ausência de segredos**
 
 ```bash
-node --input-type=module -e "import fs from 'node:fs'; const p='docs/backup-restore.md'; const text=fs.readFileSync(p,'utf8'); const required=['0011_etapa3_settings.sql','0012_etapa3_backup.sql','0013_etapa3_security_audit.sql','50.000','25 MiB','50 MiB','4 MiB','security definer','write_audit_event','backup manual','Configuração externa']; const missing=required.filter((token)=>!text.includes(token)); const placeholders=text.match(/\b(TODO|TBD|CONTINUA)\b|implement later/gi) ?? []; if (missing.length || placeholders.length) { console.error({missing,placeholders}); process.exit(1); } console.log('documento operacional conferido');"
+node --input-type=module -e "import fs from 'node:fs'; const p='docs/backup-restore.md'; const text=fs.readFileSync(p,'utf8'); const required=['0011_etapa3_settings.sql','0012_etapa3_backup.sql','0013_etapa3_security_audit.sql','50.000','25 MiB','50 MiB','4 MiB','security definer','write_audit_event','backup manual','Configuração externa','logical_multi_query','snapshot lógico','writesPaused','collectedAt','sem consistência transacional','não substitui backup gerenciado','backup automático','disponibilidade','armazenamento ilimitados','protectCsvCell']; const missing=required.filter((token)=>!text.includes(token)); const placeholders=text.match(/\b(TODO|TBD|CONTINUA)\b|implement later/gi) ?? []; if (missing.length || placeholders.length) { console.error({missing,placeholders}); process.exit(1); } console.log('documento operacional conferido');"
 git grep -nE 'service_role|SERVICE_ROLE|sb_secret_|sk_live_|PRIVATE KEY' -- docs/backup-restore.md .env.example
 git diff --check
 ```
 
 Esperado: scanner encontra todos os tokens e nenhum placeholder; a busca de segredos não retorna correspondências reais. Uma correspondência exige inspeção humana antes de continuar.
-
-- [ ] **Step 4: Commit da documentação específica**
-
-```bash
-git status --short
-git add docs/backup-restore.md
-git commit -m "docs: documentar settings backup e restore"
-git status --short
-```
-
-Esperado: somente `docs/backup-restore.md` entra neste commit. A Task 10 do plano de Segurança continuará responsável por atualizar `README.md` e `docs/supabase-schema.md` com link para este documento.
 
 ---
 
@@ -8051,7 +9363,7 @@ Esperado: somente `docs/backup-restore.md` entra neste commit. A Task 10 do plan
 - Create: `.superpowers/sdd/2026-11-26-etapa3-configuracoes-backup/acceptance-report.md`
 - Modify: nenhum arquivo de produção esperado; defeitos encontrados exigem task corretiva separada antes do aceite.
 
-**Interfaces consumed:** todos os artefatos das Tasks 1–11; gates CI/documentação do plano `docs/superpowers/plans/2026-11-26-etapa3-seguranca-finalizacao.md`.
+**Interfaces consumed:** todos os artefatos das Tasks 1–11. Auditoria/restore runtime, RLS integrada, CI e documentação integrada de WP5/WP6 são dependências externas posteriores, não pré-requisitos deste gate.
 
 **Interfaces produced:** relatório de aceite escopado, sem substituir o relatório integrado da Etapa 3.
 
@@ -8060,20 +9372,23 @@ Esperado: somente `docs/backup-restore.md` entra neste commit. A Task 10 do plan
 ```bash
 test -f supabase/migrations/0011_etapa3_settings.sql
 test -f supabase/migrations/0012_etapa3_backup.sql
-test -f supabase/migrations/0013_etapa3_security_audit.sql
+test -f supabase/tests/etapa3_settings.sql
+test -f supabase/tests/etapa3_settings_audit.sql
 test -f supabase/tests/etapa3_backup.sql
+test -f src/types/settings.ts
+test -f src/lib/preferences.ts
+test -f src/services/settingsService.ts
+test -f src/components/preferences/PreferencesProvider.tsx
 test -f src/types/backup.ts
 test -f src/lib/backupFormat.ts
 test -f src/services/backupService.ts
 test -f src/pages/BackupPage.tsx
 test -f docs/backup-restore.md
-test -f README.md
-test -f docs/supabase-schema.md
 ```
 
-Esperado: todos os arquivos existem. Se `0013`, `README.md` ou `docs/supabase-schema.md` ainda não existir, pare e classifique o gate como dependência externa; não crie objetos pertencentes a outro plano.
+Esperado: todos os artefatos de WP4 existem, inclusive os harnesses SQL estáticos. Este gate não exige `0013`, `README.md`, `docs/supabase-schema.md`, CI, deploy ou qualquer artefato produzido por WP5/WP6; a ausência desses itens não bloqueia WP4.
 
-- [ ] **Step 2: Executar o gate completo com evidência fresca**
+- [ ] **Step 2: Executar o gate estático e o SQL não auditado de WP4**
 
 ```bash
 npm test -- --maxWorkers=2
@@ -8082,42 +9397,93 @@ npm run lint
 git diff --check
 ```
 
-Registre comando, data, saída resumada e escopo para cada gate. Nenhum comando pode ser declarado aprovado sem exit 0 e inspeção do resultado. Se `0013` não estiver aplicada no ambiente SQL, os testes de restore/auditoria permanecem dependentes de configuração externa, mesmo que o harness SQL local tenha passado.
+Registre comando, data, saída resumada e escopo para cada gate. Nenhum comando pode ser declarado aprovado sem exit 0 e inspeção do resultado.
+
+Somente com `DATABASE_URL` local e autorização para SQL, use um banco descartável restaurado à base, aplique `0011`/`0012` e execute o harness de settings não auditado:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0011_etapa3_settings.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0012_etapa3_backup.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
+```
+
+Não execute `etapa3_settings_audit.sql` nem `etapa3_backup.sql` neste gate: ambos contêm verificações de auditoria/restore dependentes de `0013` e permanecem **pendentes para WP5/WP6**. Sem banco autorizado, classifique o SQL runtime como **Configuração externa**, sem inventar aprovação e sem bloquear o fechamento estático de WP4.
 
 - [ ] **Step 3: Revisar documentação, placeholders e segredos no escopo implementado**
 
 ```bash
-node --input-type=module -e "import fs from 'node:fs'; const files=['docs/backup-restore.md','README.md','docs/supabase-schema.md','docs/vercel-deploy.md','.env.example']; const required=['0011_etapa3_settings.sql','0012_etapa3_backup.sql','0013_etapa3_security_audit.sql']; let failed=false; for (const file of files) { if (!fs.existsSync(file)) { console.error('arquivo ausente:',file); failed=true; continue; } const text=fs.readFileSync(file,'utf8'); const placeholders=text.match(/\b(TODO|TBD|CONTINUA)\b|implement later/gi) ?? []; if (placeholders.length) { console.error('placeholders:',file,placeholders); failed=true; } } const schema=fs.readFileSync('docs/supabase-schema.md','utf8'); const missing=required.filter((token)=>!schema.includes(token)); if (missing.length) { console.error('ordem ausente no schema:',missing); failed=true; } if (!fs.readFileSync('README.md','utf8').includes('docs/backup-restore.md')) { console.error('README sem link para docs/backup-restore.md'); failed=true; } if (failed) process.exit(1); console.log('documentação e placeholders conferidos');"
-git grep -nE 'service_role|SERVICE_ROLE|sb_secret_|sk_live_|PRIVATE KEY' -- docs/backup-restore.md README.md docs/supabase-schema.md docs/vercel-deploy.md .env.example
+node --input-type=module -e "import fs from 'node:fs'; const files=['docs/backup-restore.md','.env.example']; const required=['0011_etapa3_settings.sql','0012_etapa3_backup.sql','logical_multi_query','snapshot lógico','writesPaused','collectedAt','sem consistência transacional','não substitui backup gerenciado','backup automático','disponibilidade','armazenamento ilimitados','protectCsvCell']; let failed=false; for (const file of files) { if (!fs.existsSync(file)) { console.error('arquivo ausente:',file); failed=true; continue; } const text=fs.readFileSync(file,'utf8'); const placeholders=text.match(/\b(TODO|TBD|CONTINUA)\b|implement later/gi) ?? []; if (placeholders.length) { console.error('placeholders:',file,placeholders); failed=true; } } const doc=fs.readFileSync('docs/backup-restore.md','utf8'); const missing=required.filter((token)=>!doc.includes(token)); if (missing.length) { console.error('tokens obrigatórios ausentes no documento:',missing); failed=true; } if (failed) process.exit(1); console.log('documentação WP4 e placeholders conferidos');"
+git grep -nE 'service_role|SERVICE_ROLE|sb_secret_|sk_live_|PRIVATE KEY' -- docs/backup-restore.md .env.example
 git status --short
 ```
 
-Esperado: nenhum placeholder real, ordem `0011`–`0012`–`0013` no schema, link do README para o documento específico e nenhuma credencial. A busca de segredos é apenas scanner; qualquer correspondência exige leitura manual e bloqueia o aceite até ser descartada ou removida.
+Esperado: nenhum placeholder real, referência a `0011`/`0012` e tokens de snapshot lógico, pausa de escritas, timestamps por tabela, ausência de consistência transacional, limites sem promessa de backup automático/disponibilidade/armazenamento ilimitados e consumo de `protectCsvCell` no documento operacional, além de nenhuma credencial. A busca de segredos é apenas scanner; qualquer correspondência exige leitura manual e bloqueia o aceite até ser descartada ou removida. `README.md`, `docs/supabase-schema.md`, CI e Vercel são documentação integrada de WP5/WP6 e não entram neste gate.
 
 - [ ] **Step 4: Consolidar evidência de browser e runtime sem inventar aprovação**
 
-Use a rota `/backup` em navegador local autenticado e verifique: carregamento do diagnóstico; exportação do ZIP; reimportação do próprio ZIP; prévia idêntica sem escrita; conflito bloqueando confirmação; layout em desktop e mobile; console sem erros. Registre data, URL local, usuário sintético/autorizado e resultado.
+Para a evidência de browser de WP4, use a rota `/backup` em navegador local com usuário sintético autorizado ou mocks controlados e verifique: estados loading/vazio/erro; exportação do ZIP; reimportação do próprio ZIP; prévia sem escrita; conflito bloqueando confirmação; layout desktop/mobile; console sem erros. Registre data, URL local, escopo e resultado, sem apresentar mock como prova runtime.
 
-Para restore real, RLS entre dois owners e concorrência, consuma somente evidência fresca da Task 6 e da jornada integrada do plano de Segurança. Se a evidência não existir, classifique cada item como **Configuração externa**; não converta teste mockado ou fixture SQL em prova runtime. Não aplique migration remota, não faça push/deploy e não use dados reais de prospecção no teste.
+Restore real, auditoria, RLS entre dois owners, concorrência, CI, documentação integrada e publicação são dependências externas de WP5/WP6. Ficam **pendentes** até o gate integrado; se a execução runtime não estiver disponível, classifique como **Configuração externa**. A ausência de `0013` ou desses artefatos não bloqueia o gate WP4. Não aplique migration remota, não faça push/deploy e não use dados reais de prospecção.
 
 - [ ] **Step 5: Escrever o relatório de aceite escopado**
 
 Escreva `.superpowers/sdd/2026-11-26-etapa3-configuracoes-backup/acceptance-report.md` com:
 
-1. Identificação do plano, commit base, commit final e data da execução.
-2. Matriz de Tasks 1–12 com arquivos produzidos, commit e verificação executada.
-3. Matriz dos gates `npm test -- --maxWorkers=2`, `npm run build`, `npm run lint`, `git diff --check`, scanner documental e browser, contendo comando/data/resultado/escopo reais.
-4. Classificação individual de settings, exportação, importação, prévia, restore, diagnóstico, RLS, auditoria, responsividade e publicação usando exclusivamente: **concluída/testada**, **implementada/não testada**, **pendente** ou **Configuração externa**.
-5. Lista de Critical/Important abertos e decisão explícita de bloqueio. Qualquer falha de segurança, persistência ou integridade financeira impede declarar a Etapa 3 finalizada.
-6. Limitações de free tier, ausência de backup automático e dependências externas remanescentes.
+1. Identificação do plano, commit base, data da execução e campo para o commit único do fechamento, preenchido após o Step 7.
+2. Matriz de Tasks 1–12 com arquivos produzidos e verificação executada; nas Tasks 1–11 registre explicitamente que não houve commit intermediário.
+3. Matriz dos gates `npm test -- --maxWorkers=2`, `npm run build`, `npm run lint`, `git diff --check`, SQL não auditado, scanner documental e browser, contendo comando/data/resultado/escopo reais.
+4. Classificação individual de settings, exportação, importação, prévia, restore, diagnóstico, RLS, auditoria, responsividade e publicação usando exclusivamente: **concluída/testada**, **implementada/não testada**, **pendente** ou **Configuração externa**. Restore/auditoria runtime e publicação só podem sair de **pendente** no gate WP5/WP6.
+5. Lista de Critical/Important abertos e decisão explícita de bloqueio de WP4, separada das pendências integradas de WP5/WP6. Qualquer falha de segurança, persistência ou integridade financeira impede declarar a Etapa 3 finalizada.
+6. Limitações de free tier; snapshot lógico multi-query sem consistência transacional entre consultas; pausa de escritas apenas confirmada pelo operador; ausência de backup automático e de promessa de disponibilidade ou armazenamento ilimitados; SQL runtime não executado; e dependências externas remanescentes. Não alegar que a exportação local substitui backup gerenciado do banco.
 
 O relatório é artefato local de trabalho e não deve conter credenciais, dados de leads ou alegações sem evidência.
 
-- [ ] **Step 6: Encerrar sem commit vazio e devolver o estado real**
+- [ ] **Step 6: Encerrar o gate e devolver o estado real**
 
 ```bash
 git status --short
 git diff --check
 ```
 
-Se os gates não alterarem arquivos rastreados, não crie commit vazio. Se um defeito for corrigido, crie primeiro uma task corretiva com testes RED/GREEN e commit dos arquivos exatos; só então atualize o relatório com o novo commit. Entregue o veredito classificado e as pendências externas ao controlador, sem push ou deploy.
+Se qualquer gate falhar ou houver Critical/Important aberto, não execute o Step 7: crie uma task corretiva separada, aplique RED/GREEN, repita os gates e atualize o relatório de aceite. Não crie commit vazio. Entregue o veredito classificado e as pendências externas ao controlador, sem push ou deploy.
+
+- [ ] **Step 7: Criar o único commit autorizado após o gate**
+
+Execute este passo somente quando o gate WP4 estiver aprovado, o relatório de aceite estiver atualizado e a autorização expressa do controlador estiver registrada. Liste somente os arquivos reais produzidos/modificados pelas Tasks 1–11; não use `git add .`, não inclua artefatos SDD ignorados nem alterações de outros planos e não faça push/deploy.
+
+```bash
+git status --short
+git diff --check
+git add package.json package-lock.json \
+  src/types/settings.ts src/lib/preferences.ts src/lib/preferences.test.ts \
+  src/services/settingsService.ts src/services/settingsService.test.ts \
+  src/pages/SettingsPage.tsx src/pages/SettingsPage.test.tsx \
+  src/components/preferences/PreferencesProvider.tsx src/components/preferences/PreferencesProvider.test.tsx \
+  src/components/preferences/OpportunityRecalculationCard.tsx src/components/preferences/OpportunityRecalculationCard.test.tsx \
+  src/routes/AppRoutes.tsx src/routes/AppRoutes.test.tsx \
+  src/layouts/AppLayout.tsx src/layouts/AppLayout.test.tsx \
+  src/components/ui/StatusBadge.tsx src/components/pipeline/KanbanColumn.tsx \
+  src/components/opportunities/OpportunityCard.tsx src/components/leads/OpportunityPanel.tsx \
+  src/components/projects/ProjectStatusBadge.tsx src/components/projects/ProjectStatusBadge.test.tsx \
+  src/components/projects/ProjectKanbanColumn.tsx src/components/projects/ProjectKanbanColumn.test.tsx \
+  src/pages/LeadsPage.tsx src/pages/PipelinePage.tsx \
+  src/pages/ProjectsPage.tsx src/pages/ProjectsPage.test.tsx \
+  src/pages/ProjectDetailPage.tsx src/pages/ProjectDetailPage.test.tsx \
+  src/lib/opportunity.ts src/lib/opportunity.test.ts \
+  src/types/finance.ts src/types/project.ts \
+  src/services/contractService.ts src/services/contractService.test.ts \
+  src/services/projectTaskService.ts src/services/projectTaskService.test.ts \
+  src/components/finance/PaymentDialog.tsx src/components/finance/PaymentDialog.test.tsx \
+  src/components/projects/ProjectTaskList.tsx src/components/projects/ProjectTaskList.test.tsx \
+  src/types/backup.ts src/lib/backupFormat.ts src/lib/backupFormat.test.ts \
+  src/services/backupService.ts src/services/backupService.test.ts \
+  src/pages/BackupPage.tsx src/pages/BackupPage.test.tsx \
+  supabase/migrations/0011_etapa3_settings.sql supabase/migrations/0012_etapa3_backup.sql \
+  supabase/tests/etapa3_settings.sql supabase/tests/etapa3_settings_audit.sql supabase/tests/etapa3_backup.sql \
+  docs/backup-restore.md
+git diff --cached --check
+git commit -m "feat: concluir configuracoes e backup da etapa 3"
+git status --short
+```
+
+Se não houver alterações rastreadas após os gates, não crie commit vazio. Após o commit, registre o SHA final em `.superpowers/sdd/2026-11-26-etapa3-configuracoes-backup/acceptance-report.md`; como esse artefato é ignorado, ele não entra no commit. Qualquer publicação ou deploy depende de autorização e gate integrado posteriores.
