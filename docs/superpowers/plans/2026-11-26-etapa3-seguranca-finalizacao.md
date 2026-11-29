@@ -1,6 +1,6 @@
 # Etapa 3 — Segurança, Auditoria, Performance e Finalização Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` and implement one task at a time. Write the failing test first where a task says RED, run only that focused test, implement the literal change, run the focused test again for GREEN, then run the task verification. Commit after each task using the command provided. Do not dispatch subagents. Do not edit `0001`–`0012`, the Planos 1–3, or the parallel Relatórios and Configurações/Backup plans. Stop if a dependency named in Task 0 is absent or its actual interface differs; reconcile the dependency in its owning plan instead of inventing a second implementation here.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` and implement one task at a time. Write the failing test first where a task says RED, run only that focused test, implement the literal change, run the focused test again for GREEN, then run the task verification. Do not dispatch subagents. Do not edit `0001`–`0012`, the Planos 1–3, or the parallel Relatórios and Configurações/Backup plans. Stop if a dependency named in Task 0 is absent or its actual interface differs; reconcile the dependency in its owning plan instead of inventing a second implementation here. Do not commit between tasks; the only permitted commit is the integrated, evidence-backed closure in Task 11 after separate authorization.
 
 **Goal:** Entregar a Etapa 3 existente com autenticação recuperável, RLS/grants mínimos, `profiles.role` não autoeditável, `search_path` seguro, integridade relacional e financeira verificável, auditoria append-only transacional, diagnóstico read-only, consultas limitadas/cursorizadas, jornada integrada responsiva, CI Node 24, documentação e relatório final classificado, sem afirmar validação runtime que não tenha evidência.
 
@@ -41,7 +41,7 @@ Os proprietários da tabela são os caminhos exatos acima. Leia e reconcilie os 
 
 **Dependency status at authoring:** `0008`–`0012` ainda não existem no working tree atual. O plano WP4 já declara o contrato canônico abaixo; isso não substitui o gate do Task 0. A execução para quando qualquer migration, página, tipo ou serviço exacto estiver ausente ou com assinatura divergente, sem criar implementação substituta.
 
-**Canonical audit contract:** `public.audit_events(id uuid, owner_id uuid, actor_id uuid, action text, entity_type text, entity_id text, metadata jsonb, created_at timestamptz)` e `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid`. `entity_id` aceita UUID textual e hash SHA-256; `actor_id = owner_id`; `metadata` é JSON object de no máximo 2048 bytes. A writer nega EXECUTE direto a `anon`/`authenticated` e aceita exatamente as chaves/tipos da Task 3. `0011` e `0012` não criam tabela, função ou trigger de auditoria. O restore de `0012` invoca uma única vez a writer canônica com ação `backup.restore`, entidade textual `backup`, hash do pacote e metadados `backup_id`, `restore_id` e `count`; não cria evento por tabela. O serviço de Backup não exige `audit_event_id`. A auditoria genérica é suprimida durante `ber.restore = 'on'`, e uma falha de auditoria reverte o restore inteiro.
+**Canonical audit contract:** `public.audit_events(id uuid, owner_id uuid, actor_id uuid, action text, entity_type text, entity_id text, metadata jsonb, created_at timestamptz)` e `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid`. `entity_id` aceita UUID textual e hash SHA-256; `actor_id = owner_id`; `metadata` é JSON object de no máximo 2048 bytes. A writer nega EXECUTE direto a `anon`/`authenticated` e aceita exatamente as chaves/tipos da Task 3. `0011` e `0012` não criam tabela, função ou trigger de auditoria. O restore de `0012` invoca uma única vez a writer canônica com ação `backup.restore`, entidade textual `backup`, hash do pacote e metadados `backup_id`, `restore_id` e `count`; não cria evento por tabela. O serviço de Backup não exige `audit_event_id`. A auditoria genérica é suprimida durante `ber.restore = 'on'`, e uma falha de auditoria reverte o restore inteiro. Settings não emite evento manual: o trigger de `0013` é a única fonte de `user_settings.created`/`user_settings.updated`, e `settings.updated` não deve existir.
 
 ---
 
@@ -1107,12 +1107,14 @@ npm test -- --maxWorkers=2 src/lib/privateDrafts.test.ts src/services/authServic
 
 Expected GREEN: focused tests pass. Browser persistence and real recovery-link delivery remain external until Task 6; build and lint belong to the final Task 11 gate.
 
-- [ ] **Step 9: Commit.**
+- [ ] **Step 9: Verify and defer the commit.**
 
 ```bash
-git add src/lib/privateDrafts.ts src/lib/privateDrafts.test.ts src/services/authService.ts src/services/authService.test.ts src/components/auth/authContext.ts src/components/auth/AuthProvider.tsx src/components/auth/AuthProvider.test.tsx src/pages/LoginPage.tsx src/pages/LoginPage.test.tsx src/routes/ProtectedRoute.test.tsx
-git commit -m "fix: endurecer autenticacao e recuperacao de acesso"
+git diff --check
+git status --short
 ```
+
+Do not commit in this task. Task 11 owns the single final integrated commit after all gates and explicit authorization.
 
 ---
 
@@ -1128,6 +1130,8 @@ git commit -m "fix: endurecer autenticacao e recuperacao de acesso"
 - Modify: `src/lib/csv.ts`
 - Modify: `src/lib/csv.test.ts`
 - Modify: `src/components/opportunities/OpportunityCard.tsx`
+- Modify: `src/components/projects/ProjectDeliveryPanel.tsx`
+- Test: `src/components/projects/ProjectDeliveryPanel.test.tsx`
 - Modify: `src/pages/LeadDetailPage.tsx`
 - Modify: `src/pages/StatusPage.tsx`
 - Modify: `src/pages/SettingsPage.tsx`
@@ -1141,8 +1145,7 @@ git commit -m "fix: endurecer autenticacao e recuperacao de acesso"
 ```ts
 toPublicErrorMessage(cause: unknown, fallback: string): string
 safeExternalUrl(kind: 'website' | 'instagram', raw: string | null | undefined): string | null
-CSV_ESCAPE_FORMULAE: RegExp
-protectCsvCell(value: unknown): string
+protectCsvCell(value: string): string  // canonical WP3 primitive; no parallel CSV policy
 ```
 
 - [ ] **Step 1: Write failing error and URL boundary tests.**
@@ -1295,7 +1298,111 @@ const url = safeExternalUrl('website', rawUrl)
 return url ? { label, url } : null
 ```
 
-Filter nulls before rendering and use `rel="noopener noreferrer"`. Apply the same boundary to client/project delivery and files links introduced by Planos 1–3. Do not change `WhatsAppDialog`'s existing `about:blank`, `popup.opener = null` and validated WhatsApp URL pattern.
+Filter nulls before rendering and use `rel="noopener noreferrer"`. Apply the same boundary to client/project delivery and files links introduced by Planos 1–3 with the literal patches below. Do not change `WhatsAppDialog`'s existing `about:blank`, `popup.opener = null` and validated WhatsApp URL pattern.
+
+In `src/components/projects/ProjectDeliveryPanel.tsx`, add these imports:
+
+```ts
+import { safeExternalUrl } from '../../lib/safeExternalUrl'
+import { toPublicErrorMessage } from '../../lib/publicError'
+```
+
+Delete the local `isHttpUrl` function and replace `SafeLink` with:
+
+```tsx
+function SafeLink({ href, label }: { href: string; label: string }) {
+  const normalized = safeExternalUrl('website', href)
+  return normalized
+    ? <a className="font-medium text-primary hover:underline" href={normalized} target="_blank" rel="noopener noreferrer">{label}</a>
+    : <span className="text-sm text-danger">URL inválida no histórico</span>
+}
+```
+
+Replace the complete `submit` function with:
+
+```ts
+const submit = (event: FormEvent<HTMLFormElement>) => {
+  event.preventDefault()
+  if (saving || project.status === 'cancelled') return
+  const deliveryUrl = safeExternalUrl('website', draft.deliveryUrl)
+  const filesUrl = safeExternalUrl('website', draft.filesUrl)
+  const next: DeliveryErrors = {}
+  if (!draft.deliveryUrl) next.deliveryUrl = 'Informe o link de entrega.'
+  else if (!deliveryUrl) next.deliveryUrl = 'Informe uma URL HTTP(S) válida.'
+  if (draft.filesUrl && !filesUrl) next.filesUrl = 'Informe uma URL HTTP(S) válida.'
+  if (!draft.confirmed) next.confirmed = 'Confirme a entrega com o cliente.'
+  setErrors(next)
+  if (deliveryUrl && Object.keys(next).length === 0) {
+    setConfirmation({
+      projectId: project.id,
+      payload: {
+        deliveryUrl, filesUrl: filesUrl ?? '',
+        finalNotes: draft.finalNotes.trim(), confirmed: true,
+      },
+    })
+  }
+}
+```
+
+Replace the raw catch toast with:
+
+```ts
+toast(toPublicErrorMessage(cause, 'Não foi possível registrar a entrega.'), 'error')
+```
+
+In `src/components/projects/ProjectDeliveryPanel.test.tsx`, extend the invalid-link table with:
+
+```ts
+    '//example.test/entrega',
+    'https://user:pass@example.test/entrega',
+    'https://example.test/%zz',
+    'example.test/com espaco',
+    'https://example.test/\u0000',
+```
+
+Append these tests inside the existing `describe('ProjectDeliveryPanel', ...)`, preserving all current saving/project-switch/confirmation tests:
+
+```tsx
+  it('normaliza um host valido sem schema antes da confirmacao', async () => {
+    const delivered = {
+      ...project, status: 'delivered' as const, delivered_at: '2026-11-26T12:00:00Z',
+      delivery_url: 'https://example.test/entrega',
+    }
+    deliverProject.mockResolvedValue(delivered)
+    render(<ProjectDeliveryPanel project={project} onDelivered={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Link de entrega *'), { target: { value: 'example.test/entrega' } })
+    fireEvent.click(screen.getByLabelText('Entrega confirmada com o cliente'))
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar entrega' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirmar entrega' }))
+
+    await waitFor(() => expect(deliverProject).toHaveBeenCalledWith('p1', {
+      deliveryUrl: 'https://example.test/entrega', filesUrl: '', finalNotes: '', confirmed: true,
+    }))
+  })
+
+  it('nao cria anchor para URL historica insegura', () => {
+    render(<ProjectDeliveryPanel project={{
+      ...project, status: 'delivered', delivered_at: '2026-11-26T12:00:00Z',
+      delivery_url: 'javascript:alert(1)', files_url: 'data:text/html,<script>x</script>',
+    }} onDelivered={vi.fn()} />)
+
+    expect(screen.queryByRole('link', { name: 'Abrir entrega' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Abrir arquivos' })).toBeNull()
+    expect(screen.getAllByText('URL inválida no histórico')).toHaveLength(2)
+  })
+
+  it('nao expoe mensagem bruta de backend ao falhar a entrega', async () => {
+    deliverProject.mockRejectedValue(new Error('permission denied for table secrets by role anon'))
+    render(<ProjectDeliveryPanel project={project} onDelivered={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Link de entrega *'), { target: { value: 'https://example.test/entrega' } })
+    fireEvent.click(screen.getByLabelText('Entrega confirmada com o cliente'))
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar entrega' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirmar entrega' }))
+
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Não foi possível registrar a entrega.', 'error'))
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('secrets'), 'error')
+  })
+```
 
 Add a component test that supplies `javascript:`, `data:`, `blob:`, malformed percent escapes and a valid URL to `OpportunityCard`; assert that only the valid URL becomes an anchor and that `rel` contains both `noopener` and `noreferrer`.
 
@@ -1326,11 +1433,7 @@ and:
 toast(toPublicErrorMessage(e, 'Erro ao salvar configurações.'), 'error')
 ```
 
-In `src/pages/DashboardPage.tsx`, replace the raw error assignment with:
-
-```ts
-setError(toPublicErrorMessage(cause, 'Erro ao carregar dashboard.'))
-```
+`DashboardPage.tsx` has a scoped snapshot/error state rather than the older `setError` path. Its complete literal replacement in Task 7, Step 4 applies `toPublicErrorMessage(cause, 'Erro ao carregar dashboard.')`; do not add a second raw-error assignment here.
 
 In `src/services/clientService.ts`, replace the CNPJ error interpolation with:
 
@@ -1353,54 +1456,63 @@ npm test -- --maxWorkers=2 src/pages/StatusPage.test.tsx src/pages/SettingsPage.
 
 Expected: no raw backend detail is rendered; any remaining `e.message` use is first passed through `toPublicErrorMessage` or is a static message from an auth service covered by Task 1. Focused tests pass.
 
-- [ ] **Step 5: Share and prove the CSV formula primitive.**
+- [ ] **Step 5: Preserve and prove the single canonical CSV formula primitive.**
 
-In `src/lib/csv.ts`, add near the imports:
+`src/lib/csv.ts` and `protectCsvCell` are owned by WP3/Relatórios. Do not create a second policy, regex, set or PapaParse option. Verify that the primitive is exactly the canonical WP3 body below; if the baseline differs, replace only this function with the canonical body and keep every other CSV parser/exporter contract unchanged:
 
 ```ts
-export const CSV_ESCAPE_FORMULAE = /^(?:[\t\r]|\s*[=+\-@])/
-
-export function protectCsvCell(value: unknown): string {
-  const text = value == null ? '' : String(value)
-  return CSV_ESCAPE_FORMULAE.test(text) ? `'${text}` : text
+export function protectCsvCell(value: string): string {
+  if (value.startsWith("'") || /^\s*[=+\-@]/.test(value) || /[\u0000-\u001f\u007f]/.test(value)) {
+    return `'${value}`
+  }
+  return value
 }
 ```
 
-Replace the inline Papa option with:
+The final `leadsToCsv` serialization must apply that primitive cell-by-cell and must not pass `escapeFormulae` to PapaParse:
 
 ```ts
-{ newline: '\n', escapeFormulae: CSV_ESCAPE_FORMULAE }
+  return Papa.unparse(
+    { fields: [...CSV_HEADERS], data: rows.map((row) => row.map(protectCsvCell)) },
+    { newline: '\n' },
+  )
 ```
 
-Add to `src/lib/csv.test.ts`:
+Add the shared protected/unprotected vectors to `src/lib/csv.test.ts`. The same vectors and explicit expected values are already the contract of the WP4 SQL mirror test for `public.backup_csv_cell(jsonb,boolean)` in `supabase/tests/etapa3_backup.sql`; Task 4 runs that canonical suite so a TypeScript/SQL divergence is detected without introducing another regex:
 
 ```ts
 import { protectCsvCell } from './csv'
 
 describe('protectCsvCell', () => {
-  it.each(['=1+1', '+1', '-1', '@SUM(A1)', '\t=1', '  =1'])('neutralizes %s', (value) => {
-    expect(protectCsvCell(value).startsWith("'")).toBe(true)
+  it.each([
+    ["'inicio", "''inicio"], ["''inicio", "'''inicio"],
+    ['=1+1', "'=1+1"], ['+1', "'+1"], ['-1', "'-1"], ['@SUM(A1)', "'@SUM(A1)"],
+    ['\t=1', "'\t=1"], ['  =1', "'  =1"], ['\n=1', "'\n=1"],
+    ['linha\nquebra', "'linha\nquebra"], ['\u001F', "'\u001F"], ['\u007F', "'\u007F"],
+    ['\u00A0=1', "'\u00A0=1"], ['\u2003=1', "'\u2003=1"], ['\u2028=1', "'\u2028=1"],
+    ['\u2029=1', "'\u2029=1"], ['\u3000=1', "'\u3000=1"], ['\uFEFF=1', "'\uFEFF=1"],
+  ])('protects %s exactly once', (value, expected) => {
+    expect(protectCsvCell(value)).toBe(expected)
   })
 
-  it('preserves ordinary text and empty values', () => {
-    expect(protectCsvCell('Maria')).toBe('Maria')
-    expect(protectCsvCell(null)).toBe('')
+  it.each(['', 'Maria', '\u0085=1', '\u009F', '\u200B=1'])('preserves unprotected %s', (value) => {
+    expect(protectCsvCell(value)).toBe(value)
   })
 })
 ```
 
-Keep the legacy lead export comma/LF contract. The Reports plan owns UTF-8/BOM/`;`/pt-BR formatting and must reuse `CSV_ESCAPE_FORMULAE`; verify that integration in Task 8 rather than silently changing legacy lead files.
+Keep the legacy lead export comma/LF contract. WP3 Relatórios and WP4 Backup must import and consume this same `protectCsvCell`; verify that integration in Task 7, Step 9. The WP4 SQL mirror remains the only server-side implementation and its test must reject POSIX `[[:space:]]`/`[[:cntrl:]]` substitutions.
 
-- [ ] **Step 6: Verify and commit.**
+- [ ] **Step 6: Verify and defer the commit.**
 
 ```bash
 git grep -nE 'dangerouslySetInnerHTML|innerHTML\s*=|eval\(|new Function' -- src
 npm test -- --maxWorkers=2 src/lib/publicError.test.ts src/lib/safeExternalUrl.test.tsx src/lib/csv.test.ts src/pages/StatusPage.test.tsx src/pages/SettingsPage.test.tsx src/components/opportunities/OpportunityCard.test.tsx src/pages/LeadDetailPage.test.tsx
-git add src/lib/publicError.ts src/lib/publicError.test.ts src/lib/safeExternalUrl.ts src/lib/safeExternalUrl.test.tsx src/lib/csv.ts src/lib/csv.test.ts src/components/opportunities/OpportunityCard.tsx src/pages/LeadDetailPage.tsx src/pages/StatusPage.tsx src/pages/StatusPage.test.tsx src/pages/SettingsPage.tsx src/pages/SettingsPage.test.tsx src/pages/DashboardPage.tsx src/pages/DashboardPage.test.tsx src/services/clientService.ts src/components/ErrorBoundary.tsx src/components/ErrorBoundary.test.tsx
-git commit -m "fix: limitar erros expostos e URLs renderizadas"
+git diff --check
+git status --short
 ```
 
-Expected: no untrusted HTML sink, no unsafe anchor, no raw backend detail in UI and no CSV formula regression.
+Expected: no untrusted HTML sink, no unsafe anchor, no raw backend detail in UI and no CSV formula regression. Do not commit in this task; Task 11 owns the final integrated commit.
 
 ---
 
@@ -1409,6 +1521,7 @@ Expected: no untrusted HTML sink, no unsafe anchor, no raw backend detail in UI 
 **Files:**
 
 - Create: `supabase/migrations/0013_etapa3_security_audit.sql`
+- Create: `supabase/tests/etapa3_security_red.sql`
 - Read but do not edit: `0010_etapa3_reports.sql`, `0011_etapa3_settings.sql`, `0012_etapa3_backup.sql`.
 
 **Interfaces produced:**
@@ -1424,9 +1537,50 @@ public.list_lead_activities_cursor(uuid,timestamptz,uuid,integer) returns jsonb
 public.get_dashboard_snapshot(timestamptz) returns jsonb
 ```
 
-- [ ] **Step 1: Inspect the actual `0012` restore function before writing the migration.**
+- [ ] **Step 1: Inspect the actual `0012` restore function and record the expected RED for `0013`.**
 
 Record the exact signature `public.restore_backup(p_package jsonb, p_preview_hash text, p_confirmation text) returns jsonb`, owner validation, transaction-local `ber.restore` scope and explicit audit call, but do not edit `0012`. Pass only if WP4 already calls the canonical writer exactly once with `actor_id = owner_id`, action `backup.restore`, entity type `backup`, package SHA-256 hash as textual `entity_id`, and metadata `backup_id`, `restore_id` and `count`; emits no `backup.table_restored`; and its service does not require `audit_event_id`. The function may reference the writer before `0013` exists; restore execution and audit tests wait until `0013`. If incompatible, stop and return the issue to WP4's owner; never duplicate, rename or patch restore here.
+
+Before creating the migration, write `supabase/tests/etapa3_security_red.sql`:
+
+```sql
+-- Expected RED before 0013; expected GREEN after 0013 on a disposable database.
+begin;
+do $$
+begin
+  if pg_catalog.to_regclass('public.audit_events') is null then
+    raise exception 'RED_0013: public.audit_events nao existe.';
+  end if;
+  if pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') is null then
+    raise exception 'RED_0013: public.write_audit_event(uuid,uuid,text,text,text,jsonb) nao existe.';
+  end if;
+  if not exists (
+    select 1 from pg_catalog.pg_trigger
+    where tgrelid = 'public.audit_events'::regclass
+      and tgname = 'audit_events_reject_row_mutation' and not tgisinternal
+  ) then
+    raise exception 'RED_0013: trigger append-only de audit_events nao existe.';
+  end if;
+  if not exists (
+    select 1 from pg_catalog.pg_proc p
+    join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'diagnose_data_integrity'
+      and not p.prosecdef and p.proconfig = array['search_path=']
+  ) then
+    raise exception 'RED_0013: diagnose_data_integrity nao e security invoker com search_path vazio.';
+  end if;
+end;
+$$;
+rollback;
+```
+
+Run only against the disposable database with `0001`–`0012` applied and before creating `0013`:
+
+```bash
+psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_security_red.sql
+```
+
+Expected RED: nonzero exit with `RED_0013: public.audit_events nao existe.` Do not treat this expected failure as a gate pass; record command, database scope, timestamp and output. Only then continue to Step 2.
 
 - [ ] **Step 2: Write the complete migration.**
 
@@ -2267,16 +2421,25 @@ grant execute on function public.get_dashboard_snapshot(timestamptz) to authenti
 commit;
 ```
 
-- [ ] **Step 3: Review the generated SQL before any database execution.**
+- [ ] **Step 3: Review the generated SQL, then prove the same RED probe GREEN locally.**
 
-Run only static/local checks:
+Run only static/local checks first:
 
 ```bash
 git diff --check
 git diff -- supabase/migrations/0013_etapa3_security_audit.sql
 ```
 
-Expected: no edits to `0001`–`0012`; all `security definer` functions created here have `set search_path = ''`; all objects are `public.`-qualified; all client writes to financial/history/audit tables are revoked; all private audit reads remain owner-scoped; metadata keys are allowlisted and capped; audit writer has no client EXECUTE; mandatory trigger exceptions are not caught.
+Expected static result: no edits to `0001`–`0012`; all `security definer` functions created here have `set search_path = ''`; all objects are `public.`-qualified; all client writes to financial/history/audit tables are revoked; all private audit reads remain owner-scoped; metadata keys are allowlisted and capped; audit writer has no client EXECUTE; mandatory trigger exceptions are not caught.
+
+When a disposable local database is available, apply only the new migration and rerun the exact Step 1 probe:
+
+```bash
+psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0013_etapa3_security_audit.sql
+psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_security_red.sql
+```
+
+Expected GREEN: the second command exits zero, proving that `audit_events`, the canonical writer, the append-only trigger and the invoker diagnostic adapter now exist. Record both fresh outputs. If no disposable database is available, leave this runtime evidence `pendente`; do not apply remotely. Task 4 complements this RED/GREEN probe with full behavioral coverage.
 
 - [ ] **Step 4: Verify catalog invariants with a read-only query prepared for manual execution.**
 
@@ -2325,14 +2488,14 @@ return jsonb_build_object('inserted', v_inserted, 'audit_event_id', v_audit_id);
 
 `v_hash` is the validated 64-character SHA-256 package hash and `v_restore_id` is the UUID generated by the validated restore transaction. `ber.restore = 'on'` must surround only the trusted insert loop, and the generic trigger must suppress duplicate events while that setting is on. The RPC may return `audit_event_id` as an optional extra; `src/services/backupService.ts` and `src/types/backup.ts` must accept success without requiring it. The writer raises on failure, so restore and audit commit or roll back together. If any detail differs, stop and have WP4's owner correct WP4/`0012`; this task creates only `0013` and never edits `0012`.
 
-- [ ] **Step 6: Commit the migration only after SQL review.**
+- [ ] **Step 6: Review and defer the migration commit.**
 
 ```bash
-git add supabase/migrations/0013_etapa3_security_audit.sql
-git commit -m "feat: adicionar seguranca auditoria e integridade"
+git diff --check -- supabase/migrations/0013_etapa3_security_audit.sql supabase/tests/etapa3_security_red.sql
+git status --short
 ```
 
-Do not apply this migration remotely as part of this commit. Database execution is Task 6 and remains externally dependent without authorization.
+Do not commit or apply this migration remotely in this task. Database execution is Task 6 and remains externally dependent without authorization; Task 11 owns the single final integrated commit.
 
 ---
 
@@ -2341,8 +2504,9 @@ Do not apply this migration remotely as part of this commit. Database execution 
 **Files:**
 
 - Create: `supabase/tests/etapa3_security.sql`.
-- Read/run but do not edit: `supabase/tests/etapa3_backup.sql` (canonical WP4 diagnostic matrix).
-- Do not edit `0010`–`0012`, the WP4 audit test or the two-owner manual checklist owned by Task 6.
+- Read/run but do not edit: `supabase/tests/etapa3_backup.sql` (canonical WP4 diagnostic/CSV-parity matrix).
+- Read/run but do not edit: `supabase/tests/etapa3_settings_audit.sql` (canonical WP4 settings audit suite).
+- Do not edit `0010`–`0012`, the WP4 audit tests or the two-owner manual checklist owned by Task 6.
 
 **Interfaces:**
 
@@ -2382,6 +2546,8 @@ declare
   v_event uuid;
   v_metadata jsonb;
   v_bad_metadata jsonb;
+  v_boundary_metadata jsonb;
+  v_padding integer;
   v_today timestamptz;
   v_activity_at timestamptz;
   v_package_timestamp timestamptz := '2001-02-03T04:05:06Z';
@@ -2554,6 +2720,48 @@ begin
     end;
   end loop;
 
+  -- Metadata boundary: find an exact 2048-byte JSONB value, prove the table
+  -- accepts it, rejects 2049 bytes, and prove the writer returns 22023 first.
+  for v_padding in select pg_catalog.generate_series(1, 4096) loop
+    v_boundary_metadata := pg_catalog.jsonb_build_object('padding', pg_catalog.repeat('x', v_padding));
+    if pg_catalog.pg_column_size(v_boundary_metadata) = 2048 then exit; end if;
+  end loop;
+  if pg_catalog.pg_column_size(v_boundary_metadata) <> 2048 then
+    raise exception 'nao foi possivel construir metadata com exatamente 2048 bytes.';
+  end if;
+  insert into public.audit_events (owner_id, actor_id, action, entity_type, entity_id, metadata)
+  values (v_owner_a, v_owner_a, 'lead.metadata_boundary', 'leads', v_lead_a1::text, v_boundary_metadata)
+  returning id into v_event;
+  if v_event is null then raise exception 'metadata de 2048 bytes foi rejeitada pela tabela.'; end if;
+
+  v_bad_metadata := pg_catalog.jsonb_build_object('padding', pg_catalog.repeat('x', v_padding + 1));
+  if pg_catalog.pg_column_size(v_bad_metadata) <> 2049 then
+    raise exception 'fixture de 2049 bytes nao tem o tamanho esperado.';
+  end if;
+  begin
+    insert into public.audit_events (owner_id, actor_id, action, entity_type, entity_id, metadata)
+    values (v_owner_a, v_owner_a, 'lead.metadata_boundary', 'leads', v_lead_a1::text, v_bad_metadata);
+    raise exception 'metadata de 2049 bytes foi aceita pela tabela.';
+  exception when check_violation then
+    if sqlerrm not like 'audit_events_metadata_size_check%' then raise; end if;
+  end;
+  begin
+    perform public.write_audit_event(
+      v_owner_a, v_owner_a, 'lead.metadata_boundary', 'leads', v_lead_a1::text, v_bad_metadata
+    );
+    raise exception 'writer aceitou metadata de 2049 bytes.';
+  exception when invalid_parameter_value then
+    if sqlerrm not like 'AUDIT_PAYLOAD_INVALID%' then raise; end if;
+  end;
+  begin
+    perform public.write_audit_event(
+      v_owner_a, v_owner_a, 'lead.metadata_boundary', 'leads', v_lead_a1::text, v_boundary_metadata
+    );
+    raise exception 'writer aceitou chave fora da allowlist no limite de 2048 bytes.';
+  exception when invalid_parameter_value then
+    if sqlerrm not like 'AUDIT_METADATA_KEY_OR_TYPE_DENIED%' then raise; end if;
+  end;
+
   begin
     update public.leads set owner_id = v_owner_b where id = v_lead_a1;
     raise exception 'owner_id foi alterado.';
@@ -2697,14 +2905,19 @@ begin
     raise exception 'listByLead paginado saltou ou repetiu follow-up.';
   end if;
 
+  select count(*) into v_count from public.lead_activities where lead_id = v_lead_a1;
+  if v_count <> 4 then
+    raise exception 'esperadas 4 atividades (inicial, automatica, A2 e A3), encontradas %.', v_count;
+  end if;
+
   v_page_1 := public.list_lead_activities_cursor(v_lead_a1, null, null, 2);
   v_cursor := v_page_1 -> 'nextCursor';
   v_page_2 := public.list_lead_activities_cursor(v_lead_a1, (v_cursor ->> 'at')::timestamptz, (v_cursor ->> 'id')::uuid, 2);
   if (v_page_1 -> 'hasMore') <> 'true'::jsonb or (v_page_2 -> 'hasMore') <> 'false'::jsonb
-     or jsonb_array_length(v_page_1 -> 'items') <> 2 or jsonb_array_length(v_page_2 -> 'items') <> 1
+     or jsonb_array_length(v_page_1 -> 'items') <> 2 or jsonb_array_length(v_page_2 -> 'items') <> 2
      or (v_cursor ->> 'at') <> (v_page_1 -> 'items' -> 1 ->> 'created_at')
      or (v_cursor ->> 'id') <> (v_page_1 -> 'items' -> 1 ->> 'id') then
-    raise exception 'pagina de atividades nao desambiguou empate por id.';
+    raise exception 'pagina de atividades nao desambiguou empate por id ou dividiu 4 itens em 2 + 2.';
   end if;
   if (v_page_1 -> 'items' -> 0 ->> 'id') = (v_page_2 -> 'items' -> 0 ->> 'id') then
     raise exception 'pagina de atividades repetiu registro no empate.';
@@ -2923,23 +3136,26 @@ fi
 test "$(grep -c '^rollback;' supabase/tests/etapa3_security.sql)" -eq 1
 ```
 
-Expected: no nonexistent fixture UUID, exactly one terminal `rollback;`, generated synthetic users/IDs, dynamic São Paulo date arithmetic, the exact 16-key metadata fixture, textual backup entity ID, separate row/statement trigger definitions, three cursor pages plus exact/limit+1/tie/invalid-cursor cases, restore timestamp and duplicate-audit guards, owner-level UPDATE/DELETE/TRUNCATE probes preserving the original row, forced audit rollback, and a representative diagnostic fixture that proves adapter equivalence plus two-owner isolation. The complete diagnostic category matrix remains owned by `supabase/tests/etapa3_backup.sql`; this file does not duplicate or claim that matrix. Constraint changes exist only inside the rolled-back diagnostic transaction. This is a static check only.
+Expected: no nonexistent fixture UUID, exactly one terminal `rollback;`, generated synthetic users/IDs, dynamic São Paulo date arithmetic, the exact 16-key metadata fixture, the 2048/2049-byte boundary with SQLSTATE `22023`, textual backup entity ID, separate row/statement trigger definitions, three cursor pages plus exact/limit+1/tie/invalid-cursor cases, four activities split 2 + 2, restore timestamp and duplicate-audit guards, owner-level UPDATE/DELETE/TRUNCATE probes preserving the original row, forced audit rollback, and a representative diagnostic fixture that proves adapter equivalence plus two-owner isolation. The complete diagnostic category matrix and CSV TypeScript/SQL parity vectors remain owned by `supabase/tests/etapa3_backup.sql`; the one-event-per-settings-operation and zero-manual-`settings.updated` assertions remain owned by `supabase/tests/etapa3_settings_audit.sql`. This file does not duplicate or claim those suites. Constraint changes exist only inside the rolled-back diagnostic transaction. This is a static check only.
 
 - [ ] **Step 3: Run locally only when a disposable database is available.**
 
 ```bash
 psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_backup.sql
+psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings_audit.sql
 psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_security.sql
 ```
 
-Expected: the canonical WP4 suite passes first and proves the complete diagnostic matrix, including `invalid.refund_allocation`; the security suite then passes its audit, cursor, adapter-equivalence and two-owner assertions. Each file ends with `rollback;` and leaves no test data. These synthetic transactions do not prove real Supabase Auth/RLS runtime behavior; Task 6 requires two actual authenticated owners for that classification. Never put `TEST_DATABASE_URL` in CI or a public workflow.
+Expected: the canonical WP4 suite passes first and proves the complete diagnostic matrix, including `invalid.refund_allocation`, plus the shared CSV vectors against `backup_csv_cell`; the canonical settings audit suite then proves exactly one trigger-generated `user_settings.created` and one `user_settings.updated` for the two save operations, exactly two `user_settings` events total, and zero manual `settings.updated` events. The security suite then passes its audit, metadata-boundary, cursor, adapter-equivalence and two-owner assertions. Each file ends with `rollback;` and leaves no test data. These synthetic transactions do not prove real Supabase Auth/RLS runtime behavior; Task 6 requires two actual authenticated owners for that classification. Never put `TEST_DATABASE_URL` in CI or a public workflow.
 
-- [ ] **Step 4: Commit the test.**
+- [ ] **Step 4: Verify and defer the test commit.**
 
 ```bash
-git add supabase/tests/etapa3_security.sql
-git commit -m "test: provar auditoria append-only e isolamento sintetico"
+git diff --check -- supabase/tests/etapa3_security.sql
+git status --short
 ```
+
+Do not commit in this task; Task 11 owns the single final integrated commit.
 
 ---
 
@@ -2950,7 +3166,7 @@ git commit -m "test: provar auditoria append-only e isolamento sintetico"
 - Modify: `src/services/backupService.ts`
 - Modify: `src/services/backupService.test.ts`
 - Modify: `src/types/backup.ts`
-- Modify: `src/pages/BackupPage.tsx` only to filter zero-count checks from the problem list.
+- Modify: `src/pages/BackupPage.tsx` only as a scoped hardening patch to the page created by WP4: filter zero-count checks and keep optional audit rendering null-safe. Do not recreate or replace the page.
 - Test: `src/pages/BackupPage.test.tsx`
 - Do not create `integrityService.ts`, `IntegrityDiagnostics.tsx` or a second diagnostics UI.
 
@@ -2981,7 +3197,7 @@ export interface BackupDiagnostics {
 
 export interface RestoreResult {
   inserted: Record<string, number>
-  auditEventId?: string
+  auditEventId?: string | null
 }
 
 getDiagnostics(): Promise<BackupDiagnostics>
@@ -3041,7 +3257,7 @@ it('aceita restore sem audit_event_id e preserva um UUID opcional valido', async
   await expect(restoreBackup(pkg, previewHash)).resolves.toEqual({ inserted: { leads: 1 }, auditEventId: auditId })
 
   rpc.mockResolvedValueOnce({ data: { inserted: { leads: 1 }, audit_event_id: null }, error: null })
-  await expect(restoreBackup(pkg, previewHash)).resolves.toEqual({ inserted: { leads: 1 } })
+  await expect(restoreBackup(pkg, previewHash)).resolves.toEqual({ inserted: { leads: 1 }, auditEventId: null })
 })
 
 it('rejeita inserted invalido e audit_event_id divergente no restore', async () => {
@@ -3069,7 +3285,7 @@ In `src/types/backup.ts`, replace the required audit field with the optional con
 ```ts
 export interface RestoreResult {
   inserted: Record<string, number>
-  auditEventId?: string
+  auditEventId?: string | null
 }
 ```
 
@@ -3097,7 +3313,7 @@ export async function restoreBackup(pkg: BackupPackage, previewHash: string): Pr
   if (!validInserted || !validAuditId) throw new Error('Resposta de restore inválida.')
   return {
     inserted: inserted as Record<string, number>,
-    ...(typeof auditId === 'string' ? { auditEventId: auditId } : {}),
+    ...(typeof auditId === 'string' ? { auditEventId: auditId } : auditId === null ? { auditEventId: null } : {}),
   }
 }
 
@@ -3143,6 +3359,22 @@ it('nao apresenta check zero como problema e preserva amostras textuais do check
   expect(screen.getByText('Amostras: leads').textContent).toBe('Amostras: leads')
   expect(screen.queryByText(/^invalid\.maps_url/)).toBeNull()
 })
+
+it.each([undefined, null])('preserva o sucesso sem renderizar auditoria ausente (%s)', async (auditEventId) => {
+  mocks.restoreBackup.mockResolvedValue({ inserted: { leads: 2 }, auditEventId })
+  render(<BackupPage />)
+  chooseFile()
+  await screen.findByText('2 nova(s), 1 idêntica(s), 0 conflito(s).')
+  fireEvent.click(screen.getByRole('checkbox', { name: /Confirmo que a prévia não contém conflitos/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar restore' }))
+
+  const message = (await screen.findByRole('status')).textContent ?? ''
+  expect(message).toContain('2 linha(s) inserida(s)')
+  expect(message).toContain('Conflitos não foram sobrescritos.')
+  expect(message).not.toContain('Auditoria:')
+  expect(message).not.toContain('undefined')
+  expect(message).not.toContain('null')
+})
 ```
 
 Run:
@@ -3151,7 +3383,7 @@ Run:
 npm test -- --maxWorkers=2 src/pages/BackupPage.test.tsx
 ```
 
-Expected RED: the WP4 page still renders every check, including `invalid.maps_url` with count zero.
+Expected RED before Step 5: the WP4 page still renders every check, including `invalid.maps_url` with count zero. The absent/null audit regression is expected to remain GREEN because WP4 already owns the null-safe message; Step 5 verifies that contract explicitly.
 
 - [ ] **Step 5: Filter zero-count checks in the existing page and verify GREEN.**
 
@@ -3167,7 +3399,16 @@ with:
 {diagnostics.checks.filter((check) => check.count > 0).map((check) => (
 ```
 
-Keep the service payload unchanged: zero-count checks remain available to `BackupDiagnostics` consumers and are not deleted or rewritten. Run:
+Keep the service payload unchanged: zero-count checks remain available to `BackupDiagnostics` consumers and are not deleted or rewritten.
+
+`BackupPage.tsx` is WP4-owned; WP5 only hardens it. Verify that the restore-success handler contains exactly this null-safe message construction, replacing the older unconditional interpolation only if it differs:
+
+```tsx
+const auditMessage = result.auditEventId ? ` Auditoria: ${result.auditEventId}.` : ''
+setMessage(`${sumInserted(result.inserted)} linha(s) inserida(s). Conflitos não foram sobrescritos.${auditMessage}`)
+```
+
+The absent/null regression above must pass against this expression; it is a reconciliation check, not a request to recreate the WP4 page. Run:
 
 ```bash
 npm test -- --maxWorkers=2 src/services/backupService.test.ts src/pages/BackupPage.test.tsx
@@ -3175,13 +3416,14 @@ npm test -- --maxWorkers=2 src/services/backupService.test.ts src/pages/BackupPa
 
 Expected GREEN: service contract tests pass, the positive check renders with its code/severity/textual sample, and the zero-count check is absent from the problem list.
 
-- [ ] **Step 6: Commit the scoped reconciliation.**
+- [ ] **Step 6: Verify and defer the scoped commit.**
 
 ```bash
 git diff --check
-git add src/services/backupService.ts src/services/backupService.test.ts src/types/backup.ts src/pages/BackupPage.tsx src/pages/BackupPage.test.tsx
-git commit -m "fix: alinhar diagnostico e resultado opcional de auditoria"
+git status --short
 ```
+
+Do not commit in this task; Task 11 owns the single final integrated commit.
 
 ---
 
@@ -3295,12 +3537,14 @@ Expected static plan: indexes are usable for owner/status/date/tie-break access;
 - If migrations were not applied remotely: migration/RLS/persistence are `dependententes de configuração externa` in the final report; never `concluída/testada`.
 - If any cross-owner read/write succeeds: stop, classify security as Bloqueio Crítico and do not declare finalization.
 
-- [ ] **Step 5: Commit the probe.**
+- [ ] **Step 5: Verify and defer the probe commit.**
 
 ```bash
-git add supabase/tests/etapa3_two_owners_manual.sql
-git commit -m "test: preparar prova runtime com dois proprietarios"
+git diff --check -- supabase/tests/etapa3_two_owners_manual.sql
+git status --short
 ```
+
+Do not commit in this task; Task 11 owns the single final integrated commit.
 
 ---
 
@@ -3613,79 +3857,448 @@ export function DashboardCharts({ byMonth, byNiche, byStatus, byPriority, funnel
 }
 ```
 
-- [ ] **Step 4: Rewire DashboardPage to the snapshot and lazy chart chunk.**
+- [ ] **Step 4: Replace DashboardPage with the snapshot consumer and lazy chart boundary.**
 
-In `src/pages/DashboardPage.tsx`:
-
-1. Replace the React import with `import { lazy, Suspense, useEffect, useRef, useState } from 'react'`; `useMemo` is no longer needed.
-2. Remove the Recharts and `ChartCard` imports, `computeIndicators`, `conversionFunnel`, `countBy`, `leadsByMonth`, `DASHBOARD_LEAD_WINDOW`, `AXIS`, `GRID`, `TOOLTIP_STYLE`, `PRIORITY_COLORS`, `PENDING_LIMIT`, `ACTIVITY_LIMIT`, `STATUS_CHANGE_LIMIT`, `UNKNOWN_LEAD_NAME`, the `now` state, its interval effect, the load-success `setNow(Date.now())`, the `leadNameById` memo and every `data.leads`/`data.followups`/`data.convertedCount` reference.
-3. Add:
-
-```ts
-const DashboardCharts = lazy(() => import('../components/dashboard/DashboardCharts').then((module) => ({ default: module.DashboardCharts })))
-```
-
-4. Replace indicator/chart/pending derivation with:
-
-```ts
-const indicators = data?.indicators ?? null
-const charts = data
-const pendingFollowups = data?.pendingFollowups ?? []
-const activities = data?.recentActivities ?? []
-const statusChanges = data?.recentStatusChanges ?? []
-```
-
-5. Replace `data.leads.length === DASHBOARD_LEAD_WINDOW` and `windowNote` with no sample-window warning. Server totals are exact for the authenticated owner.
-6. Replace `hasAnyData` with:
-
-```ts
-const hasAnyData = data.indicators.totalLeads > 0
-  || data.indicators.convertidos > 0
-  || data.indicators.followupsPendentes > 0
-  || data.recentActivities.length > 0
-  || data.recentStatusChanges.length > 0
-  || data.recentLeads.length > 0
-```
-
-7. Replace the entire chart grid plus the separate `Próximos follow-ups` Card grid break with:
+Replace `src/pages/DashboardPage.tsx` completely with the following executable content. It keeps the existing quick links, empty state, recent panels, accessibility, refresh/scope race guards and presentation clock; all indicators and chart rows come from the server snapshot.
 
 ```tsx
-<Suspense fallback={<p role="status" className="text-sm text-muted">Carregando gráficos…</p>}>
-  <DashboardCharts
-    byMonth={charts.byMonth}
-    byNiche={charts.byNiche}
-    byStatus={charts.byStatus}
-    byPriority={charts.byPriority}
-    funnel={charts.funnel}
-  />
-</Suspense>
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import {
+  AlertTriangle, CalendarClock, CheckCircle2, FolderKanban, Handshake,
+  MessageSquare, Plus, RefreshCw, Target, TrendingUp, UserPlus, Users,
+} from 'lucide-react'
+import { getDashboardData, type DashboardData } from '../services/dashboardService'
+import { useAuth } from '../hooks/useAuth'
+import { toPublicErrorMessage } from '../lib/publicError'
+import { ACTIVITY_LABELS } from '../types/activity'
+import { formatDateTime } from '../lib/format'
+import { Button } from '../components/ui/Button'
+import { Card } from '../components/ui/Card'
+import { EmptyState } from '../components/ui/EmptyState'
+import { Skeleton } from '../components/ui/Skeleton'
+import { IndicatorCard } from '../components/dashboard/IndicatorCard'
+import { cn } from '../utils/cn'
 
-<Card title="Próximos follow-ups" dot="lime">
-  {pendingFollowups.length === 0 ? (
-    <p className="text-sm text-muted">Nenhum follow-up pendente.</p>
-  ) : (
-    <ul className="flex flex-col gap-2" aria-label="Próximos follow-ups">
-      {pendingFollowups.map((followup) => {
-        const overdue = new Date(followup.due_at).getTime() < new Date(data.generatedAt).getTime()
-        return (
-          <li key={followup.id}>
-            <Link to={`/leads/${followup.lead_id}`} className={cn(ROW_BASE, overdue ? 'border-danger/40 bg-danger/5' : 'border-line bg-elevated')}>
-              <span className="min-w-0 truncate text-ink">{followup.leadName}</span>
-              <time dateTime={followup.due_at} className={cn('shrink-0 text-xs', overdue ? 'font-medium text-danger' : 'text-muted')}>
-                {formatDateTime(followup.due_at)} {overdue && '· atrasado'}
-              </time>
+const DashboardCharts = lazy(() => import('../components/dashboard/DashboardCharts').then((module) => ({ default: module.DashboardCharts })))
+
+// Ação rápida é navegação, não botão: `<a>` com classes de botão em vez de `<button>` dentro do
+// `Link` (o kit compartilhado não tem API `asChild`).
+const ACTION_BASE = 'inline-flex h-10 items-center justify-center gap-2 rounded-xl px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+const ACTION_VARIANTS = {
+  mint: 'bg-mint text-bg hover:bg-mint/85',
+  outline: 'border border-line bg-surface text-ink hover:bg-elevated',
+}
+const actionClass = (variant: keyof typeof ACTION_VARIANTS) => cn(ACTION_BASE, ACTION_VARIANTS[variant])
+
+const ROW_BASE = 'flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-sm transition-colors hover:bg-line'
+
+export function DashboardPage() {
+  const { user } = useAuth()
+  // ProtectedRoute garante o usuário autenticado; o id é a chave estável do escopo.
+  const scopeKey = user!.id
+  const [snapshot, setSnapshot] = useState<{ scopeKey: string; value: DashboardData } | null>(null)
+  const [loadingState, setLoadingState] = useState({ scopeKey, value: true })
+  const [loadError, setLoadError] = useState<{ scopeKey: string; message: string } | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const lastLoadedScopeRef = useRef<string | null>(null)
+  // O relógio atualiza somente a apresentação de atraso. KPIs e gráficos permanecem no snapshot
+  // recebido; uma atualização explícita consulta novos agregados no servidor.
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  // A carga inteira é uma consulta só; resposta atrasada de uma recarga anterior é descartada em
+  // vez de sobrescrever a mais nova.
+  useEffect(() => {
+    let active = true
+    void getDashboardData().then(
+      (result) => {
+        if (!active) return
+        setSnapshot({ scopeKey, value: result })
+        lastLoadedScopeRef.current = scopeKey
+        // Uma carga lenta não pode nascer com o relógio do início da requisição.
+        setNow(Date.now())
+        setLoadError(null)
+        setLoadingState({ scopeKey, value: false })
+      },
+      (cause: unknown) => {
+        if (!active) return
+        if (lastLoadedScopeRef.current !== scopeKey) setSnapshot(null)
+        setLoadError({
+          scopeKey,
+          message: toPublicErrorMessage(cause, 'Erro ao carregar dashboard.'),
+        })
+        setLoadingState({ scopeKey, value: false })
+      },
+    )
+    return () => { active = false }
+  }, [reloadKey, scopeKey])
+
+  const reload = () => {
+    setLoadingState({ scopeKey, value: true })
+    setLoadError(null)
+    setReloadKey((key) => key + 1)
+  }
+
+  const loading = loadingState.scopeKey === scopeKey ? loadingState.value : true
+  const data = snapshot?.scopeKey === scopeKey ? snapshot.value : null
+  const error = loadError?.scopeKey === scopeKey ? loadError.message : null
+  const indicators = data?.indicators ?? null
+
+  if (loading && !data) {
+    return (
+      <div className="flex flex-col gap-5">
+        <span role="status" className="sr-only">Carregando dashboard…</span>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="font-display text-xl font-bold text-ink">Dashboard</h1>
+          <Button variant="outline" onClick={reload}><RefreshCw className="h-4 w-4" /> Atualizar</Button>
+        </div>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+          {Array.from({ length: 10 }, (_, index) => <Skeleton key={index} className="h-24" />)}
+        </div>
+      </div>
+    )
+  }
+
+  if ((error && !data) || !data || !indicators) {
+    return (
+      <Card className="border-danger/40" role="alert">
+        <p className="text-sm text-danger">{error ?? 'Erro ao carregar dashboard.'}</p>
+        <Button variant="outline" className="mt-3" onClick={reload}>Tentar novamente</Button>
+      </Card>
+    )
+  }
+
+  const hasAnyData = data.indicators.totalLeads > 0
+    || data.indicators.convertidos > 0
+    || data.indicators.followupsPendentes > 0
+    || data.recentActivities.length > 0
+    || data.recentStatusChanges.length > 0
+    || data.recentLeads.length > 0
+
+  return (
+    <div className="flex flex-col gap-5">
+      {error && (
+        <Card className="border-danger/40" role="alert">
+          <p className="text-sm text-danger">
+            Não foi possível atualizar. Exibindo o último snapshot carregado: {error}
+          </p>
+          <Button variant="outline" className="mt-3" onClick={reload}>Tentar novamente</Button>
+        </Card>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl font-bold text-ink">Dashboard</h1>
+          <p className="text-sm text-muted">Visão geral da sua prospecção — dados reais do Supabase</p>
+        </div>
+        <Button variant="outline" onClick={reload}><RefreshCw className="h-4 w-4" /> Atualizar</Button>
+      </div>
+
+      <nav aria-label="Ações rápidas" className="flex flex-wrap gap-2">
+        <Link to="/leads/novo" className={actionClass('mint')}><Plus className="h-4 w-4" /> Novo lead</Link>
+        <Link to="/oportunidades" className={actionClass('outline')}><Target className="h-4 w-4" /> Ver oportunidades</Link>
+        <Link to="/pipeline" className={actionClass('outline')}><FolderKanban className="h-4 w-4" /> Abrir pipeline</Link>
+        <Link to="/followups" className={actionClass('outline')}><CalendarClock className="h-4 w-4" /> Ver follow-ups</Link>
+      </nav>
+
+      {!hasAnyData ? (
+        <EmptyState
+          icon={Users}
+          title="Seu CRM está pronto para começar"
+          description="Cadastre o primeiro estabelecimento para ver indicadores, gráficos e oportunidades em tempo real. Nenhum dado fictício é exibido aqui."
+          action={
+            <Link to="/leads/novo" className={actionClass('mint')}>
+              <Plus className="h-4 w-4" /> Cadastrar primeiro lead
             </Link>
-          </li>
-        )
-      })}
-    </ul>
-  )}
-</Card>
+          }
+        />
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+            <IndicatorCard label="Total de leads" value={indicators.totalLeads} icon={Users} />
+            <IndicatorCard label="Novos" value={indicators.novos} icon={UserPlus} tone="accent" />
+            <IndicatorCard label="Contatados" value={indicators.contatados} icon={MessageSquare} tone="accent" />
+            <IndicatorCard label="Interessados" value={indicators.interessados} icon={TrendingUp} tone="primary" />
+            <IndicatorCard label="Em negociação" value={indicators.negociando} icon={Handshake} tone="primary" />
+            <IndicatorCard label="Convertidos" value={indicators.convertidos} icon={CheckCircle2} tone="primary" />
+            <IndicatorCard label="Oportunidades" value={indicators.totalOportunidades} icon={Target} tone="lime" />
+            <IndicatorCard label="Alta prioridade" value={indicators.altaPrioridade} icon={AlertTriangle} tone="pink" />
+            <IndicatorCard label="Follow-ups pendentes" value={indicators.followupsPendentes} icon={CalendarClock} tone="lime" />
+            <IndicatorCard label="Follow-ups atrasados" value={indicators.followupsAtrasados} icon={AlertTriangle} tone="danger" />
+          </div>
+
+          <Suspense fallback={<p role="status" className="text-sm text-muted">Carregando gráficos…</p>}>
+            <DashboardCharts
+              byMonth={data.byMonth}
+              byNiche={data.byNiche}
+              byStatus={data.byStatus}
+              byPriority={data.byPriority}
+              funnel={data.funnel}
+            />
+          </Suspense>
+
+          <Card title="Próximos follow-ups" dot="lime">
+            {data.pendingFollowups.length === 0 ? (
+              <p className="text-sm text-muted">
+                Nenhum follow-up pendente.{' '}
+                <Link to="/followups" className="font-medium text-primary hover:underline">
+                  Agende um contato
+                </Link>{' '}
+                pela página de Follow-ups ou pela ficha do lead.
+              </p>
+            ) : (
+              <ul className="flex flex-col gap-2" aria-label="Próximos follow-ups">
+                {data.pendingFollowups.map((followup) => {
+                  const overdue = new Date(followup.due_at).getTime() < now
+                  return (
+                    <li key={followup.id}>
+                      <Link
+                        to={`/leads/${followup.lead_id}`}
+                        className={cn(ROW_BASE, overdue ? 'border-danger/40 bg-danger/5' : 'border-line bg-elevated')}
+                      >
+                        <span className="min-w-0 truncate text-ink">{followup.leadName}</span>
+                        <time
+                          dateTime={followup.due_at}
+                          className={cn('shrink-0 text-xs', overdue ? 'font-medium text-danger' : 'text-muted')}
+                        >
+                          {formatDateTime(followup.due_at)} {overdue && '· atrasado'}
+                        </time>
+                      </Link>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </Card>
+
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+            <Card title="Últimos leads cadastrados" dot="mint">
+              {data.recentLeads.length === 0 ? (
+                <p className="text-sm text-muted">Nenhum lead recente carregado.</p>
+              ) : (
+                <ul className="flex flex-col gap-2" aria-label="Últimos leads cadastrados">
+                  {data.recentLeads.map((lead) => (
+                    <li key={lead.id}>
+                      <Link to={`/leads/${lead.id}`} className={cn(ROW_BASE, 'border-line bg-elevated')}>
+                        <span className="min-w-0 truncate text-ink">{lead.name}</span>
+                        <span className="shrink-0 text-xs text-muted">{formatDateTime(lead.created_at)}</span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+            <Card title="Atividades recentes" dot="pink">
+              {data.recentActivities.length === 0 ? (
+                <p className="text-sm text-muted">Nenhuma atividade recente carregada.</p>
+              ) : (
+                <ul className="flex flex-col gap-2" aria-label="Atividades recentes">
+                  {data.recentActivities.map((activity) => (
+                    <li key={activity.id} className="rounded-xl border border-line bg-elevated px-3 py-2.5 text-sm">
+                      <div className="flex items-center justify-between gap-3">
+                        <Link to={`/leads/${activity.lead_id}`} className="min-w-0 truncate font-medium text-ink hover:text-primary">
+                          {activity.leadName}
+                        </Link>
+                        <span className="shrink-0 text-xs text-muted">{formatDateTime(activity.created_at)}</span>
+                      </div>
+                      <p className="mt-0.5 break-words text-xs text-muted">
+                        {ACTIVITY_LABELS[activity.type]} — {activity.description}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+            <Card title="Mudanças de status recentes" dot="accent">
+              {data.recentStatusChanges.length === 0 ? (
+                <p className="text-sm text-muted">Nenhuma mudança de status recente carregada.</p>
+              ) : (
+                <ul className="flex flex-col gap-2" aria-label="Mudanças de status recentes">
+                  {data.recentStatusChanges.map((activity) => (
+                    <li key={activity.id} className="rounded-xl border border-line bg-elevated px-3 py-2.5 text-sm">
+                      <div className="flex items-center justify-between gap-3">
+                        <Link to={`/leads/${activity.lead_id}`} className="min-w-0 truncate font-medium text-ink hover:text-primary">
+                          {activity.leadName}
+                        </Link>
+                        <span className="shrink-0 text-xs text-muted">{formatDateTime(activity.created_at)}</span>
+                      </div>
+                      <p className="mt-0.5 break-words text-xs text-muted">{activity.description}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
 ```
 
-8. Keep the recent leads/activity/status cards, using `recentLeads` rows directly. The minute timer now only updates presentation time; a refresh gets fresh server counts. Existing refresh/race protection remains.
+Apply these literal test migrations in `src/pages/DashboardPage.test.tsx`; they retain the existing regression suite while moving fixture aggregation into a test-only adapter for the canonical pure math. Production code must not import `computeIndicators`, `conversionFunnel`, `countBy` or `leadsByMonth`.
 
-Update `DashboardPage.test.tsx` fixtures to the `DashboardData` shape above. Keep the Recharts mock; lazy loading means assertions use `findByTestId('chart')` and `waitFor`. Add a test where 2,000 leads are represented by `totalLeads: 2000`, the service is called once and no 1,000-row warning appears.
+Replace the service mock with:
+
+```ts
+vi.mock('../services/dashboardService', () => ({
+  getDashboardData: vi.fn(),
+}))
+```
+
+Add the test-only canonical math import after the `Followup` type import:
+
+```ts
+import { computeIndicators, conversionFunnel, countBy, leadsByMonth } from '../lib/dashboard'
+```
+
+Remove `const LEAD_WINDOW = 1000` and replace the fixture helper with:
+
+```ts
+type DashboardOverrides = Partial<DashboardData> & {
+  leads?: Lead[]
+  totalLeads?: number
+  convertedCount?: number
+  followups?: Followup[]
+}
+
+function dashboardData(overrides: DashboardOverrides = {}): DashboardData {
+  const {
+    leads = LEADS,
+    totalLeads = leads.length,
+    convertedCount = 0,
+    followups = FOLLOWUPS,
+    ...snapshotOverrides
+  } = overrides
+  const leadNameById = new Map(leads.map((lead) => [lead.id, lead.name]))
+  const pendingFollowups = followups
+    .filter((followup) => followup.status === 'pendente')
+    .sort((a, b) => new Date(a.due_at).getTime() - new Date(b.due_at).getTime())
+    .slice(0, 6)
+    .map((followup) => ({
+      ...followup,
+      leadName: leadNameById.get(followup.lead_id) ?? 'Lead fora da janela',
+    }))
+  const indicators = {
+    ...computeIndicators(leads, followups, convertedCount, NOW.getTime()),
+    totalLeads,
+  }
+  return {
+    generatedAt: NOW.toISOString(),
+    indicators,
+    byMonth: leadsByMonth(leads, NOW),
+    byNiche: countBy(leads, 'niche'),
+    byStatus: countBy(leads, 'status'),
+    byPriority: countBy(leads, 'priority'),
+    funnel: conversionFunnel(leads),
+    pendingFollowups,
+    recentActivities: ACTIVITIES.slice(0, 8),
+    recentStatusChanges: STATUS_CHANGES.slice(0, 5),
+    recentLeads: RECENT_LEADS,
+    ...snapshotOverrides,
+  }
+}
+
+function mockData(overrides: DashboardOverrides = {}) {
+  vi.mocked(getDashboardData).mockResolvedValue(dashboardData(overrides))
+}
+```
+
+Change `renderLoaded` and every `mockData`/`dashboardData` call-site type from `Partial<DashboardData>` to `DashboardOverrides`. Preload the lazy chart module in `settle()` so synchronous chart helpers remain deterministic:
+
+```ts
+async function settle() {
+  await import('../components/dashboard/DashboardCharts')
+  // A carga mockada resolve em microtarefas; sob `vi.useFakeTimers()` é assim que o `await load()`
+  // da página termina sem depender de relógio adiantado.
+  for (let i = 0; i < 8; i += 1) {
+    await act(async () => { await Promise.resolve() })
+  }
+}
+```
+
+Replace the obsolete lead-window describe block with:
+
+```ts
+describe('DashboardPage snapshot exato do servidor', () => {
+  it('mostra 2.000 leads e Convertidos global sem aviso de janela de 1.000 linhas', async () => {
+    const base = dashboardData()
+    await renderLoaded({
+      totalLeads: 2000,
+      indicators: { ...base.indicators, totalLeads: 2000, convertidos: 42 },
+      byMonth: [{ month: '11/26', total: 2000 }],
+    })
+
+    expect(indicatorValue('Total de leads')).toBe('2000')
+    expect(indicatorValue('Convertidos')).toBe('42')
+    expect(chartRows('Leads cadastrados ao longo do tempo')).toEqual([{ month: '11/26', total: 2000 }])
+    expect(screen.queryByText(/calculados sobre os 1000 leads/i)).toBeNull()
+    expect(document.body.textContent).not.toMatch(/mais recentes|há \d+ leads no total/i)
+    expect(getDashboardData).toHaveBeenCalledTimes(1)
+  })
+})
+```
+
+In `nonEmptySources`, replace the follow-up expectation with `'Lead fora da janela'`; in the ordered follow-up assertion replace `UNKNOWN_LEAD_NAME` at index 2 with `'Lead fora da janela'`. Replace the outside-window name test with:
+
+```ts
+it('usa o leadName fornecido pelo snapshot sem consultar uma janela local de leads', async () => {
+  await renderLoaded()
+
+  const row = followupRows()[2]
+  expect(rowName(row)).toBe('Lead fora da janela')
+  expect(row.getAttribute('href')).toBe('/leads/lead-fora-da-janela')
+  expect(row.textContent).not.toMatch(/removido|exclu/i)
+})
+```
+
+Replace the slow-load KPI expectation so it proves snapshot stability:
+
+```ts
+expect(indicatorValue('Follow-ups atrasados')).toBe('0')
+expect(followupRows()[0].querySelector('time')?.textContent).toContain('· atrasado')
+```
+
+Replace the two clock/month tests with:
+
+```ts
+it('atualiza somente o marcador de atraso quando um pendente vence sem refetchar o snapshot', async () => {
+  await renderLoaded({
+    followups: [makeFollowup({ id: 'fu-relogio', lead_id: 'lead-1', due_at: offset(HOUR - 1000) })],
+  })
+
+  expect(indicatorValue('Follow-ups atrasados')).toBe('0')
+  expect(followupRows()[0].querySelector('time')?.textContent).not.toContain('atrasado')
+
+  await act(async () => { vi.advanceTimersByTime(HOUR) })
+
+  expect(indicatorValue('Follow-ups atrasados')).toBe('0')
+  expect(followupRows()[0].querySelector('time')?.textContent).toContain('· atrasado')
+  expect(getDashboardData).toHaveBeenCalledTimes(1)
+})
+
+it('mantém os meses do snapshot quando o relógio atravessa a virada do mês', async () => {
+  await renderLoaded()
+  expect(chartRows('Leads cadastrados ao longo do tempo').map((row) => row.month)).toEqual([
+    '06/26', '07/26', '08/26', '09/26', '10/26', '11/26',
+  ])
+
+  vi.setSystemTime(new Date(2026, 11, 1, 0, 0, 0))
+  await act(async () => { vi.advanceTimersByTime(60_000) })
+
+  expect(chartRows('Leads cadastrados ao longo do tempo').map((row) => row.month)).toEqual([
+    '06/26', '07/26', '08/26', '09/26', '10/26', '11/26',
+  ])
+  expect(getDashboardData).toHaveBeenCalledTimes(1)
+})
+```
+
+Replace raw backend-error expectations for the temporary failure and user A/B failures with `'Erro ao carregar dashboard.'`, and assert the raw strings are absent. Keep the existing allowlisted connection-error assertion because that exact message is public in `src/lib/publicError.ts`.
 
 - [ ] **Step 5: Write failing tests for the page contract and both cursor services.**
 
@@ -4269,11 +4882,584 @@ describe('LeadFollowups cursor loading', () => {
 
 Run these tests before implementation; expected RED is the old unbounded service call or missing `Carregar mais`.
 
-Implement the UI as follows:
+Implement the UI with the following literal replacements.
 
-- `FollowUpsPage.tsx`: store `FollowupWithLeadName[]`, `cursor`, `hasMore`, `loadingMore`, `loadMoreError` and a row-request generation ref. Initial/tab/refresh load calls `listFollowupsPage(tab, null, 50)` and replaces all page state. `Carregar mais` captures the current tab/cursor/generation, calls `listFollowupsPage(tab, cursor, 50)`, ignores stale responses, appends IDs not already visible, then stores the returned cursor/`hasMore`. A failed append keeps rows, cursor and `hasMore`, sets only the public message `Não foi possível carregar mais follow-ups. Tente novamente.`, and retries the same cursor. Disable the button while loading; never use `.range()`. Render `followup.leadName` directly; retain the bounded lead query only for scheduling. Reset all cursor state on tab/refresh.
-- `LeadTimeline.tsx`: use `listActivitiesPage(leadId, null, 50)` for initial/refresh replacement and `listActivitiesPage(leadId, cursor, 50)` for append. Reuse the existing request/mounted guards so a late append cannot overwrite a refresh or another lead. Preserve rows/cursor on append failure and expose the public retry message `Não foi possível carregar mais atividades. Tente novamente.`. Show `Carregar mais` only while `hasMore`; show `Mostrando as atividades mais recentes` while more rows exist.
-- `LeadFollowups.tsx`: use `listByLeadPage` with the same replace/append state machine. Change `FollowupItem`'s `loadLatest` prop to `(followupId: string) => Promise<Followup | null>`; `validateLatest` calls `getFollowup(leadId, followupId)`, so validation remains exact and bounded even when the target is on a later page. Pass `loadingMore` as pending to row controls. Preserve rows/cursor on append failure and provide the same public retry message as `FollowUpsPage`.
+**`FollowUpsPage.tsx`**
+
+Replace the import block and name-window constants with:
+
+```ts
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { CalendarClock, Plus, RefreshCw } from 'lucide-react'
+import { listFollowupsPage, type FollowupCursor, type FollowupWithLeadName } from '../services/followupService'
+import { listLeads } from '../services/leadService'
+import type { FollowupList } from '../types/followup'
+import { toPublicErrorMessage } from '../lib/publicError'
+import { Button } from '../components/ui/Button'
+import { Card } from '../components/ui/Card'
+import { EmptyState } from '../components/ui/EmptyState'
+import { Select } from '../components/ui/Select'
+import { Skeleton } from '../components/ui/Skeleton'
+import { FollowupItem } from '../components/followups/FollowupItem'
+import { FollowupDialog } from '../components/leads/FollowupDialog'
+import { cn } from '../utils/cn'
+
+const TABS: Array<{ value: FollowupList; label: string }> = [
+  { value: 'today', label: 'Hoje' },
+  { value: 'upcoming', label: 'Futuros' },
+  { value: 'overdue', label: 'Atrasados' },
+  { value: 'done', label: 'Concluídos' },
+]
+
+// Consulta limitada usada somente pelo seletor de agendamento. Os nomes das linhas vêm do RPC.
+const LEAD_NAME_WINDOW = 1000
+```
+
+Replace the page state declarations through the clock effect with:
+
+```ts
+export function FollowUpsPage() {
+  const [tab, setTab] = useState<FollowupList>('today')
+  const [followups, setFollowups] = useState<FollowupWithLeadName[]>([])
+  const [cursor, setCursor] = useState<FollowupCursor | null>(null)
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
+  const [leads, setLeads] = useState<Array<{ id: string; name: string }>>([])
+  const [rowsLoading, setRowsLoading] = useState(true)
+  const [namesLoading, setNamesLoading] = useState(true)
+  const [rowsError, setRowsError] = useState<string | null>(null)
+  const [namesError, setNamesError] = useState<string | null>(null)
+  const [refreshKey, setRefreshKey] = useState(0)
+  const [namesKey, setNamesKey] = useState(0)
+  const [schedulingLeadId, setSchedulingLeadId] = useState('')
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+  const rowRequestRef = useRef(0)
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+```
+
+Replace the unbounded row-loading effect with:
+
+```ts
+useEffect(() => {
+  let active = true
+  const request = ++rowRequestRef.current
+  void listFollowupsPage(tab, null, 50).then(
+    (page) => {
+      if (!active || request !== rowRequestRef.current) return
+      setFollowups(page.items)
+      setCursor(page.nextCursor)
+      setHasMore(page.hasMore)
+      setLoadingMore(false)
+      setLoadMoreError(null)
+      setRowsError(null)
+      setRowsLoading(false)
+    },
+    (cause: unknown) => {
+      if (!active || request !== rowRequestRef.current) return
+      setFollowups([])
+      setCursor(null)
+      setHasMore(false)
+      setLoadingMore(false)
+      setLoadMoreError(null)
+      setRowsError(toPublicErrorMessage(cause, 'Erro ao carregar follow-ups.'))
+      setRowsLoading(false)
+    },
+  )
+  return () => { active = false }
+}, [tab, refreshKey])
+```
+
+In the existing lead-name effect, replace only the raw error assignment with:
+
+```ts
+setNamesError(toPublicErrorMessage(cause, 'Erro ao carregar os leads.'))
+```
+
+Replace `changeTab`, `reloadRows` and `reloadAll` with:
+
+```ts
+const resetCursorState = () => {
+  setCursor(null)
+  setHasMore(false)
+  setLoadingMore(false)
+  setLoadMoreError(null)
+}
+
+const changeTab = (next: FollowupList) => {
+  if (next === tab) return
+  rowRequestRef.current += 1
+  resetCursorState()
+  setTab(next)
+  setRowsLoading(true)
+  setRowsError(null)
+}
+
+// Também é o que uma conclusão/cancelamento pede: a linha muda de lista (sai de Hoje, entra
+// em Concluídos), então a aba é recarregada em vez de a linha ser remendada em memória.
+const reloadRows = () => {
+  rowRequestRef.current += 1
+  resetCursorState()
+  setRowsLoading(true)
+  setRowsError(null)
+  setRefreshKey((key) => key + 1)
+}
+
+// Recarga completa: o usuário pediu explicitamente para trazer tudo de novo.
+const reloadAll = () => {
+  reloadRows()
+  setNamesLoading(true)
+  setNamesError(null)
+  setNamesKey((key) => key + 1)
+}
+
+const loadMore = () => {
+  if (rowsLoading || namesLoading || loadingMore || !hasMore || cursor === null) return
+  const request = ++rowRequestRef.current
+  const requestedTab = tab
+  const requestedCursor = cursor
+  setLoadingMore(true)
+  setLoadMoreError(null)
+  void listFollowupsPage(requestedTab, requestedCursor, 50).then(
+    (page) => {
+      if (request !== rowRequestRef.current) return
+      setFollowups((current) => {
+        const seen = new Set(current.map((followup) => followup.id))
+        return [...current, ...page.items.filter((followup) => !seen.has(followup.id))]
+      })
+      setCursor(page.nextCursor)
+      setHasMore(page.hasMore)
+      setLoadingMore(false)
+    },
+    () => {
+      if (request !== rowRequestRef.current) return
+      setLoadingMore(false)
+      setLoadMoreError('Não foi possível carregar mais follow-ups. Tente novamente.')
+    },
+  )
+}
+```
+
+Replace the row rendering's `lead` prop with the server-provided name and disable row actions while an append is in flight:
+
+```tsx
+lead={{ name: followup.leadName, href: `/leads/${followup.lead_id}` }}
+pending={loadingMore}
+```
+
+Immediately after the row-list/empty-state conditional and before the scheduling dialog, insert:
+
+```tsx
+{loadMoreError && (
+  <Card className="border-danger/40" role="alert">
+    <p className="text-sm text-danger">{loadMoreError}</p>
+    <Button variant="outline" className="mt-3" onClick={loadMore}>Tentar novamente</Button>
+  </Card>
+)}
+{hasMore && !error && !loading && (
+  <Button variant="outline" onClick={loadMore} loading={loadingMore} disabled={loadingMore}>
+    Carregar mais
+  </Button>
+)}
+```
+
+**`LeadTimeline.tsx`**
+
+Replace the activity-service import and add the public-error import:
+
+```ts
+import { listActivitiesPage, type ActivityCursor } from '../../services/activityService'
+import { toPublicErrorMessage } from '../../lib/publicError'
+```
+
+Replace the state declarations with:
+
+```ts
+const [activities, setActivities] = useState<Activity[]>([])
+const [cursor, setCursor] = useState<ActivityCursor | null>(null)
+const [hasMore, setHasMore] = useState(false)
+const [loadingMore, setLoadingMore] = useState(false)
+const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
+const [loading, setLoading] = useState(true)
+const [refreshing, setRefreshing] = useState(false)
+const [error, setError] = useState<string | null>(null)
+const requestRef = useRef(0)
+const mountedRef = useRef(true)
+const hasLoadedRef = useRef(false)
+```
+
+Replace `loadActivities` with:
+
+```ts
+const loadActivities = useCallback(async (background: boolean) => {
+  if (!mountedRef.current) return
+  const request = ++requestRef.current
+  setRefreshing(background)
+  setLoadingMore(false)
+  setLoadMoreError(null)
+  setCursor(null)
+  setHasMore(false)
+  if (!background) {
+    setActivities([])
+    setLoading(true)
+    setError(null)
+  }
+
+  try {
+    const page = await listActivitiesPage(leadId, null, 50)
+    if (!mountedRef.current || request !== requestRef.current) return
+    hasLoadedRef.current = true
+    setActivities(page.items)
+    setCursor(page.nextCursor)
+    setHasMore(page.hasMore)
+    setError(null)
+  } catch (cause) {
+    if (!mountedRef.current || request !== requestRef.current) return
+    setError(toPublicErrorMessage(cause, 'Erro ao carregar histórico.'))
+  } finally {
+    if (mountedRef.current && request === requestRef.current) {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }
+}, [leadId])
+
+const loadMore = useCallback(async () => {
+  if (!mountedRef.current || loading || refreshing || loadingMore || !hasMore || cursor === null) return
+  const request = ++requestRef.current
+  const requestedCursor = cursor
+  setLoadingMore(true)
+  setLoadMoreError(null)
+  try {
+    const page = await listActivitiesPage(leadId, requestedCursor, 50)
+    if (!mountedRef.current || request !== requestRef.current) return
+    setActivities((current) => {
+      const seen = new Set(current.map((activity) => activity.id))
+      return [...current, ...page.items.filter((activity) => !seen.has(activity.id))]
+    })
+    setCursor(page.nextCursor)
+    setHasMore(page.hasMore)
+  } catch {
+    if (!mountedRef.current || request !== requestRef.current) return
+    setLoadMoreError('Não foi possível carregar mais atividades. Tente novamente.')
+  } finally {
+    if (mountedRef.current && request === requestRef.current) setLoadingMore(false)
+  }
+}, [cursor, hasMore, leadId, loading, loadingMore, refreshing])
+```
+
+Change the Card's `aria-busy` to `aria-busy={loading || refreshing || loadingMore}`. Immediately before the closing `</Card>`, insert:
+
+```tsx
+{loadMoreError && (
+  <div className="mt-3 rounded-xl border border-danger/40 bg-danger/5 p-4" role="alert">
+    <p className="text-sm font-medium text-danger">Não foi possível carregar mais atividades.</p>
+    <p className="mt-1 text-sm text-muted">{loadMoreError}</p>
+    <Button type="button" variant="outline" className="mt-3" onClick={() => void loadMore()} disabled={loadingMore}>
+      Tentar novamente
+    </Button>
+  </div>
+)}
+{hasMore && !loading && (
+  <div className="mt-3 flex flex-col items-start gap-2">
+    <p role="status" className="text-xs text-muted">Mostrando as atividades mais recentes</p>
+    <Button type="button" variant="outline" onClick={() => void loadMore()} loading={loadingMore} disabled={loadingMore}>
+      Carregar mais
+    </Button>
+  </div>
+)}
+```
+
+**`LeadFollowups.tsx`**
+
+Replace the service imports and add the public-error import:
+
+```ts
+import {
+  getFollowup, listByLeadPage, type FollowupCursor, type FollowupPage, type FollowupWithLeadName,
+} from '../../services/followupService'
+import type { Followup } from '../../types/followup'
+import { toPublicErrorMessage } from '../../lib/publicError'
+```
+
+Replace the load-state interface and initial state with:
+
+```ts
+interface FollowupsLoadState {
+  followups: FollowupWithLeadName[]
+  cursor: FollowupCursor | null
+  hasMore: boolean
+  loadingMore: boolean
+  loadMoreError: string | null
+  loaded: boolean
+  loading: boolean
+  refreshing: boolean
+  error: string | null
+}
+
+export function LeadFollowups(props: LeadFollowupsProps) {
+  return <LeadFollowupsContent key={props.leadId} {...props} />
+}
+
+function LeadFollowupsContent({ leadId, refreshKey, onChanged }: LeadFollowupsProps) {
+  const { toast } = useToast()
+  const [loadState, setLoadState] = useState<FollowupsLoadState>({
+    followups: [],
+    cursor: null,
+    hasMore: false,
+    loadingMore: false,
+    loadMoreError: null,
+    loaded: false,
+    loading: true,
+    refreshing: false,
+    error: null,
+  })
+  const [now, setNow] = useState(() => Date.now())
+  const requestRef = useRef(0)
+  const activeRef = useRef(true)
+  const lastRefreshKeyRef = useRef(refreshKey)
+  const isBusy = loadState.loading || loadState.refreshing || loadState.loadingMore
+```
+
+Replace the success/error/load/validation callbacks with:
+
+```ts
+const handleLoadSuccess = useCallback((request: number, page: FollowupPage): boolean => {
+  if (!activeRef.current || request !== requestRef.current) return false
+  setLoadState({
+    followups: page.items,
+    cursor: page.nextCursor,
+    hasMore: page.hasMore,
+    loadingMore: false,
+    loadMoreError: null,
+    loaded: true,
+    loading: false,
+    refreshing: false,
+    error: null,
+  })
+  return true
+}, [])
+
+const handleLoadError = useCallback((request: number, cause: unknown, background: boolean) => {
+  if (!activeRef.current || request !== requestRef.current) return
+  const message = toPublicErrorMessage(cause, 'Erro ao carregar follow-ups.')
+  setLoadState((current) => ({
+    ...current,
+    followups: background ? current.followups : [],
+    cursor: background ? current.cursor : null,
+    hasMore: background ? current.hasMore : false,
+    loadingMore: false,
+    loadMoreError: null,
+    loaded: background ? current.loaded : false,
+    loading: false,
+    refreshing: false,
+    error: message,
+  }))
+  toast(message, 'error')
+}, [toast])
+
+const load = useCallback(async (background = false): Promise<void> => {
+  if (!activeRef.current) return
+  const request = ++requestRef.current
+  setLoadState((current) => ({
+    ...current,
+    followups: background ? current.followups : [],
+    cursor: background ? current.cursor : null,
+    hasMore: background ? current.hasMore : false,
+    loadingMore: false,
+    loadMoreError: null,
+    loaded: background ? current.loaded : false,
+    loading: background ? current.loading || !current.loaded : true,
+    refreshing: background,
+    error: null,
+  }))
+
+  try {
+    const page = await listByLeadPage(leadId, null, 50)
+    handleLoadSuccess(request, page)
+  } catch (cause) {
+    handleLoadError(request, cause, background)
+  }
+}, [handleLoadError, handleLoadSuccess, leadId])
+
+// Validação exata e limitada antes de gravar; não lê nem invalida o histórico paginado.
+const validateLatest = useCallback(async (followupId: string): Promise<Followup | null> => {
+  if (!activeRef.current) return null
+  try {
+    return await getFollowup(leadId, followupId)
+  } catch (cause) {
+    if (activeRef.current) {
+      toast(toPublicErrorMessage(cause, 'Erro ao carregar follow-ups.'), 'error')
+    }
+    return null
+  }
+}, [leadId, toast])
+
+const loadMore = useCallback(async () => {
+  if (!activeRef.current || isBusy || !loadState.hasMore || loadState.cursor === null) return
+  const request = ++requestRef.current
+  const requestedCursor = loadState.cursor
+  setLoadState((current) => ({ ...current, loadingMore: true, loadMoreError: null }))
+  try {
+    const page = await listByLeadPage(leadId, requestedCursor, 50)
+    if (!activeRef.current || request !== requestRef.current) return
+    setLoadState((current) => {
+      const seen = new Set(current.followups.map((followup) => followup.id))
+      return {
+        ...current,
+        followups: [...current.followups, ...page.items.filter((followup) => !seen.has(followup.id))],
+        cursor: page.nextCursor,
+        hasMore: page.hasMore,
+        loadingMore: false,
+        loadMoreError: null,
+      }
+    })
+  } catch {
+    if (!activeRef.current || request !== requestRef.current) return
+    setLoadState((current) => ({
+      ...current,
+      loadingMore: false,
+      loadMoreError: 'Não foi possível carregar mais follow-ups. Tente novamente.',
+    }))
+  }
+}, [isBusy, leadId, loadState.cursor, loadState.hasMore])
+```
+
+Replace the initial effect's direct `listByLead` call with:
+
+```ts
+useEffect(() => {
+  activeRef.current = true
+  const request = ++requestRef.current
+  void listByLeadPage(leadId, null, 50).then(
+    (page) => handleLoadSuccess(request, page),
+    (cause: unknown) => handleLoadError(request, cause, false),
+  )
+  return () => {
+    activeRef.current = false
+    requestRef.current += 1
+  }
+}, [handleLoadError, handleLoadSuccess, leadId])
+```
+
+Replace `handleUpdated` so an exact mutation keeps the server-provided `leadName`:
+
+```ts
+const handleUpdated = useCallback((followup: Followup) => {
+  requestRef.current += 1
+  setLoadState((current) => ({
+    ...current,
+    followups: current.followups.map((item) => item.id === followup.id ? { ...item, ...followup } : item),
+    loadingMore: false,
+    refreshing: false,
+    error: null,
+  }))
+}, [])
+```
+
+Replace the row's `lead` prop with:
+
+```tsx
+lead={{ name: followup.leadName }}
+```
+
+Immediately after the `loadState.followups.length > 0` list block and before the closing content wrapper, insert:
+
+```tsx
+{loadState.loadMoreError && (
+  <div role="alert" className="rounded-xl border border-danger/40 bg-danger/5 p-4">
+    <p className="text-sm font-medium text-danger">Não foi possível carregar mais follow-ups.</p>
+    <p className="mt-1 text-sm text-muted">{loadState.loadMoreError}</p>
+    <Button type="button" variant="outline" className="mt-3" onClick={() => void loadMore()} disabled={isBusy}>
+      Tentar novamente
+    </Button>
+  </div>
+)}
+{loadState.hasMore && !loadState.loading && (
+  <Button type="button" variant="outline" onClick={() => void loadMore()} loading={loadState.loadingMore} disabled={isBusy}>
+    Carregar mais
+  </Button>
+)}
+```
+
+**`FollowupItem.tsx`**
+
+Add:
+
+```ts
+import { toPublicErrorMessage } from '../../lib/publicError'
+```
+
+Replace the prop contract with:
+
+```ts
+/** Validação exata do alvo antes de gravar; `null` significa que o estado não foi confirmado. */
+loadLatest?: (followupId: string) => Promise<Followup | null>
+```
+
+In `complete`, replace the entire `if (loadLatest)` block with:
+
+```ts
+if (loadLatest) {
+  latest = await loadLatest(target.id)
+  if (!activeRef.current) return
+  if (!latest) {
+    setMutationError({
+      action: 'complete',
+      target,
+      result: followupResult,
+      message: 'Não foi possível validar o estado atual do follow-up. Tente novamente.',
+    })
+    return
+  }
+  if (latest.status !== 'pendente') {
+    rejectObsolete('complete')
+    return
+  }
+}
+```
+
+In `cancel`, replace the entire `if (loadLatest)` block with:
+
+```ts
+if (loadLatest) {
+  latest = await loadLatest(target.id)
+  if (!activeRef.current) return
+  setCanceling(false)
+  if (!latest) {
+    setMutationError({
+      action: 'cancel',
+      target,
+      result: null,
+      message: 'Não foi possível validar o estado atual do follow-up. Tente novamente.',
+    })
+    return
+  }
+  if (latest.status !== 'pendente') {
+    rejectObsolete('cancel')
+    return
+  }
+}
+```
+
+Replace both raw mutation-error assignments with:
+
+```ts
+const message = toPublicErrorMessage(cause, 'Erro ao concluir follow-up.')
+```
+
+and:
+
+```ts
+const message = toPublicErrorMessage(cause, 'Erro ao cancelar follow-up.')
+```
+
 - `OpportunitiesPage.tsx`: replace `listFollowups('overdue')` with `collectFollowupsForQueue('overdue')`; update its service mock/tests to the new name while preserving queue-ordering assertions. Do not replace the collector with a first-page wrapper.
 - `LeadDetailPage.conversion.test.tsx`: mock `listActivitiesPage` and `listByLeadPage`, return page objects, and keep all conversion/race assertions. `PipelinePage.test.tsx` only drops the obsolete `listActivities` mock; the page itself does not render a timeline.
 
@@ -4290,6 +5476,7 @@ import { ProtectedRoute } from './ProtectedRoute'
 import { LoginPage } from '../pages/LoginPage'
 import { StatusPage } from '../pages/StatusPage'
 import { NotFoundPage } from '../pages/NotFoundPage'
+import { PreferencesProvider } from '../components/preferences/PreferencesProvider'
 
 const DashboardPage = lazy(() => import('../pages/DashboardPage').then((m) => ({ default: m.DashboardPage })))
 const LeadsPage = lazy(() => import('../pages/LeadsPage').then((m) => ({ default: m.LeadsPage })))
@@ -4319,7 +5506,7 @@ export function AppRoutes() {
         </Route>
         <Route path="/status" element={<StatusPage />} />
         <Route element={<ProtectedRoute />}>
-          <Route element={<AppLayout />}>
+          <Route element={<PreferencesProvider><AppLayout /></PreferencesProvider>}>
             <Route path="/" element={<DashboardPage />} />
             <Route path="/leads" element={<LeadsPage />} />
             <Route path="/oportunidades" element={<OpportunitiesPage />} />
@@ -4347,7 +5534,204 @@ export function AppRoutes() {
 }
 ```
 
-If WP4 already exposes Backup under another protected path, retain that route as an alias to the same lazy `BackupPage`; do not create a second page. Update `AppRoutes.test.tsx` to mock each lazy page module, use `findByRole`/`findByText`, and assert every path stays inside `ProtectedRoute` and `AppLayout`.
+If WP4 already exposes Backup under another protected path, retain that route as an alias to the same lazy `BackupPage`; do not create a second page.
+
+Replace `src/routes/AppRoutes.test.tsx` completely with the following test. It preserves the existing route/public/redirect/404 coverage, adds the real lazy Reports and Backup routes, and deliberately uses the real `PreferencesProvider` rather than WP4's old provider mock. The mocked layout probes `usePreferences()` with `compact` density, which differs from the canonical default and therefore fails if the provider is removed.
+
+```tsx
+// src/routes/AppRoutes.test.tsx
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getSettings } from '../services/settingsService'
+import { DEFAULT_PREFERENCES, DEFAULT_SETTINGS } from '../types/settings'
+import { AppRoutes } from './AppRoutes'
+
+const { routeState } = vi.hoisted(() => ({ routeState: { authenticated: true } }))
+
+vi.mock('../services/settingsService', () => ({ getSettings: vi.fn() }))
+
+vi.mock('./ProtectedRoute', async () => {
+  const { Navigate, Outlet } = await import('react-router-dom')
+  return {
+    ProtectedRoute: () => routeState.authenticated ? (
+      <>
+        <p>Rota protegida</p>
+        <Outlet />
+      </>
+    ) : <Navigate to="/login" replace />,
+  }
+})
+
+vi.mock('../layouts/AppLayout', async () => {
+  const { Outlet } = await import('react-router-dom')
+  const { usePreferences } = await import('../components/preferences/PreferencesProvider')
+  return {
+    AppLayout: () => {
+      const { preferences } = usePreferences()
+      return (
+        <>
+          <p>Layout do aplicativo</p>
+          <output aria-label="Densidade das preferências">{preferences.ui.density}</output>
+          <Outlet />
+        </>
+      )
+    },
+  }
+})
+
+vi.mock('../layouts/AuthLayout', async () => {
+  const { Outlet } = await import('react-router-dom')
+  return { AuthLayout: () => <><p>Layout de autenticação</p><Outlet /></> }
+})
+
+vi.mock('../pages/LoginPage', () => ({ LoginPage: () => <h1>Login</h1> }))
+vi.mock('../pages/StatusPage', () => ({ StatusPage: () => <h1>Status do Supabase</h1> }))
+vi.mock('../pages/DashboardPage', () => ({ DashboardPage: () => <h1>Dashboard</h1> }))
+vi.mock('../pages/LeadsPage', () => ({ LeadsPage: () => <h1>Leads</h1> }))
+vi.mock('../pages/OpportunitiesPage', () => ({ OpportunitiesPage: () => <h1>Oportunidades</h1> }))
+vi.mock('../pages/PipelinePage', () => ({ PipelinePage: () => <h1>Pipeline</h1> }))
+vi.mock('../pages/LeadNewPage', () => ({ LeadNewPage: () => <h1>Novo lead</h1> }))
+vi.mock('../pages/LeadDetailPage', () => ({ LeadDetailPage: () => <h1>Detalhe do lead</h1> }))
+vi.mock('../pages/LeadEditPage', () => ({ LeadEditPage: () => <h1>Editar lead</h1> }))
+vi.mock('../pages/FollowUpsPage', () => ({ FollowUpsPage: () => <h1>Follow-ups</h1> }))
+vi.mock('../pages/SettingsPage', () => ({ SettingsPage: () => <h1>Configurações</h1> }))
+vi.mock('../pages/ClientsPage', () => ({ ClientsPage: () => <h1>Clientes</h1> }))
+vi.mock('../pages/ClientNewPage', () => ({ ClientNewPage: () => <h1>Novo cliente</h1> }))
+vi.mock('../pages/ClientDetailPage', () => ({ ClientDetailPage: () => <h1>Detalhe do cliente</h1> }))
+vi.mock('../pages/ProjectsPage', () => ({ ProjectsPage: () => <h1>Projetos</h1> }))
+vi.mock('../pages/ProjectNewPage', () => ({ ProjectNewPage: () => <h1>Novo projeto</h1> }))
+vi.mock('../pages/ProjectDetailPage', () => ({ ProjectDetailPage: () => <h1>Detalhe do projeto</h1> }))
+vi.mock('../pages/FinancePage', () => ({ FinancePage: () => <h1>Página financeira</h1> }))
+vi.mock('../pages/ReportsPage', () => ({ ReportsPage: () => <h1>Relatórios</h1> }))
+vi.mock('../pages/BackupPage', () => ({ BackupPage: () => <h1>Backup</h1> }))
+vi.mock('../pages/NotFoundPage', () => ({ NotFoundPage: () => <h1>Página não encontrada</h1> }))
+
+const ownerId = '00000000-0000-0000-0000-000000000d01'
+
+function compactSettings(): Awaited<ReturnType<typeof getSettings>> {
+  const preferences = structuredClone(DEFAULT_PREFERENCES)
+  preferences.ui.density = 'compact'
+  return { owner_id: ownerId, ...structuredClone(DEFAULT_SETTINGS), preferences }
+}
+
+let consoleError: ReturnType<typeof vi.spyOn>
+let consoleWarn: ReturnType<typeof vi.spyOn>
+
+beforeEach(() => {
+  routeState.authenticated = true
+  vi.mocked(getSettings).mockReset()
+  vi.mocked(getSettings).mockResolvedValue(compactSettings())
+  consoleError = vi.spyOn(console, 'error')
+  consoleWarn = vi.spyOn(console, 'warn')
+})
+
+afterEach(() => {
+  cleanup()
+  expect(consoleError).not.toHaveBeenCalled()
+  expect(consoleWarn).not.toHaveBeenCalled()
+  consoleError.mockRestore()
+  consoleWarn.mockRestore()
+})
+
+function renderPath(path: string) {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <AppRoutes />
+    </MemoryRouter>,
+  )
+}
+
+describe('AppRoutes', () => {
+  it.each([
+    ['/', 'Dashboard'],
+    ['/leads', 'Leads'],
+    ['/leads/novo', 'Novo lead'],
+    ['/leads/lead-1', 'Detalhe do lead'],
+    ['/leads/lead-1/editar', 'Editar lead'],
+    ['/oportunidades', 'Oportunidades'],
+    ['/pipeline', 'Pipeline'],
+    ['/followups', 'Follow-ups'],
+    ['/configuracoes', 'Configurações'],
+    ['/clientes', 'Clientes'],
+    ['/clientes/novo', 'Novo cliente'],
+    ['/clientes/cliente-1', 'Detalhe do cliente'],
+    ['/projetos', 'Projetos'],
+    ['/projetos/novo', 'Novo projeto'],
+    ['/projetos/project-1', 'Detalhe do projeto'],
+    ['/financeiro', 'Página financeira'],
+    ['/relatorios', 'Relatórios'],
+    ['/backup', 'Backup'],
+  ])('%s renderiza %s dentro do layout protegido', async (path, heading) => {
+    renderPath(path)
+
+    expect(await screen.findByRole('heading', { name: heading })).toBeTruthy()
+    expect(screen.getByText('Rota protegida')).toBeTruthy()
+    expect(screen.getByText('Layout do aplicativo')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Módulo clientes' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Módulo projetos' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Módulo relatorios' })).toBeNull()
+  })
+
+  it.each([
+    ['/login', 'Login'],
+    ['/status', 'Status do Supabase'],
+  ])('%s é uma rota pública', async (path, heading) => {
+    renderPath(path)
+
+    expect(await screen.findByRole('heading', { name: heading })).toBeTruthy()
+    expect(screen.queryByText('Rota protegida')).toBeNull()
+  })
+
+  it('redireciona rota protegida para login quando o stub não está autenticado', async () => {
+    routeState.authenticated = false
+    renderPath('/clientes')
+
+    expect(await screen.findByRole('heading', { name: 'Login' })).toBeTruthy()
+    expect(screen.queryByText('Rota protegida')).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Clientes' })).toBeNull()
+  })
+
+  it('redireciona rota de projeto para login sem autenticação', async () => {
+    routeState.authenticated = false
+    renderPath('/projetos')
+
+    expect(await screen.findByRole('heading', { name: 'Login' })).toBeTruthy()
+    expect(screen.queryByText('Rota protegida')).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Projetos' })).toBeNull()
+  })
+
+  it('usa a página 404 para caminho desconhecido', async () => {
+    renderPath('/rota-inexistente')
+    expect(await screen.findByRole('heading', { name: 'Página não encontrada' })).toBeTruthy()
+    expect(screen.queryByText('Rota protegida')).toBeNull()
+  })
+
+  it('não usa mais placeholders para Clientes, Projetos ou Relatórios', async () => {
+    renderPath('/projetos')
+    expect(await screen.findByRole('heading', { name: 'Projetos' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Módulo projetos' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Módulo clientes' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Módulo relatorios' })).toBeNull()
+  })
+
+  it('mantém /projetos/novo antes da rota dinâmica de detalhe', async () => {
+    renderPath('/projetos/novo')
+    expect(await screen.findByRole('heading', { name: 'Novo projeto' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Detalhe do projeto' })).toBeNull()
+  })
+
+  it('disponibiliza o PreferencesProvider real ao layout protegido', async () => {
+    renderPath('/clientes')
+
+    expect((await screen.findByLabelText('Densidade das preferências')).textContent).toBe('compact')
+    await waitFor(() => expect(getSettings).toHaveBeenCalledTimes(1))
+    expect(screen.getByText('Rota protegida')).toBeTruthy()
+    expect(screen.getByText('Layout do aplicativo')).toBeTruthy()
+  })
+})
+```
 
 - [ ] **Step 9: Verify Reports/export and query contracts owned by WP3/WP4.**
 
@@ -4362,16 +5746,15 @@ Read `reportService.ts` and the `0010` export RPCs. Verify:
 
 If any item fails, record an Important dependency blocker against the owning plan; do not duplicate the report/export implementation in this plan.
 
-- [ ] **Step 10: Verify and commit.**
+- [ ] **Step 10: Verify and defer the commit.**
 
 ```bash
 npm test -- --maxWorkers=2 src/services/dashboardService.test.ts src/pages/DashboardPage.test.tsx src/lib/cursorPagination.test.ts src/services/cursorPagination.test.ts src/services/followupService.test.ts src/services/activityService.test.ts src/pages/FollowUpsPage.test.tsx src/pages/FollowUpsPage.pagination.test.tsx src/components/leads/LeadTimeline.test.tsx src/components/leads/LeadTimeline.pagination.test.tsx src/components/leads/LeadFollowups.test.tsx src/components/leads/LeadFollowups.leadName.test.tsx src/components/leads/LeadFollowups.pagination.test.tsx src/components/followups/FollowupItem.test.tsx src/pages/OpportunitiesPage.test.tsx src/pages/LeadDetailPage.conversion.test.tsx src/pages/PipelinePage.test.tsx src/routes/AppRoutes.test.tsx
 git diff --check
-git add src/services/dashboardService.ts src/services/dashboardService.test.ts src/pages/DashboardPage.tsx src/pages/DashboardPage.test.tsx src/components/dashboard/DashboardCharts.tsx src/lib/cursorPagination.ts src/lib/cursorPagination.test.ts src/services/followupService.ts src/services/followupService.test.ts src/services/cursorPagination.test.ts src/pages/FollowUpsPage.tsx src/pages/FollowUpsPage.test.tsx src/pages/FollowUpsPage.pagination.test.tsx src/services/activityService.ts src/services/activityService.test.ts src/components/leads/LeadTimeline.tsx src/components/leads/LeadTimeline.test.tsx src/components/leads/LeadTimeline.pagination.test.tsx src/components/followups/FollowupItem.tsx src/components/followups/FollowupItem.test.tsx src/components/leads/LeadFollowups.tsx src/components/leads/LeadFollowups.test.tsx src/components/leads/LeadFollowups.leadName.test.tsx src/components/leads/LeadFollowups.pagination.test.tsx src/pages/OpportunitiesPage.tsx src/pages/OpportunitiesPage.test.tsx src/pages/LeadDetailPage.conversion.test.tsx src/pages/PipelinePage.test.tsx src/routes/AppRoutes.tsx src/routes/AppRoutes.test.tsx
-git commit -m "perf: agregar dashboard no servidor e cursorizar listas"
+git status --short
 ```
 
-Do not build in this task. Task 11 owns the fresh production build and bundle inspection after all route integrations exist.
+Do not build or commit in this task. Task 11 owns the fresh production build, bundle inspection and single final integrated commit after all route integrations exist.
 
 ---
 
@@ -5057,10 +6440,10 @@ async function mockSupabase(page: Page) {
     calls.unmatched += 1
     return route.abort('blockedbyclient')
   })
-  await page.route('**/rest/v1/**', (route) => route.fulfill({
-    json: [],
-    headers: { 'content-range': '0-0/0', 'content-type': 'application/json' },
-  }))
+  await page.route('**/rest/v1/**', (route) => {
+    calls.unmatched += 1
+    return route.fulfill({ json: [], headers: { 'content-range': '0-0/0', 'content-type': 'application/json' } })
+  })
   await page.route('**/auth/v1/health', (route) => route.fulfill({ json: { ok: true } }))
   await page.route('**/auth/v1/logout', (route) => route.fulfill({ status: 204 }))
   await page.route('**/auth/v1/recover', (route) => route.fulfill({ json: {} }))
@@ -5157,14 +6540,16 @@ npm run test:e2e
 
 Expected: mobile and desktop projects pass; the dashboard and diagnostics handlers were called; `unmatched` stays zero so no Supabase request escapes interception; no horizontal overflow; mobile drawer traps/returns focus; logout removes drafts. A jsdom pass alone is not browser evidence.
 
-- [ ] **Step 5: Verify and commit.**
+- [ ] **Step 5: Verify and defer the commit.**
 
 ```bash
 npm test -- --maxWorkers=2 src/pages/IntegratedJourney.test.tsx
 npm run test:e2e
-git add src/pages/IntegratedJourney.test.tsx playwright.config.ts e2e/journey.spec.ts package.json package-lock.json
-git commit -m "test: cobrir jornada integrada e responsividade"
+git diff --check
+git status --short
 ```
+
+Do not commit in this task; Task 11 owns the single final integrated commit.
 
 ---
 
@@ -5275,17 +6660,16 @@ VITE_SUPABASE_URL=https://SEU-PROJETO.supabase.co
 VITE_SUPABASE_ANON_KEY=
 ```
 
-- [ ] **Step 4: Validate configuration statically and commit.**
+- [ ] **Step 4: Validate configuration statically and defer the commit.**
 
 ```bash
 node -e "JSON.parse(require('fs').readFileSync('vercel.json','utf8')); console.log('vercel.json valido')"
 node -e "const fs=require('fs'); const y=fs.readFileSync('.github/workflows/ci.yml','utf8'); if(!y.includes('node-version: 24')||!y.includes('npm test -- --maxWorkers=2')||!y.includes('npm run lint')||!y.includes('npm run build')) process.exit(1); console.log('gate CI conferido')"
 git diff --check
-git add .github/workflows/ci.yml vercel.json .gitignore .env.example
-git commit -m "ci: adicionar gate Node 24 e headers de seguranca"
+git status --short
 ```
 
-Expected: no secret reference in the workflow. Actual Actions execution remains unclaimed until a fresh run is observed.
+Expected: no secret reference in the workflow. Actual Actions execution remains unclaimed until a fresh run is observed. Do not commit in this task; Task 11 owns the single final integrated commit.
 
 ---
 
@@ -5306,7 +6690,7 @@ Expected: no secret reference in the workflow. Actual Actions execution remains 
 
 Use this complete content, updating only evidence-backed status lines after the final gate:
 
-```md
+````md
 # Ber CRM Free
 
 CRM privado de prospecção, clientes, projetos e financeiro. Interface em português, dark mode grafite, dados reais no Supabase e sem backend adicional.
@@ -5396,11 +6780,11 @@ O diagnóstico não corrige nem exclui dados. Correções destrutivas exigem bac
 ## Deploy
 
 Siga [`docs/vercel-deploy.md`](docs/vercel-deploy.md). Nenhum deploy ou publicação ocorre sem autorização específica.
-```
+````
 
 - [ ] **Step 2: Create docs/supabase-schema.md.**
 
-```md
+````md
 # Schema Supabase — Ber CRM Free
 
 ## Ordem e autoridade
@@ -5464,7 +6848,7 @@ Aplique `0001`–`0013` em ordem. O design autorizado é `docs/superpowers/specs
 
 ## Diagnóstico e performance
 
-- `get_backup_diagnostics()` é a dona canônica do diagnóstico completo: `security definer`, `stable`, `search_path = ''`, com filtro explícito por `auth.uid()` em todas as leituras. Ela detecta órfãos, duplicidades, valores/datas/status inválidos, saldos/alocações/estornos divergentes e donos incompatíveis sem corrigir dados.
+- `get_backup_diagnostics()` é a dona canônica do diagnóstico completo: `security invoker`, `stable`, `search_path = ''`, com RLS como autoridade e objetos qualificados. Ela detecta órfãos, duplicidades, valores/datas/status inválidos, saldos/alocações/estornos divergentes e donos incompatíveis sem corrigir dados.
 - `diagnose_data_integrity()` é um adaptador `security invoker`, `stable`, `search_path = ''`, que delega a `get_backup_diagnostics()` e preserva o mesmo JSON (`schema_version = 3`, `checks`, `limits`). O cliente usa esse adaptador; não existe um segundo serviço/UI de diagnóstico.
 - `get_dashboard_snapshot()` agrega no servidor.
 - `list_followups_cursor()`, `list_lead_followups_cursor()` e `list_lead_activities_cursor()` usam ordenação estável `(data,id)`.
@@ -5491,11 +6875,11 @@ Antes de uma migration nova:
 5. Aplique por processo autorizado e registre evidência.
 
 Contas Supabase Free têm limites e não substituem backup gerenciado. Migrations, RLS runtime e publicação só são `concluídas/testadas` com evidência real.
-```
+````
 
 - [ ] **Step 3: Create docs/vercel-deploy.md.**
 
-```md
+````md
 # Deploy Vercel Hobby — Ber CRM Free
 
 ## Autorização
@@ -5560,19 +6944,18 @@ O CI Node 24 executa testes, lint, build e smoke browser mockado. O smoke não p
 ## Limites Hobby
 
 Hobby tem limites de build, banda, funções e armazenamento. O projeto não usa funções/Edge Functions, API paga ou upgrade. Backup manual não substitui backup do banco. Publique somente após autorização; este plano não executa deploy.
-```
+````
 
-- [ ] **Step 4: Verify docs and commit.**
+- [ ] **Step 4: Verify docs and defer the commit.**
 
 ```bash
 git grep -nE 'Node\.js 20|Node 20|0001.*0005|Etapa 4' -- README.md docs/supabase-schema.md docs/vercel-deploy.md
 git grep -nE 'service_role|SERVICE_ROLE|sb_secret_|sk_live_|PRIVATE KEY' -- README.md docs/supabase-schema.md docs/vercel-deploy.md .env.example
 git diff --check
-git add README.md docs/supabase-schema.md docs/vercel-deploy.md
-git commit -m "docs: atualizar operacao schema e deploy Vercel"
+git status --short
 ```
 
-Expected: no outdated Node/migration/Etapa 4 claim and no credential. Phrases warning against service role are allowed and must not contain an actual key.
+Expected: no outdated Node/migration/Etapa 4 claim and no credential. Phrases warning against service role are allowed and must not contain an actual key. Do not commit in this task; Task 11 owns the single final integrated commit.
 
 ---
 
@@ -5722,14 +7105,21 @@ Instructions to include in the execution handoff:
 5. Publish only with explicit user authorization; this plan does not push/deploy.
 6. For maintenance, add a new additive migration, repeat RLS/grants/search_path/FK/check/audit review, run the full gate and two-owner test, and update the classified report.
 
-- [ ] **Step 7: Final commit only if evidence-backed documentation changed.**
+- [ ] **Step 7: Create the single final integrated commit only after approved gates and explicit authorization.**
+
+Before staging, stop if `git status --short` contains any path outside the approved scope of this plan and its WP3/WP4 dependencies. Review the complete diff; never use `git add -A` or `git add .`.
 
 ```bash
-git add README.md docs/supabase-schema.md docs/vercel-deploy.md
-git commit -m "docs: registrar evidencias e classificacao da etapa 3"
+git status --short
+git diff --check
+git add src supabase/migrations/0013_etapa3_security_audit.sql supabase/tests/etapa3_security_red.sql supabase/tests/etapa3_security.sql supabase/tests/etapa3_two_owners_manual.sql e2e .github/workflows/ci.yml README.md docs/supabase-schema.md docs/vercel-deploy.md vercel.json .gitignore .env.example package.json package-lock.json playwright.config.ts
+git diff --cached --check
+git diff --cached --stat
+git commit -m "feat: concluir seguranca auditoria e integracao da etapa 3"
+git status --short
 ```
 
-If no files changed, do not create an empty commit. Do not push.
+If no files changed, do not create an empty commit. Do not push or deploy; publication requires separate authorization.
 
 ---
 
