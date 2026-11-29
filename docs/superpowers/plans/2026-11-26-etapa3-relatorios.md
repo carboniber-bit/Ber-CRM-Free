@@ -1,6 +1,6 @@
 # Etapa 3 — Relatórios Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. This execution does not dispatch subagents.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Construir a página Relatórios da Etapa 3 com seis visões auditáveis, filtros consistentes, agregações seguras no Supabase e exports CSV completos e cursorizados.
 
@@ -26,12 +26,13 @@
 - Toda view nova usa `security_invoker = true`; não conceder acesso a `anon` ou `public`.
 - Dinheiro no TypeScript é centavos inteiro seguro; no PostgreSQL, colunas permanecem `numeric(14,2)` e acumuladores usam `numeric`.
 - Nenhuma consulta sem paginação é adicionada; listas de atenção/histórico são limitadas e indicam truncamento.
+- Cidades e serviços das opções de filtro são únicos, ordenados alfabeticamente e limitados a 200 valores cada; a resposta informa o total e a truncagem, e a interface exibe o aviso.
 - Consultas independentes usam `Promise.all`; exportações cursorizadas são sequenciais porque cada página depende do cursor anterior.
-- CSV usa UTF-8 com BOM, `;`, CRLF, cabeçalhos pt-BR, datas `DD/MM/AAAA`, timestamps `DD/MM/AAAA HH:mm`, dinheiro com duas casas e proteção contra fórmulas.
-- O CSV atual de Leads em `src/lib/csv.ts` permanece intacto; Relatórios usa o formato novo em `src/lib/reports.ts`.
+- O CSV de Relatórios usa UTF-8 com BOM, `;`, CRLF, cabeçalhos pt-BR, datas `DD/MM/AAAA`, timestamps `DD/MM/AAAA HH:mm`, dinheiro com duas casas e proteção contra fórmulas.
+- `src/lib/csv.ts` é a política canônica de proteção CSV: `leadsToCsv` e `buildReportCsv` consomem `protectCsvCell`; Leads preserva LF e Relatórios preserva BOM/CRLF.
 - Lazy loading obrigatório para `/relatorios`, para o módulo de gráficos de Relatórios e para o Recharts do Dashboard.
 - Estados de carregamento, vazio e erro são explícitos; falha de atualização preserva o último snapshot válido sem misturar escopos.
-- Commits frequentes são passos futuros deste plano; o commit final ocorre somente após o gate completo.
+- Não há commits intermediários. As Tasks 1–12 deixam as alterações no working tree; a Task 13 realiza um único commit final, somente depois do gate aprovado e de autorização explícita, sem push automático.
 - Não criar Etapa 4 nem alterar a navegação ou as páginas ainda não implementadas dos módulos Clientes, Projetos e Financeiro.
 
 ## Arquitetura e decisões de domínio
@@ -71,7 +72,7 @@ Quando `niche`, `city` ou `service` está ativo, fatos sem vínculo dimensionáv
 - Instagram sem site separa `has_website = 'no'` de `has_website = 'unverified'`; `has_instagram` deve ser `yes`.
 - Cliente convertido usa o nicho do vínculo mais recente por `converted_at`; cliente manual usa `clients.niche`; ausência vira `Não informado`.
 - Em projeto = existe projeto não cancelado e não concluído/entregue. Pendência = saldo de contrato ativo maior que zero.
-- Atraso de projeto = `due_date` anterior a hoje em São Paulo e status fora de `completed`, `delivered` e `cancelled`.
+- Atraso de projeto = `due_date` anterior ao fim local inclusivo do recorte em São Paulo e status fora de `completed`, `delivered` e `cancelled`; esse `as_of_date` torna o snapshot determinístico e é exibido como referência.
 - Prazo médio = `completed_at - start_date` somente quando ambos existem; sem amostra retorna `null`.
 - Conclusão = concluídos/entregues da coorte / coorte não cancelada.
 - Financeiro: contratado ativo exclui cancelados; recebido líquido = recebimentos − estornos; pendente nunca negativo; despesas canceladas ficam fora.
@@ -93,6 +94,8 @@ Quando `niche`, `city` ou `service` está ativo, fatos sem vínculo dimensionáv
 | Arquivo | Responsabilidade |
 | --- | --- |
 | `src/types/report.ts` | Contratos das seis visões, filtros, grupos, taxas, cursores e exports |
+| `src/lib/csv.ts` | Política canônica `protectCsvCell` e exportação existente de Leads |
+| `src/lib/csv.test.ts` | Testes da proteção canônica e preservação do CSV de Leads |
 | `src/lib/reports.ts` | Períodos São Paulo, filtros, taxas, formatação e CSV de Relatórios |
 | `src/lib/reports.test.ts` | Testes unitários de período, filtros, taxas, dinheiro e CSV |
 | `supabase/migrations/0010_etapa3_reports.sql` | Views invoker, índices, RPCs agregadas e export cursorizado |
@@ -149,10 +152,24 @@ grep -q 'export interface ProjectTask' src/types/project.ts
 grep -q 'export interface ProjectRevision' src/types/project.ts
 grep -q 'export function calculateProjectProgress' src/lib/projectProgress.ts
 grep -q 'financial_to_cents' supabase/migrations/0009_etapa3_finance.sql
+
+# Supabase local descartável é obrigatório antes de qualquer probe SQL.
+# O comando status fornece a URL do container local; não exportar SERVICE_ROLE_KEY.
+LOCAL_DATABASE_URL="$(npx supabase status -o env | grep '^DB_URL=' | cut -d= -f2-)"
+export LOCAL_DATABASE_URL
+case "$LOCAL_DATABASE_URL" in
+  postgresql://*@127.0.0.1:*/*|postgresql://*@localhost:*/*|postgres://*@127.0.0.1:*/*|postgres://*@localhost:*/*) ;;
+  *) printf 'LOCAL_DATABASE_URL deve vir do Supabase local (127.0.0.1/localhost).\n' >&2; exit 1 ;;
+esac
+case "$LOCAL_DATABASE_URL" in
+  *supabase.co*|*supabase.in*|*pooler.supabase.com*) printf 'URL remota proibida neste plano.\n' >&2; exit 1 ;;
+esac
+
+npx supabase migration list --local
 ```
 
 Comando: `npx supabase migration list --local`
-Resultado esperado: `0001`–`0009` registradas no banco local. Se a lista não estiver completa, aplicar/resetar somente o banco local descartável antes de continuar.
+Resultado esperado: `0001`–`0009` registradas no banco local e `LOCAL_DATABASE_URL` apontando exclusivamente para `127.0.0.1`/`localhost`. Se a lista não estiver completa, executar `npx supabase db reset` somente no ambiente local descartável e repetir a listagem; se o Supabase local não estiver disponível, parar com `dependente de configuração externa`, sem usar URL remota ou executar probes.
 
 - [ ] **Step 2: Escrever o teste RED dos contratos**
 
@@ -414,6 +431,7 @@ export interface FinancialReport {
 }
 
 export interface ReportCrossBucket {
+  /** Data local AAAA-MM-DD ou timestamp local sem fuso; a UI converte para DD/MM/AAAA. */
   bucket: string
   niche: string
   city: string
@@ -469,10 +487,17 @@ export type ReportData =
 export interface ReportFilterOptions {
   cities: string[]
   services: string[]
+  citiesTotal: number
+  servicesTotal: number
+  citiesTruncated: boolean
+  servicesTruncated: boolean
 }
 
-export type ReportExportModule =
-  | 'leads' | 'opportunities' | 'clients' | 'projects' | 'receipts' | 'expenses' | 'consolidated'
+export const REPORT_EXPORT_MODULES = [
+  'leads', 'opportunities', 'clients', 'projects', 'receipts', 'expenses', 'consolidated',
+] as const
+
+export type ReportExportModule = typeof REPORT_EXPORT_MODULES[number]
 
 export type ReportExportRow = Record<string, string | number | null>
 
@@ -529,35 +554,61 @@ export function reportGroupLabel(view: ReportView, dimension: ReportGroupDimensi
 }
 ```
 
-- [ ] **Step 4: Executar o teste GREEN e commitar**
+- [ ] **Step 4: Executar o teste GREEN e revisar**
 
 Comando: `npm test -- src/types/report.test.ts`
 Resultado esperado: quatro testes passando.
 
-```bash
-git add src/types/report.ts src/types/report.test.ts
-git commit -m "feat: adicionar contratos dos relatórios da etapa 3"
-```
+Comando de revisão: `git diff --check`.
 
 ---
 
 ### Task 2: Implementar períodos, filtros, taxas e CSV de Relatórios
 
 **Arquivos:**
+- Modificar: `src/lib/csv.ts`
+- Modificar: `src/lib/csv.test.ts`
 - Criar: `src/lib/reports.ts`
 - Criar: `src/lib/reports.test.ts`
 
 **Interfaces:**
 - Consome `getSaoPauloToday` de `src/lib/finance.ts`.
-- Produz `saoPauloLocalToUtc`, `resolveReportPeriod`, `normalizeReportFilters`, `reportFilterAvailability`, `calculateRate`, `formatReportDate`, `formatReportDateTime`, `formatReportMoney`, `buildReportCsv` e `reportExportFileName`.
+- Produz `protectCsvCell` em `src/lib/csv.ts`; `leadsToCsv` passa a consumi-la sem alterar o schema nem o LF.
+- Produz `saoPauloLocalToUtc`, `resolveReportPeriod`, `normalizeReportFilters`, `reportFilterAvailability`, `calculateRate`, `formatReportDate`, `formatReportDateTime`, `formatReportMoney`, `buildReportCsv` e `reportExportFileName`; `buildReportCsv` consome `protectCsvCell` e preserva BOM/CRLF.
 
-- [ ] **Step 1: Escrever os testes RED**
+- [ ] **Step 1: Escrever os testes RED da proteção CSV canônica e de Relatórios**
+
+Modificar `src/lib/csv.test.ts` sem remover os testes existentes. Acrescentar `protectCsvCell` ao import de `./csv` e este bloco antes dos testes de `parseLeadsCsv`:
+
+```ts
+describe('protectCsvCell', () => {
+  it.each([
+    ['=1+1', "'=1+1"],
+    ['  =1+1', "'  =1+1"],
+    ['\n+1', "'\n+1"],
+    ['\r\n@SOMA(A1)', "'\r\n@SOMA(A1)"],
+    ['\t-1', "'\t-1"],
+    ["'=1+1", "''=1+1"],
+    ['texto\u0000com controle', "'texto\u0000com controle"],
+    ['texto\u001fcom controle', "'texto\u001fcom controle"],
+    ['texto\u007fcom controle', "'texto\u007fcom controle"],
+    ['texto normal', 'texto normal'],
+    ['', ''],
+  ])('protege %j sem alterar células normais', (value, expected) => {
+    expect(protectCsvCell(value)).toBe(expected)
+  })
+})
+```
+
+Acrescentar também `'\n=1+1'`, `"'=1+1"` e `'texto\u0000com controle'` à tabela de casos de `leadsToCsv`, com os respectivos valores prefixados por apóstrofo, preservando as asserções de schema e LF.
 
 Criar `src/lib/reports.test.ts`:
 
 ```ts
 import { describe, expect, it } from 'vitest'
 import Papa from 'papaparse'
+import { REPORT_CSV_COLUMNS } from './reports'
+import { REPORT_EXPORT_MODULES } from '../types/report'
 import {
   buildReportCsv, calculateRate, formatReportDate, formatReportDateTime,
   formatReportMoney, normalizeReportFilters, reportFilterAvailability,
@@ -600,7 +651,7 @@ describe('períodos de relatórios', () => {
   it('rejeita período invertido e intervalo acima de 1095 dias', () => {
     expect(() => resolveReportPeriod({
       period: 'custom', startDate: '2026-11-26', endDate: '2026-11-25',
-    })).toThrow(/inferior ou igual/i)
+    })).toThrow(/menor ou igual/i)
     expect(() => resolveReportPeriod({
       period: 'custom', startDate: '2020-01-01', endDate: '2026-01-01',
     })).toThrow(/1095/i)
@@ -615,9 +666,9 @@ describe('filtros e taxas', () => {
     expect(normalizeReportFilters('financial', {
       period: 'today', status: 'active', city: ' São Paulo ', service: ' Site ',
     })).toEqual({ period: 'today', city: 'São Paulo', service: 'Site' })
-    expect(() => normalizeReportFilters('clients', {
+    expect(normalizeReportFilters('clients', {
       period: 'today', status: 'novo',
-    })).toThrow(/status inválido/i)
+    })).toEqual({ period: 'today' })
     expect(() => normalizeReportFilters('prospecting', {
       period: 'today', niche: 'nicho inexistente',
     })).toThrow(/nicho inválido/i)
@@ -627,6 +678,12 @@ describe('filtros e taxas', () => {
     expect(normalizeReportFilters('clients', {
       period: 'today', niche: '   ', city: '  ', service: '\t',
     })).toEqual({ period: 'today' })
+    expect(normalizeReportFilters('opportunities', {
+      period: 'today', status: ' active ',
+    })).toEqual({ period: 'today' })
+    expect(normalizeReportFilters('prospecting', {
+      period: 'today', status: ' novo ',
+    })).toEqual({ period: 'today', status: 'novo' })
   })
 
   it('desabilita status em Financeiro e Consolidado', () => {
@@ -652,31 +709,90 @@ describe('CSV de relatórios', () => {
     expect(formatReportMoney(-123456)).toBe('-1.234,56')
   })
 
-  it('gera BOM, separador ponto e vírgula e proteção contra fórmulas', () => {
-    const csv = buildReportCsv('leads', [{
-      id: '00000000-0000-4000-8000-000000000001', name: '=1+1', created_at: '2026-11-25T12:30:00Z',
+  it('gera BOM, separador ponto e vírgula e proteção canônica contra fórmulas e controles', () => {
+    const base = {
+      id: '00000000-0000-4000-8000-000000000001', created_at: '2026-11-25T12:30:00Z',
       estimated_value: 123456,
-    }])
+    }
+    const csv = buildReportCsv('leads', [
+      { ...base, name: '=1+1' },
+      { ...base, id: '00000000-0000-4000-8000-000000000002', name: '\n=1+1' },
+      { ...base, id: '00000000-0000-4000-8000-000000000003', name: "'=1+1" },
+      { ...base, id: '00000000-0000-4000-8000-000000000004', name: 'texto\u0000com controle' },
+    ])
     expect(csv.charCodeAt(0)).toBe(0xFEFF)
     expect(csv).toContain(';')
     expect(csv).toContain('\r\n')
     expect(csv).toContain("'=1+1")
     expect(csv).toContain('1.234,56')
     const parsed = Papa.parse(csv.replace(/^\uFEFF/, ''), { delimiter: ';', header: true })
-    expect(parsed.data[0]).toMatchObject({ Nome: "'=1+1", 'Valor estimado': '1.234,56' })
+    expect(parsed.errors).toEqual([])
+    expect(parsed.data).toMatchObject([
+      { Nome: "'=1+1", 'Valor estimado': '1.234,56' },
+      { Nome: "'\n=1+1" },
+      { Nome: "''=1+1" },
+      { Nome: "'texto\u0000com controle" },
+    ])
+  })
+
+  it.each(REPORT_EXPORT_MODULES)('gera o schema e os formatos do export %s', (module) => {
+    const row = {
+      id: '00000000-0000-4000-8000-000000000001', name: 'Registro', niche: 'pizzaria', city: 'Campinas',
+      state: 'SP', status: 'novo', offered_service: 'Site', service: 'Site', created_at: '2026-11-25T12:30:00Z',
+      updated_at: '2026-11-25T12:30:00Z', estimated_value: 123456, negotiated_value: 123456,
+      contracted_value: 123456, amount: 123456, expense_date: '2026-11-25', due_date: '2026-11-26',
+      paid_at: '2026-11-25T12:30:00Z', received_at: '2026-11-25T12:30:00Z', converted_at: null,
+      bucket: '2026-11-25T00:00:00', leads: 1, clients: 1, projects: 1, movements: 1,
+      receipts_cents: 123456, refunds_cents: 0, paid_expenses_cents: 0, lead_estimated_cents: 123456,
+      lead_negotiated_cents: 123456, lead_contracted_cents: 123456,
+      contract_contracted_cents: 123456, project_contracted_cents: 123456,
+    }
+    const csv = buildReportCsv(module, [row])
+    const parsed = Papa.parse(csv.replace(/^\uFEFF/, ''), { delimiter: ';', header: true })
+    expect(csv.charCodeAt(0)).toBe(0xFEFF)
+    expect(parsed.meta.fields).toEqual(REPORT_CSV_COLUMNS[module].map(([, label]) => label))
+    expect(parsed.errors).toEqual([])
+    if (module === 'consolidated') expect(parsed.data[0]).toMatchObject({ Período: '25/11/2026', Recebimentos: '1.234,56' })
+    if (module === 'receipts' || module === 'expenses') expect(parsed.data[0]).toMatchObject({ Valor: '1.234,56' })
   })
 })
 ```
 
-Comando: `npm test -- src/lib/reports.test.ts`
-Falha esperada: `./reports` ausente.
+Comandos:
 
-- [ ] **Step 2: Implementar as funções puras e o schema CSV**
+```bash
+npm test -- src/lib/csv.test.ts src/lib/reports.test.ts
+```
+
+Falha esperada: `protectCsvCell` e `./reports` ausentes.
+
+- [ ] **Step 2: Implementar a proteção canônica, as funções puras e o schema CSV**
+
+Modificar `src/lib/csv.ts`: exportar `protectCsvCell` antes de `leadsToCsv` e aplicar a função a cada célula antes do `Papa.unparse`. Remover a opção de escape de fórmulas do PapaParse; preservar o delimitador padrão, os 31 cabeçalhos e `newline: '\n'`:
+
+```ts
+export function protectCsvCell(value: string): string {
+  if (value.startsWith("'") || /^\s*[=+\-@]/.test(value) || /[\u0000-\u001f\u007f]/.test(value)) {
+    return `'${value}`
+  }
+  return value
+}
+```
+
+O trecho final de `leadsToCsv` passa a ser:
+
+```ts
+  return Papa.unparse(
+    { fields: [...CSV_HEADERS], data: rows.map((row) => row.map(protectCsvCell)) },
+    { newline: '\n' },
+  )
+```
 
 Criar `src/lib/reports.ts`:
 
 ```ts
 import Papa from 'papaparse'
+import { protectCsvCell } from './csv'
 import { getSaoPauloToday } from './finance'
 import { reportNiches, reportStatusOptions } from '../types/report'
 import type {
@@ -808,9 +924,6 @@ export function reportFilterAvailability(view: ReportView) {
 export function normalizeReportFilters(view: ReportView, filters: ReportFilters): ReportFilters {
   const allowedStatuses = reportStatusOptions(view)
   const status = filters.status?.trim()
-  if (status && allowedStatuses && !allowedStatuses.includes(status)) {
-    throw new Error('Status inválido para a visão selecionada.')
-  }
   const normalized: ReportFilters = { period: filters.period }
   if (filters.period === 'custom') {
     normalized.startDate = filters.startDate
@@ -823,7 +936,7 @@ export function normalizeReportFilters(view: ReportView, filters: ReportFilters)
   }
   if (filters.city?.trim()) normalized.city = filters.city.trim()
   if (filters.service?.trim()) normalized.service = filters.service.trim()
-  if (allowedStatuses && status) normalized.status = status
+  if (allowedStatuses && status && allowedStatuses.includes(status)) normalized.status = status
   return normalized
 }
 
@@ -916,7 +1029,7 @@ export const REPORT_CSV_COLUMNS: Record<ReportExportModule, readonly CsvColumn[]
     ['niche', 'Nicho', 'text'], ['city', 'Cidade', 'text'],
   ],
   consolidated: [
-    ['bucket', 'Período', 'text'], ['niche', 'Nicho', 'text'], ['city', 'Cidade', 'text'], ['service', 'Serviço', 'text'],
+    ['bucket', 'Período', 'date'], ['niche', 'Nicho', 'text'], ['city', 'Cidade', 'text'], ['service', 'Serviço', 'text'],
     ['leads', 'Leads', 'integer'], ['clients', 'Clientes', 'integer'], ['projects', 'Projetos', 'integer'],
     ['movements', 'Movimentos', 'integer'], ['receipts_cents', 'Recebimentos', 'money'],
     ['refunds_cents', 'Estornos', 'money'], ['paid_expenses_cents', 'Despesas pagas', 'money'],
@@ -938,9 +1051,9 @@ export function buildReportCsv(module: ReportExportModule, rows: ReportExportRow
   const columns = REPORT_CSV_COLUMNS[module]
   return `\uFEFF${Papa.unparse({
     fields: columns.map(([, label]) => label),
-    data: rows.map((row) => columns.map(([key, , format]) => csvValue(row[key] ?? null, format))),
+    data: rows.map((row) => columns.map(([key, , format]) => protectCsvCell(csvValue(row[key] ?? null, format)))),
   }, {
-    delimiter: ';', newline: '\r\n', escapeFormulae: /^(?:[\t\r]|\s*[=+\-@])/,
+    delimiter: ';', newline: '\r\n',
   })}`
 }
 
@@ -949,15 +1062,12 @@ export function reportExportFileName(module: ReportExportModule, startDate: stri
 }
 ```
 
-- [ ] **Step 3: Executar o teste GREEN e commitar**
+- [ ] **Step 3: Executar os testes GREEN e revisar**
 
-Comando: `npm test -- src/lib/reports.test.ts`
-Resultado esperado: todos os testes de período, DST, filtros, taxas e CSV passando.
+Comando: `npm test -- src/lib/csv.test.ts src/lib/reports.test.ts`
+Resultado esperado: todos os testes de proteção canônica, LF de Leads, BOM/CRLF de Relatórios, período, DST, filtros, taxas e CSV passando.
 
-```bash
-git add src/lib/reports.ts src/lib/reports.test.ts
-git commit -m "feat: adicionar regras puras e CSV dos relatórios"
-```
+Comando de revisão: `git diff --check`.
 
 ---
 
@@ -980,6 +1090,65 @@ Criar `supabase/tests/etapa3_reports.sql`:
 -- supabase/tests/etapa3_reports.sql
 begin;
 savepoint etapa3_reports_schema;
+
+-- Helpers temporários: ficam apenas nesta transação e são removidos pelo rollback final.
+-- O banco local é descartável; divergência de identidade aborta o script para exigir reset.
+create or replace function pg_temp.report_test_seed_owners()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  owner_seed record;
+begin
+  for owner_seed in select * from (values
+    ('00000000-0000-4000-8000-000000000001'::uuid, 'reports-owner-1@example.test'),
+    ('00000000-0000-4000-8000-000000000002'::uuid, 'reports-owner-2@example.test')
+  ) as seed(id, email) loop
+    insert into auth.users (id, aud, role, email, created_at, updated_at, raw_app_meta_data, raw_user_meta_data)
+    values (
+      owner_seed.id, 'authenticated', 'authenticated', owner_seed.email,
+      '2026-11-01T12:00:00Z', '2026-11-01T12:00:00Z',
+      jsonb_build_object('provider', 'email'), '{}'::jsonb
+    )
+    on conflict (id) do nothing;
+    if not exists (
+      select 1 from auth.users u
+      where u.id = owner_seed.id and u.email = owner_seed.email
+        and u.aud = 'authenticated' and u.role = 'authenticated'
+    ) then
+      raise exception 'Owner sintético % divergente; faça reset do Supabase local descartável.', owner_seed.id;
+    end if;
+  end loop;
+end;
+$$;
+
+-- RPCs canônicas usam now() para defaults. Congela apenas timestamps consumidos pelos relatórios.
+create or replace function pg_temp.report_test_freeze_owner(p_owner uuid, p_reference timestamptz)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if p_owner is null or p_reference is null then
+    raise exception 'Owner e referência temporal são obrigatórios para a fixture.';
+  end if;
+  update public.lead_client_links set converted_at = p_reference where owner_id = p_owner;
+  update public.clients set created_at = p_reference, converted_at = p_reference where owner_id = p_owner;
+  update public.contracts set created_at = p_reference where owner_id = p_owner;
+  update public.projects set created_at = p_reference,
+    completed_at = case when status in ('completed', 'delivered') then p_reference + interval '2 days' else null end,
+    delivered_at = case when status = 'delivered' then p_reference + interval '3 days' else null end
+    where owner_id = p_owner;
+  update public.lead_activities set created_at = p_reference
+    where owner_id = p_owner and type = 'conversao';
+  update public.client_activities set created_at = p_reference where owner_id = p_owner;
+end;
+$$;
+
+select pg_temp.report_test_seed_owners();
 
 set local role authenticated;
 select pg_catalog.set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true);
@@ -1201,7 +1370,7 @@ begin
   if not (v_niche = any (array[
     'barbearia', 'manicure', 'nail_designer', 'salao_beleza', 'restaurante',
     'pizzaria', 'hamburgueria', 'lanchonete', 'cafeteria', 'clinica_estetica',
-    'comercio', 'outros'
+    'imobiliaria', 'construtora', 'advogado', 'bar', 'comercio', 'outros'
   ])) then
     raise exception 'Nicho inválido para o relatório.' using errcode = '22023';
   end if;
@@ -1498,7 +1667,7 @@ grant execute on function public.report_export_scope(text, timestamptz, timestam
 commit;
 ```
 
-- [ ] **Step 3: Aplicar localmente, executar o teste GREEN e commitar**
+- [ ] **Step 3: Aplicar localmente, executar o teste GREEN e revisar**
 
 Comandos:
 
@@ -1509,10 +1678,7 @@ psql "$LOCAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_reports.s
 
 Resultado esperado: views vazias sob o owner sintético, buckets corretos, `security_invoker=true`, funções invoker, privilégios e índices confirmados.
 
-```bash
-git add supabase/migrations/0010_etapa3_reports.sql supabase/tests/etapa3_reports.sql
-git commit -m "feat: adicionar base segura dos relatórios"
-```
+Comando de revisão: `git diff --check`.
 
 ---
 
@@ -1532,6 +1698,7 @@ git commit -m "feat: adicionar base segura dos relatórios"
 Inserir o bloco abaixo imediatamente antes do `rollback;` final de `supabase/tests/etapa3_reports.sql`:
 
 ```sql
+select pg_temp.report_test_seed_owners();
 set local role authenticated;
 select pg_catalog.set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true);
 
@@ -1571,6 +1738,7 @@ select public.convert_lead_to_client(
   (select id from public.leads where name = 'Lead Cinco' and owner_id = '00000000-0000-4000-8000-000000000001'),
   'Site', 5000, date '2026-11-25', 'pix', null, null, null, null, null
 );
+select pg_temp.report_test_freeze_owner('00000000-0000-4000-8000-000000000001', '2026-11-25T15:00:00Z');
 
 do $$
 declare
@@ -1631,6 +1799,7 @@ begin
   perform public.convert_lead_to_client(
     outside_cohort_id, 'Site', 1000, date '2026-11-26', 'pix', null, null, null, null, null
   );
+  perform pg_temp.report_test_freeze_owner('00000000-0000-4000-8000-000000000001', '2026-11-25T15:00:00Z');
   result := public.get_report_prospecting(
     '2026-11-20T03:00:00Z', '2026-11-27T03:00:00Z', null, null, null, null
   );
@@ -2023,7 +2192,7 @@ grant execute on function public.get_report_opportunities(timestamptz, timestamp
   to authenticated;
 ```
 
-- [ ] **Step 3: Executar o teste GREEN e commitar**
+- [ ] **Step 3: Executar o teste GREEN e revisar**
 
 Comandos:
 
@@ -2034,10 +2203,7 @@ psql "$LOCAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_reports.s
 
 Resultado esperado: coorte, eventos, resposta, conversão, filtros, elegibilidade e isolamento entre owners passando; nenhuma RPC é security definer.
 
-```bash
-git add supabase/migrations/0010_etapa3_reports.sql supabase/tests/etapa3_reports.sql
-git commit -m "feat: agregar prospecção e oportunidades no servidor"
-```
+Comando de revisão: `git diff --check`.
 
 ---
 
@@ -2058,6 +2224,7 @@ git commit -m "feat: agregar prospecção e oportunidades no servidor"
 Inserir imediatamente antes do `rollback;` final:
 
 ```sql
+select pg_temp.report_test_seed_owners();
 set local role authenticated;
 select pg_catalog.set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true);
 
@@ -2103,6 +2270,7 @@ begin
   insert into public.project_revisions (owner_id, project_id, description, status)
   values ('00000000-0000-4000-8000-000000000001', second_id, 'Revisão pendente', 'requested');
 
+  perform pg_temp.report_test_freeze_owner('00000000-0000-4000-8000-000000000001', '2026-11-25T15:00:00Z');
   result := public.get_report_clients(
     '2026-10-01T03:00:00Z', '2027-01-01T03:00:00Z', null, null, null, null
   );
@@ -2122,11 +2290,9 @@ begin
     raise exception 'Contrato inicial duplicado no histórico.';
   end if;
 
-  update public.clients c set niche = 'manicure'
-  from public.lead_client_links lc
-  join public.leads l on l.id = lc.lead_id
-  where lc.client_id = c.id and l.name = 'Lead Cinco'
-    and c.owner_id = '00000000-0000-4000-8000-000000000001';
+  update public.leads l set niche = 'barbearia'
+  where l.name = 'Lead Cinco'
+    and l.owner_id = '00000000-0000-4000-8000-000000000001';
 
   result := public.get_report_clients(
     '2026-10-01T03:00:00Z', '2027-01-01T03:00:00Z', 'pizzaria', null, null, null
@@ -2145,6 +2311,10 @@ begin
   if (result ->> 'total')::int <> 0 then
     raise exception 'Nicho manual substituiu o vínculo do lead convertido.';
   end if;
+
+  update public.leads l set niche = 'pizzaria'
+  where l.name = 'Lead Cinco'
+    and l.owner_id = '00000000-0000-4000-8000-000000000001';
 
   project_result := public.get_report_projects(
     '2026-10-01T03:00:00Z', '2027-01-01T03:00:00Z', null, null, null, null
@@ -2383,7 +2553,7 @@ begin
   return (
     with params as (
       select v_niche as niche, v_city as city, v_status as status, v_service as service,
-        (now() at time zone 'America/Sao_Paulo')::date as today
+        ((p_end - interval '1 microsecond') at time zone 'America/Sao_Paulo')::date as as_of_date
     ),
     base as (
       select p.* from public.report_project_dimensions p cross join params f
@@ -2401,7 +2571,7 @@ begin
     ),
     flags as (
       select p.*,
-        (p.due_date < f.today and p.status not in ('completed', 'delivered', 'cancelled')) as delayed,
+        (p.due_date < f.as_of_date and p.status not in ('completed', 'delivered', 'cancelled')) as delayed,
         (p.status = 'in_review' or exists (
           select 1 from public.project_revisions r
           where r.project_id = p.project_id and r.status in ('requested', 'in_progress')
@@ -2409,7 +2579,7 @@ begin
         (p.status = 'awaiting_approval') as pending_approval,
         exists (
           select 1 from public.project_tasks t
-          where t.project_id = p.project_id and t.status in ('pending', 'in_progress') and t.due_date < f.today
+          where t.project_id = p.project_id and t.status in ('pending', 'in_progress') and t.due_date < f.as_of_date
         ) as overdue_tasks
       from base p cross join params f
     ),
@@ -2493,7 +2663,7 @@ grant execute on function public.get_report_projects(timestamptz, timestamptz, t
   to authenticated;
 ```
 
-- [ ] **Step 3: Executar o teste GREEN e commitar**
+- [ ] **Step 3: Executar o teste GREEN e revisar**
 
 Comandos:
 
@@ -2504,10 +2674,7 @@ psql "$LOCAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_reports.s
 
 Resultado esperado: totais de clientes, nicho do lead, pendência, histórico sem duplicação, coorte/conclusão de projetos, prazo médio e atenção passando.
 
-```bash
-git add supabase/migrations/0010_etapa3_reports.sql supabase/tests/etapa3_reports.sql
-git commit -m "feat: agregar clientes e projetos nos relatórios"
-```
+Comando de revisão: `git diff --check`.
 
 ---
 
@@ -2528,6 +2695,7 @@ git commit -m "feat: agregar clientes e projetos nos relatórios"
 Inserir imediatamente antes do `rollback;` final:
 
 ```sql
+select pg_temp.report_test_seed_owners();
 set local role authenticated;
 select pg_catalog.set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true);
 
@@ -2598,6 +2766,7 @@ begin
     'due_date', date '2026-11-21', 'payment_method', 'pix'
   ));
 
+  perform pg_temp.report_test_freeze_owner('00000000-0000-4000-8000-000000000001', '2026-11-25T15:00:00Z');
   result := public.get_report_financial(
     '2026-11-20T03:00:00Z', '2026-11-27T03:00:00Z', null, null, null, null
   );
@@ -2629,7 +2798,7 @@ begin
 
   savepoint report_allocated_refund_probe;
   probe_contract := public.create_contract(jsonb_build_object(
-    'creation_key', gen_random_uuid(), 'client_id', (overdue_client ->> 'id')::uuid,
+    'creation_key', gen_random_uuid(), 'client_id', ((overdue_client -> 'client') ->> 'id')::uuid,
     'service', 'Consultoria de teste de estorno', 'total_value', '100.00',
     'contracted_at', date '2026-11-01', 'due_date', date '2026-11-20'
   ));
@@ -2728,7 +2897,7 @@ begin
   return (
     with params as (
       select v_niche as niche, v_city as city, v_service as service,
-        (now() at time zone 'America/Sao_Paulo')::date as today
+        ((p_end - interval '1 microsecond') at time zone 'America/Sao_Paulo')::date as as_of_date
     ),
     entries as (
       select f.* from public.report_financial_entries f cross join params p
@@ -2783,10 +2952,10 @@ begin
       select * from installment_rows union all select * from general_rows
     ),
     overdue as (
-      select r.* from receivables r cross join params p where r.due_date < p.today
+      select r.* from receivables r cross join params p where r.due_date < p.as_of_date
     ),
     upcoming as (
-      select r.* from receivables r cross join params p where r.due_date >= p.today
+      select r.* from receivables r cross join params p where r.due_date >= p.as_of_date
     ),
     opening as (
       select coalesce(sum(case
@@ -2822,7 +2991,7 @@ begin
         (select coalesce(sum(amount), 0) from entries where kind = 'expense' and status = 'pending') as pending_expenses,
         (select coalesce(sum(remaining), 0) from overdue) as overdue,
         (select coalesce(sum(amount), 0) from entries e cross join params p
-          where e.kind = 'expense' and e.status = 'pending' and e.due_date < p.today) as overdue_expenses,
+          where e.kind = 'expense' and e.status = 'pending' and e.due_date < p.as_of_date) as overdue_expenses,
         (select count(*) from overdue) as overdue_count,
         (select count(*) from upcoming) as upcoming_count
     )
@@ -2906,7 +3075,7 @@ grant execute on function public.get_report_financial(timestamptz, timestamptz, 
   to authenticated;
 ```
 
-- [ ] **Step 3: Executar o teste GREEN e commitar**
+- [ ] **Step 3: Executar o teste GREEN e revisar**
 
 Comandos:
 
@@ -2917,10 +3086,7 @@ psql "$LOCAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_reports.s
 
 Resultado esperado: contratado ativo, recebido líquido, pendente, lucro, despesas canceladas fora, vencidos, filtro de serviço e caixa acumulado passando.
 
-```bash
-git add supabase/migrations/0010_etapa3_reports.sql supabase/tests/etapa3_reports.sql
-git commit -m "feat: agregar financeiro realizado nos relatórios"
-```
+Comando de revisão: `git diff --check`.
 
 ---
 
@@ -2931,6 +3097,7 @@ git commit -m "feat: agregar financeiro realizado nos relatórios"
 - Modificar: `supabase/tests/etapa3_reports.sql`
 
 **Interfaces:**
+- Produz `report_consolidated_groups(timestamptz,timestamptz,text,text,text)`, derivada canônica de agregação.
 - Produz `get_report_consolidated(timestamptz,timestamptz,text,text,text,text) returns jsonb`.
 - Produz `get_report_export(text,timestamptz,timestamptz,text,text,text,text,jsonb,integer) returns jsonb`.
 - Produz a view `report_export_detail` com uma linha por módulo/registro e payload JSON estável.
@@ -2941,6 +3108,7 @@ git commit -m "feat: agregar financeiro realizado nos relatórios"
 Inserir imediatamente antes do `rollback;` final:
 
 ```sql
+select pg_temp.report_test_seed_owners();
 set local role authenticated;
 select pg_catalog.set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true);
 
@@ -2960,6 +3128,7 @@ declare
   consolidated_key text;
   consolidated_keys text[] := array[]::text[];
   consolidated_total bigint;
+  consolidated_rows jsonb := '[]'::jsonb;
 begin
   result := public.get_report_consolidated(
     '2026-11-20T03:00:00Z', '2026-11-27T03:00:00Z', null, null, null, null
@@ -2973,6 +3142,63 @@ begin
     or (result -> 'totals' ->> 'paidExpensesCents')::int <> 30000
     or (result -> 'totals' ->> 'netCents')::int <> 145000 then
     raise exception 'Consolidado incorreto: %', result;
+  end if;
+  if jsonb_array_length(result -> 'byPeriod') = 0
+    or jsonb_array_length(result -> 'byNiche') = 0
+    or jsonb_array_length(result -> 'byCity') = 0
+    or jsonb_array_length(result -> 'byService') = 0
+    or jsonb_array_length(result -> 'crossBuckets') = 0 then
+    raise exception 'Consolidado sem payload não vazio para validação dos buckets: %', result;
+  end if;
+  if exists (
+    select 1 from (
+      select x from jsonb_array_elements(result -> 'byPeriod') x
+      union all select x from jsonb_array_elements(result -> 'byNiche') x
+      union all select x from jsonb_array_elements(result -> 'byCity') x
+      union all select x from jsonb_array_elements(result -> 'byService') x
+      union all select x from jsonb_array_elements(result -> 'crossBuckets') x
+    ) buckets
+    where buckets.x ->> 'bucket' = 'Todos'
+      or buckets.x ->> 'bucket' !~ '^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?)?$'
+  ) then
+    raise exception 'Consolidado emitiu bucket textual ou fuso inválido: %', result;
+  end if;
+  if exists (
+    select 1 from (
+      select x from jsonb_array_elements(result -> 'byNiche') x
+      union all select x from jsonb_array_elements(result -> 'byCity') x
+      union all select x from jsonb_array_elements(result -> 'byService') x
+    ) dimensions
+    where (dimensions.x ->> 'bucket')::timestamp is distinct from
+      ('2026-11-20T03:00:00Z'::timestamptz at time zone 'America/Sao_Paulo')
+  ) then
+    raise exception 'Buckets dimension-only não representam p_start: %', result;
+  end if;
+  if (select coalesce(sum((x ->> 'leads')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'leads')::bigint
+    or (select coalesce(sum((x ->> 'clients')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'clients')::bigint
+    or (select coalesce(sum((x ->> 'projects')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'projects')::bigint
+    or (select coalesce(sum((x ->> 'movements')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'movements')::bigint
+    or (select coalesce(sum((x ->> 'receiptsCents')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'receiptsCents')::bigint
+    or (select coalesce(sum((x ->> 'refundsCents')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'refundsCents')::bigint
+    or (select coalesce(sum((x ->> 'paidExpensesCents')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'paidExpensesCents')::bigint
+    or (select coalesce(sum((x ->> 'leadEstimatedCents')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'leadEstimatedCents')::bigint
+    or (select coalesce(sum((x ->> 'leadNegotiatedCents')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'leadNegotiatedCents')::bigint
+    or (select coalesce(sum((x ->> 'leadContractedSnapshotCents')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'leadContractedSnapshotCents')::bigint
+    or (select coalesce(sum((x ->> 'contractContractedCents')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'contractContractedCents')::bigint
+    or (select coalesce(sum((x ->> 'projectContractedCents')::bigint), 0) from jsonb_array_elements(result -> 'crossBuckets') x)
+      <> (result -> 'totals' ->> 'projectContractedCents')::bigint then
+    raise exception 'CrossBuckets não fecha com os totais consolidados: %', result;
   end if;
 
   page_one := public.get_report_export(
@@ -3073,6 +3299,7 @@ begin
       or (consolidated_page -> 'rows' -> 0 ->> 'leads') is null then
       raise exception 'Export consolidado incorreto: %', consolidated_page;
     end if;
+    consolidated_rows := consolidated_rows || consolidated_page -> 'rows';
     for consolidated_key in
       select (row ->> 'bucket') || '|' || (row ->> 'niche') || '|' || (row ->> 'city') || '|' || (row ->> 'service')
       from jsonb_array_elements(consolidated_page -> 'rows') row
@@ -3092,6 +3319,32 @@ begin
   consolidated_total := (consolidated_page ->> 'total')::bigint;
   if pg_catalog.cardinality(consolidated_keys) <> consolidated_total then
     raise exception 'Paginação consolidada perdeu registros: % de %.', consolidated_keys, consolidated_total;
+  end if;
+  if (select coalesce(sum((x ->> 'leads')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'leads')::bigint
+    or (select coalesce(sum((x ->> 'clients')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'clients')::bigint
+    or (select coalesce(sum((x ->> 'projects')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'projects')::bigint
+    or (select coalesce(sum((x ->> 'movements')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'movements')::bigint
+    or (select coalesce(sum((x ->> 'receipts_cents')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'receiptsCents')::bigint
+    or (select coalesce(sum((x ->> 'refunds_cents')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'refundsCents')::bigint
+    or (select coalesce(sum((x ->> 'paid_expenses_cents')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'paidExpensesCents')::bigint
+    or (select coalesce(sum((x ->> 'lead_estimated_cents')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'leadEstimatedCents')::bigint
+    or (select coalesce(sum((x ->> 'lead_negotiated_cents')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'leadNegotiatedCents')::bigint
+    or (select coalesce(sum((x ->> 'lead_contracted_cents')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'leadContractedSnapshotCents')::bigint
+    or (select coalesce(sum((x ->> 'contract_contracted_cents')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'contractContractedCents')::bigint
+    or (select coalesce(sum((x ->> 'project_contracted_cents')::bigint), 0) from jsonb_array_elements(consolidated_rows) x)
+      <> (result -> 'totals' ->> 'projectContractedCents')::bigint then
+    raise exception 'Export consolidado divergiu da visão: % versus %.', consolidated_rows, result;
   end if;
 
   savepoint report_export_limit;
@@ -3118,7 +3371,7 @@ begin
   if exists (
     select 1 from pg_catalog.pg_proc p
     join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public' and p.proname in ('get_report_consolidated', 'get_report_export') and p.prosecdef
+    where n.nspname = 'public' and p.proname in ('report_consolidated_groups', 'get_report_consolidated', 'get_report_export') and p.prosecdef
   ) then
     raise exception 'RPC consolidada/export marcada security definer.';
   end if;
@@ -3213,6 +3466,69 @@ from public.report_financial_entries f
 join public.financial_expenses e on e.id = f.entry_id
 where f.kind = 'expense' and f.status <> 'cancelled';
 
+-- Derivada canônica do Consolidado: visão e export consomem exatamente a mesma agregação.
+create or replace function public.report_consolidated_groups(
+  p_start timestamptz,
+  p_end timestamptz,
+  p_niche text default null,
+  p_city text default null,
+  p_service text default null
+)
+returns table (
+  bucket_start timestamp,
+  niche text,
+  city text,
+  service text,
+  leads bigint,
+  clients bigint,
+  projects bigint,
+  movements bigint,
+  receipts numeric,
+  refunds numeric,
+  expenses numeric,
+  estimated numeric,
+  negotiated numeric,
+  lead_contracted numeric,
+  contract_contracted numeric,
+  project_contracted numeric
+)
+language plpgsql
+stable
+security invoker
+set search_path = ''
+as $$
+declare
+  v_niche text := public.report_normalize_niche(p_niche);
+  v_city text := nullif(pg_catalog.btrim(p_city), '');
+  v_service text := nullif(pg_catalog.btrim(p_service), '');
+begin
+  perform public.report_validate_period(p_start, p_end);
+  return query
+    with params as (
+      select v_niche as niche, v_city as city, v_service as service
+    ), facts as (
+      select f.* from public.report_consolidated_facts f cross join params p
+      where f.occurred_at >= p_start and f.occurred_at < p_end
+        and (p.niche is null or f.niche = p.niche)
+        and (p.city is null or f.city = p.city)
+        and (p.service is null or f.service = p.service)
+    )
+    select
+      pg_catalog.date_trunc(public.report_bucket(p_start, p_end), f.occurred_at at time zone 'America/Sao_Paulo'),
+      coalesce(f.niche, 'Não informado'), coalesce(f.city, 'Não informado'), coalesce(f.service, 'Não informado'),
+      count(*) filter (where f.entity_type = 'lead'),
+      count(*) filter (where f.entity_type = 'client'),
+      count(*) filter (where f.entity_type = 'project'),
+      count(*) filter (where f.entity_type in ('payment', 'expense')),
+      coalesce(sum(f.receipt_value), 0), coalesce(sum(f.refund_value), 0), coalesce(sum(f.expense_value), 0),
+      coalesce(sum(f.estimated_value), 0), coalesce(sum(f.negotiated_value), 0),
+      coalesce(sum(case when f.entity_type = 'lead' then f.contracted_value else 0::numeric end), 0),
+      coalesce(sum(f.contract_value), 0), coalesce(sum(f.project_value), 0)
+    from facts f
+    group by 1, 2, 3, 4;
+end;
+$$;
+
 create or replace function public.get_report_consolidated(
   p_start timestamptz,
   p_end timestamptz,
@@ -3239,107 +3555,77 @@ begin
   end if;
 
   return (
-    with params as (select v_niche as niche, v_city as city, v_service as service),
-    facts as (
-      select f.* from public.report_consolidated_facts f cross join params p
-      where f.occurred_at >= p_start and f.occurred_at < p_end
-        and (p.niche is null or f.niche = p.niche)
-        and (p.city is null or f.city = p.city)
-        and (p.service is null or f.service = p.service)
+    with groups as (
+      select * from public.report_consolidated_groups(p_start, p_end, v_niche, v_city, v_service)
     ),
     summary as (
       select
-        count(*) filter (where entity_type = 'lead') as leads,
-        count(*) filter (where entity_type = 'client') as clients,
-        count(*) filter (where entity_type = 'project') as projects,
-        count(*) filter (where entity_type in ('payment', 'expense')) as movements,
-        coalesce(sum(receipt_value), 0) as receipts,
-        coalesce(sum(refund_value), 0) as refunds,
-        coalesce(sum(expense_value), 0) as expenses,
-        coalesce(sum(estimated_value), 0) as estimated,
-        coalesce(sum(negotiated_value), 0) as negotiated,
-        coalesce(sum(case when entity_type = 'lead' then contracted_value else 0::numeric end), 0) as lead_contracted,
-        coalesce(sum(contract_value), 0) as contract_contracted,
-        coalesce(sum(project_value), 0) as project_contracted
-      from facts
+        coalesce(sum(leads), 0)::bigint as leads,
+        coalesce(sum(clients), 0)::bigint as clients,
+        coalesce(sum(projects), 0)::bigint as projects,
+        coalesce(sum(movements), 0)::bigint as movements,
+        coalesce(sum(receipts), 0) as receipts,
+        coalesce(sum(refunds), 0) as refunds,
+        coalesce(sum(expenses), 0) as expenses,
+        coalesce(sum(estimated), 0) as estimated,
+        coalesce(sum(negotiated), 0) as negotiated,
+        coalesce(sum(lead_contracted), 0) as lead_contracted,
+        coalesce(sum(contract_contracted), 0) as contract_contracted,
+        coalesce(sum(project_contracted), 0) as project_contracted
+      from groups
     ),
     period_groups as (
       select b.bucket_start, b.label,
-        count(f.entity_id) filter (where f.entity_type = 'lead') as leads,
-        count(f.entity_id) filter (where f.entity_type = 'client') as clients,
-        count(f.entity_id) filter (where f.entity_type = 'project') as projects,
-        count(f.entity_id) filter (where f.entity_type in ('payment', 'expense')) as movements,
-        coalesce(sum(f.receipt_value), 0) as receipts,
-        coalesce(sum(f.refund_value), 0) as refunds,
-        coalesce(sum(f.expense_value), 0) as expenses,
-        coalesce(sum(f.estimated_value), 0) as estimated,
-        coalesce(sum(f.negotiated_value), 0) as negotiated,
-        coalesce(sum(case when f.entity_type = 'lead' then f.contracted_value else 0::numeric end), 0) as lead_contracted,
-        coalesce(sum(f.contract_value), 0) as contract_contracted,
-        coalesce(sum(f.project_value), 0) as project_contracted
+        coalesce(sum(g.leads), 0)::bigint as leads,
+        coalesce(sum(g.clients), 0)::bigint as clients,
+        coalesce(sum(g.projects), 0)::bigint as projects,
+        coalesce(sum(g.movements), 0)::bigint as movements,
+        coalesce(sum(g.receipts), 0) as receipts,
+        coalesce(sum(g.refunds), 0) as refunds,
+        coalesce(sum(g.expenses), 0) as expenses,
+        coalesce(sum(g.estimated), 0) as estimated,
+        coalesce(sum(g.negotiated), 0) as negotiated,
+        coalesce(sum(g.lead_contracted), 0) as lead_contracted,
+        coalesce(sum(g.contract_contracted), 0) as contract_contracted,
+        coalesce(sum(g.project_contracted), 0) as project_contracted
       from public.report_buckets(p_start, p_end) b
-      left join facts f on pg_catalog.date_trunc(public.report_bucket(p_start, p_end), f.occurred_at at time zone 'America/Sao_Paulo') = b.bucket_start
+      left join groups g on g.bucket_start = b.bucket_start
       group by b.bucket_start, b.label
     ),
     niche_groups as (
-      select coalesce(niche, 'Não informado') as niche,
-        count(*) filter (where entity_type = 'lead') as leads,
-        count(*) filter (where entity_type = 'client') as clients,
-        count(*) filter (where entity_type = 'project') as projects,
-        count(*) filter (where entity_type in ('payment', 'expense')) as movements,
-        coalesce(sum(receipt_value), 0) as receipts, coalesce(sum(refund_value), 0) as refunds,
-        coalesce(sum(expense_value), 0) as expenses, coalesce(sum(estimated_value), 0) as estimated,
-        coalesce(sum(negotiated_value), 0) as negotiated,
-        coalesce(sum(case when entity_type = 'lead' then contracted_value else 0::numeric end), 0) as lead_contracted,
-        coalesce(sum(contract_value), 0) as contract_contracted, coalesce(sum(project_value), 0) as project_contracted
-      from facts group by coalesce(niche, 'Não informado')
+      select niche,
+        sum(leads)::bigint as leads, sum(clients)::bigint as clients,
+        sum(projects)::bigint as projects, sum(movements)::bigint as movements,
+        sum(receipts) as receipts, sum(refunds) as refunds, sum(expenses) as expenses,
+        sum(estimated) as estimated, sum(negotiated) as negotiated,
+        sum(lead_contracted) as lead_contracted, sum(contract_contracted) as contract_contracted,
+        sum(project_contracted) as project_contracted
+      from groups group by niche
     ),
     city_groups as (
-      select coalesce(city, 'Não informado') as city,
-        count(*) filter (where entity_type = 'lead') as leads,
-        count(*) filter (where entity_type = 'client') as clients,
-        count(*) filter (where entity_type = 'project') as projects,
-        count(*) filter (where entity_type in ('payment', 'expense')) as movements,
-        coalesce(sum(receipt_value), 0) as receipts, coalesce(sum(refund_value), 0) as refunds,
-        coalesce(sum(expense_value), 0) as expenses, coalesce(sum(estimated_value), 0) as estimated,
-        coalesce(sum(negotiated_value), 0) as negotiated,
-        coalesce(sum(case when entity_type = 'lead' then contracted_value else 0::numeric end), 0) as lead_contracted,
-        coalesce(sum(contract_value), 0) as contract_contracted, coalesce(sum(project_value), 0) as project_contracted
-      from facts group by coalesce(city, 'Não informado')
+      select city,
+        sum(leads)::bigint as leads, sum(clients)::bigint as clients,
+        sum(projects)::bigint as projects, sum(movements)::bigint as movements,
+        sum(receipts) as receipts, sum(refunds) as refunds, sum(expenses) as expenses,
+        sum(estimated) as estimated, sum(negotiated) as negotiated,
+        sum(lead_contracted) as lead_contracted, sum(contract_contracted) as contract_contracted,
+        sum(project_contracted) as project_contracted
+      from groups group by city
     ),
     service_groups as (
-      select coalesce(service, 'Não informado') as service,
-        count(*) filter (where entity_type = 'lead') as leads,
-        count(*) filter (where entity_type = 'client') as clients,
-        count(*) filter (where entity_type = 'project') as projects,
-        count(*) filter (where entity_type in ('payment', 'expense')) as movements,
-        coalesce(sum(receipt_value), 0) as receipts, coalesce(sum(refund_value), 0) as refunds,
-        coalesce(sum(expense_value), 0) as expenses, coalesce(sum(estimated_value), 0) as estimated,
-        coalesce(sum(negotiated_value), 0) as negotiated,
-        coalesce(sum(case when entity_type = 'lead' then contracted_value else 0::numeric end), 0) as lead_contracted,
-        coalesce(sum(contract_value), 0) as contract_contracted, coalesce(sum(project_value), 0) as project_contracted
-      from facts group by coalesce(service, 'Não informado')
-    ),
-    cross_groups as (
-      select pg_catalog.date_trunc(public.report_bucket(p_start, p_end), occurred_at at time zone 'America/Sao_Paulo') as bucket_start,
-        coalesce(niche, 'Não informado') as niche, coalesce(city, 'Não informado') as city,
-        coalesce(service, 'Não informado') as service,
-        count(*) filter (where entity_type = 'lead') as leads,
-        count(*) filter (where entity_type = 'client') as clients,
-        count(*) filter (where entity_type = 'project') as projects,
-        count(*) filter (where entity_type in ('payment', 'expense')) as movements,
-        coalesce(sum(receipt_value), 0) as receipts, coalesce(sum(refund_value), 0) as refunds,
-        coalesce(sum(expense_value), 0) as expenses, coalesce(sum(estimated_value), 0) as estimated,
-        coalesce(sum(negotiated_value), 0) as negotiated,
-        coalesce(sum(case when entity_type = 'lead' then contracted_value else 0::numeric end), 0) as lead_contracted,
-        coalesce(sum(contract_value), 0) as contract_contracted, coalesce(sum(project_value), 0) as project_contracted
-      from facts
-      group by 1, 2, 3, 4
+      select service,
+        sum(leads)::bigint as leads, sum(clients)::bigint as clients,
+        sum(projects)::bigint as projects, sum(movements)::bigint as movements,
+        sum(receipts) as receipts, sum(refunds) as refunds, sum(expenses) as expenses,
+        sum(estimated) as estimated, sum(negotiated) as negotiated,
+        sum(lead_contracted) as lead_contracted, sum(contract_contracted) as contract_contracted,
+        sum(project_contracted) as project_contracted
+      from groups group by service
     ),
     cross_counted as (
-      select x.*, pg_catalog.row_number() over (order by bucket_start desc, niche desc, city desc, service desc) as position,
+      select g.*, pg_catalog.row_number() over (order by bucket_start desc, niche desc, city desc, service desc) as position,
         count(*) over () as total
-      from cross_groups x
+      from groups g
     )
     select jsonb_build_object(
       'meta', jsonb_build_object(
@@ -3381,7 +3667,7 @@ begin
       ), '[]'::jsonb),
       'byNiche', coalesce((
         select jsonb_agg(jsonb_build_object(
-          'bucket', 'Todos', 'niche', x.niche, 'city', 'Todas', 'service', 'Todos',
+          'bucket', (p_start at time zone 'America/Sao_Paulo'), 'niche', x.niche, 'city', 'Todas', 'service', 'Todos',
           'leads', x.leads, 'clients', x.clients, 'projects', x.projects, 'movements', x.movements,
           'receiptsCents', public.financial_to_cents(x.receipts), 'refundsCents', public.financial_to_cents(x.refunds),
           'paidExpensesCents', public.financial_to_cents(x.expenses),
@@ -3395,7 +3681,7 @@ begin
       ), '[]'::jsonb),
       'byCity', coalesce((
         select jsonb_agg(jsonb_build_object(
-          'bucket', 'Todos', 'niche', 'Todos', 'city', x.city, 'service', 'Todos',
+          'bucket', (p_start at time zone 'America/Sao_Paulo'), 'niche', 'Todos', 'city', x.city, 'service', 'Todos',
           'leads', x.leads, 'clients', x.clients, 'projects', x.projects, 'movements', x.movements,
           'receiptsCents', public.financial_to_cents(x.receipts), 'refundsCents', public.financial_to_cents(x.refunds),
           'paidExpensesCents', public.financial_to_cents(x.expenses),
@@ -3409,7 +3695,7 @@ begin
       ), '[]'::jsonb),
       'byService', coalesce((
         select jsonb_agg(jsonb_build_object(
-          'bucket', 'Todos', 'niche', 'Todos', 'city', 'Todas', 'service', x.service,
+          'bucket', (p_start at time zone 'America/Sao_Paulo'), 'niche', 'Todos', 'city', 'Todas', 'service', x.service,
           'leads', x.leads, 'clients', x.clients, 'projects', x.projects, 'movements', x.movements,
           'receiptsCents', public.financial_to_cents(x.receipts), 'refundsCents', public.financial_to_cents(x.refunds),
           'paidExpensesCents', public.financial_to_cents(x.expenses),
@@ -3577,30 +3863,12 @@ begin
       end if;
     end if;
 
-    with facts as (
-      select f.* from public.report_consolidated_facts f
-      where f.occurred_at >= p_start and f.occurred_at < p_end
-        and (v_niche is null or f.niche = v_niche)
-        and (v_city is null or f.city = v_city)
-        and (v_service is null or f.service = v_service)
-    ), grouped as (
-      select pg_catalog.date_trunc(public.report_bucket(p_start, p_end), occurred_at at time zone 'America/Sao_Paulo') as bucket_start,
-        coalesce(niche, 'Não informado') as niche, coalesce(city, 'Não informado') as city,
-        coalesce(service, 'Não informado') as service,
-        count(*) filter (where entity_type = 'lead') as leads,
-        count(*) filter (where entity_type = 'client') as clients,
-        count(*) filter (where entity_type = 'project') as projects,
-        count(*) filter (where entity_type in ('payment', 'expense')) as movements,
-        coalesce(sum(receipt_value), 0) as receipts, coalesce(sum(refund_value), 0) as refunds,
-        coalesce(sum(expense_value), 0) as expenses, coalesce(sum(estimated_value), 0) as estimated,
-        coalesce(sum(negotiated_value), 0) as negotiated,
-        coalesce(sum(case when entity_type = 'lead' then contracted_value else 0::numeric end), 0) as lead_contracted,
-        coalesce(sum(contract_value), 0) as contract_contracted, coalesce(sum(project_value), 0) as project_contracted
-      from facts group by 1, 2, 3, 4
+    with groups as (
+      select * from public.report_consolidated_groups(p_start, p_end, v_niche, v_city, v_service)
     ), counted as (
-      select count(*)::bigint as total from grouped
+      select count(*)::bigint as total from groups
     ), page as (
-      select g.* from grouped g
+      select g.* from groups g
       where v_cursor_bucket is null
         or (g.bucket_start, g.niche, g.city, g.service) > (v_cursor_bucket, v_cursor_niche, v_cursor_city, v_cursor_service)
       order by g.bucket_start, g.niche, g.city, g.service
@@ -3642,19 +3910,23 @@ begin
 end;
 $$;
 
+revoke all on function public.report_consolidated_groups(timestamptz, timestamptz, text, text, text)
+  from public, anon, authenticated;
 revoke all on function public.get_report_consolidated(timestamptz, timestamptz, text, text, text, text)
   from public, anon, authenticated;
 revoke all on function public.get_report_export(text, timestamptz, timestamptz, text, text, text, text, jsonb, integer)
   from public, anon, authenticated;
 revoke all on public.report_export_detail from public, anon, authenticated;
 grant select on public.report_export_detail to authenticated;
+grant execute on function public.report_consolidated_groups(timestamptz, timestamptz, text, text, text)
+  to authenticated;
 grant execute on function public.get_report_consolidated(timestamptz, timestamptz, text, text, text, text)
   to authenticated;
 grant execute on function public.get_report_export(text, timestamptz, timestamptz, text, text, text, text, jsonb, integer)
   to authenticated;
 ```
 
-- [ ] **Step 4: Executar o teste GREEN e commitar**
+- [ ] **Step 4: Executar o teste GREEN e revisar**
 
 Comandos:
 
@@ -3663,12 +3935,9 @@ npx supabase db reset
 psql "$LOCAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_reports.sql
 ```
 
-Resultado esperado: totais consolidados sem duplicação, export completo por cursor, rejeição de escopo/limite inválido, mutação posterior sem duplicação e aborto acima de 10.000 registros.
+Resultado esperado: totais consolidados sem duplicação, buckets locais válidos, export completo por cursor, rejeição de escopo/limite inválido, mutação posterior sem duplicação e aborto acima de 10.000 registros.
 
-```bash
-git add supabase/migrations/0010_etapa3_reports.sql supabase/tests/etapa3_reports.sql
-git commit -m "feat: adicionar consolidado e export cursorizado"
-```
+Comando de revisão: `git diff --check`.
 
 ---
 
@@ -3690,6 +3959,7 @@ git commit -m "feat: adicionar consolidado e export cursorizado"
 Inserir imediatamente antes do `rollback;` final:
 
 ```sql
+select pg_temp.report_test_seed_owners();
 set local role authenticated;
 select pg_catalog.set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true);
 
@@ -3707,6 +3977,36 @@ begin
     or not (result -> 'services') ? 'Cardápio' then
     raise exception 'Opções de filtro não usam dados reais: %', result;
   end if;
+  if (result ->> 'citiesTotal')::int < 3
+    or (result ->> 'servicesTotal')::int < 3
+    or (result ->> 'citiesTruncated')::boolean
+    or (result ->> 'servicesTruncated')::boolean then
+    raise exception 'Totais ou flags de truncagem incorretos nas opções: %', result;
+  end if;
+
+  savepoint report_filter_options_limit;
+  insert into public.leads (owner_id, name, city, status, offered_service, needs, created_at, updated_at)
+  select '00000000-0000-4000-8000-000000000001', 'Opção ' || n,
+    'Cidade ' || pg_catalog.lpad(n::text, 3, '0'), 'novo',
+    'Serviço ' || pg_catalog.lpad(n::text, 3, '0'), array['site'],
+    '2026-11-26T21:00:00Z', '2026-11-26T21:00:00Z'
+  from generate_series(1, 201) as n;
+  result := public.get_report_filter_options();
+  if pg_catalog.jsonb_array_length(result -> 'cities') <> 200
+    or pg_catalog.jsonb_array_length(result -> 'services') <> 200
+    or (result ->> 'citiesTotal')::int <= 200
+    or (result ->> 'servicesTotal')::int <= 200
+    or not (result ->> 'citiesTruncated')::boolean
+    or not (result ->> 'servicesTruncated')::boolean
+    or result -> 'cities' <> (
+      select jsonb_agg(value order by value) from jsonb_array_elements_text(result -> 'cities') value
+    )
+    or result -> 'services' <> (
+      select jsonb_agg(value order by value) from jsonb_array_elements_text(result -> 'services') value
+    ) then
+    raise exception 'Limite, ordenação, total ou truncagem das opções incorretos: %', result;
+  end if;
+  rollback to savepoint report_filter_options_limit;
 
   for function_name in select unnest(array[
     'get_report_prospecting', 'get_report_opportunities', 'get_report_clients',
@@ -3758,7 +4058,7 @@ begin
   foreach function_name in array array[
     'report_require_session', 'report_validate_period', 'report_normalize_niche',
     'report_bucket', 'report_buckets', 'report_rate', 'report_rate_json',
-    'report_export_scope', 'get_report_prospecting',
+    'report_export_scope', 'report_consolidated_groups', 'get_report_prospecting',
     'get_report_opportunities', 'get_report_clients', 'get_report_projects',
     'get_report_financial', 'get_report_consolidated', 'get_report_export',
     'get_report_filter_options'
@@ -3814,6 +4114,7 @@ begin
 end;
 $$;
 
+select pg_temp.report_test_seed_owners();
 set local role authenticated;
 select pg_catalog.set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000002', true);
 
@@ -3827,7 +4128,11 @@ begin
     raise exception 'Uma view de relatório vazou dados entre owners.';
   end if;
   if (public.get_report_filter_options() -> 'cities') <> '[]'::jsonb
-    or (public.get_report_filter_options() -> 'services') <> '[]'::jsonb then
+    or (public.get_report_filter_options() -> 'services') <> '[]'::jsonb
+    or (public.get_report_filter_options() ->> 'citiesTotal')::int <> 0
+    or (public.get_report_filter_options() ->> 'servicesTotal')::int <> 0
+    or (public.get_report_filter_options() ->> 'citiesTruncated')::boolean
+    or (public.get_report_filter_options() ->> 'servicesTruncated')::boolean then
     raise exception 'Opções de filtro vazaram dados entre owners.';
   end if;
 end;
@@ -3875,6 +4180,7 @@ begin
   owner_two_client := (conversion ->> 'client_id')::uuid;
   owner_two_contract := (conversion ->> 'contract_id')::uuid;
   owner_two_project := (conversion ->> 'project_id')::uuid;
+  perform pg_temp.report_test_freeze_owner('00000000-0000-4000-8000-000000000002', '2026-11-25T15:00:00Z');
 
   owner_two_receipt := (public.record_payment(jsonb_build_object(
     'contract_id', owner_two_contract, 'type', 'receipt', 'amount', '50.00',
@@ -3999,6 +4305,8 @@ Criar `src/services/reportService.test.ts`:
 
 ```ts
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { MAX_MONEY_CENTS } from '../lib/money'
+import { REPORT_VIEWS, type ReportView } from '../types/report'
 import { exportReport, getReportFilterOptions, loadReportData } from './reportService'
 
 const { rpc } = vi.hoisted(() => ({
@@ -4031,6 +4339,82 @@ function prospectingPayload() {
   }
 }
 
+const zeroRate = { numerator: 0, denominator: 0, value: null, sufficient: false }
+
+function consolidatedPayload() {
+  return {
+    meta,
+    totals: {
+      leads: 0, clients: 0, projects: 0, movements: 0, receiptsCents: 0, refundsCents: 0,
+      paidExpensesCents: 0, netCents: 0, leadEstimatedCents: 0, leadNegotiatedCents: 0,
+      leadContractedSnapshotCents: 0, contractContractedCents: 0, projectContractedCents: 0,
+    },
+    byPeriod: [], byNiche: [], byCity: [], byService: [], crossBuckets: [],
+    crossBucketsTruncated: false, groupsTruncated: false,
+  }
+}
+
+function payloadFor(view: ReportView) {
+  switch (view) {
+    case 'prospecting': return prospectingPayload()
+    case 'opportunities': return {
+      meta, totalLeads: 0, qualified: 0, notProspected: 0,
+      instagramWithoutSiteConfirmed: 0, instagramWithoutSiteUnverified: 0,
+      estimatedCents: 0, negotiatedCents: 0, contractedSnapshotCents: 0, receivedLedgerCents: 0,
+      conversionRate: zeroRate, byNiche: [], byNeed: [], byPriority: [], byCity: [], byState: [],
+      byService: [], ranking: [],
+    }
+    case 'clients': return {
+      meta, total: 0, active: 0, inactive: 0, inProject: 0, pendingPayment: 0, pendingCents: 0,
+      newInPeriod: 0, conversionsInPeriod: 0, series: [], byStatus: [], byNiche: [], byCity: [],
+      byService: [], history: [], historyTruncated: false,
+    }
+    case 'projects': return {
+      meta, total: 0, delayed: 0, averageDurationDays: null, completionRate: zeroRate,
+      byStatus: [], productivity: [],
+      attention: { total: 0, delayed: 0, pendingReview: 0, pendingApproval: 0, overdueTasks: 0, items: [], truncated: false },
+    }
+    case 'financial': return {
+      meta, contractedActiveCents: 0, receivedHistoricalCents: 0, pendingCents: 0,
+      periodReceiptsCents: 0, periodRefundsCents: 0, periodNetReceiptsCents: 0,
+      periodPaidExpensesCents: 0, pendingExpensesCents: 0, periodProfitCents: 0,
+      overdueCents: 0, overdueExpensesCents: 0, cashFlow: [], categories: [], paymentMethods: [],
+      overdue: [], upcoming: [], listsTruncated: false,
+    }
+    case 'consolidated': return consolidatedPayload()
+  }
+}
+
+function unsafePayload(view: ReportView) {
+  const unsafe = MAX_MONEY_CENTS + 1
+  switch (view) {
+    case 'prospecting': return {
+      ...prospectingPayload(),
+      series: [{ bucket: '2026-11-25T00:00:00', label: '25/11/2026', count: 1, amountCents: unsafe }],
+    }
+    case 'opportunities': return { ...payloadFor(view), estimatedCents: unsafe }
+    case 'clients': return { ...payloadFor(view), pendingCents: unsafe }
+    case 'projects': return {
+      ...payloadFor(view), byStatus: [{ key: 'completed', label: 'Concluído', count: 1, amountCents: unsafe }],
+    }
+    case 'financial': return { ...payloadFor(view), contractedActiveCents: unsafe }
+    case 'consolidated': return {
+      ...consolidatedPayload(), totals: { ...consolidatedPayload().totals, receiptsCents: unsafe },
+    }
+  }
+}
+
+function malformedPayload(view: ReportView) {
+  switch (view) {
+    case 'prospecting': return { ...prospectingPayload(), cohort: {} }
+    case 'opportunities': return { ...payloadFor(view), totalLeads: 'zero' }
+    case 'clients': return { ...payloadFor(view), history: [{}] }
+    case 'projects': return { ...payloadFor(view), attention: {} }
+    case 'financial': return { ...payloadFor(view), cashFlow: [{}] }
+    case 'consolidated': return { ...payloadFor(view), totals: {} }
+  }
+}
+
 beforeEach(() => {
   rpc.mockReset()
 })
@@ -4052,9 +4436,55 @@ describe('reportService', () => {
     })
   })
 
-  it('rejeita payload malformado em vez de renderizar número vazio', async () => {
-    rpc.mockResolvedValue({ data: { ...prospectingPayload(), cohort: {} }, error: null })
-    await expect(loadReportData('prospecting', { period: 'today' })).rejects.toThrow(/coorte.total/)
+  it.each(REPORT_VIEWS)('valida o payload mínimo da visão %s', async (view) => {
+    rpc.mockResolvedValue({ data: payloadFor(view), error: null })
+    await expect(loadReportData(view, { period: 'today' })).resolves.toMatchObject({ meta: { startDate: expect.any(String) } })
+  })
+
+  it.each(REPORT_VIEWS)('rejeita payload malformado na visão %s', async (view) => {
+    rpc.mockResolvedValue({ data: malformedPayload(view), error: null })
+    await expect(loadReportData(view, { period: 'today' })).rejects.toThrow(/Payload inválido|Inteiro inválido/)
+  })
+
+  it.each(REPORT_VIEWS)('rejeita centavos inseguros na visão %s', async (view) => {
+    rpc.mockResolvedValue({ data: unsafePayload(view), error: null })
+    await expect(loadReportData(view, { period: 'today' })).rejects.toThrow(/Centavos inseguros/)
+  })
+
+  it('aceita buckets locais em todos os grupos consolidados e rejeita sentinela ou fuso', async () => {
+    const bucket = {
+      bucket: '2026-11-20T00:00:00', niche: 'Todos', city: 'Todas', service: 'Todos',
+      leads: 0, clients: 0, projects: 0, movements: 0, receiptsCents: 0, refundsCents: 0,
+      paidExpensesCents: 0, leadEstimatedCents: 0, leadNegotiatedCents: 0,
+      leadContractedSnapshotCents: 0, contractContractedCents: 0, projectContractedCents: 0,
+    }
+    const payload = {
+      ...consolidatedPayload(),
+      byPeriod: [{ ...bucket }],
+      byNiche: [{ ...bucket, niche: 'barbearia' }],
+      byCity: [{ ...bucket, city: 'São Paulo' }],
+      byService: [{ ...bucket, service: 'Site' }],
+      crossBuckets: [{ ...bucket, niche: 'barbearia', city: 'São Paulo', service: 'Site' }],
+    }
+    const filters = { period: 'custom' as const, startDate: '2026-11-20', endDate: '2026-11-20' }
+    rpc.mockResolvedValue({ data: payload, error: null })
+    const result = await loadReportData('consolidated', filters)
+    expect(result).toMatchObject({
+      byPeriod: [{ bucket: '2026-11-20T00:00:00' }],
+      byNiche: [{ bucket: '2026-11-20T00:00:00', niche: 'barbearia' }],
+      byCity: [{ bucket: '2026-11-20T00:00:00', city: 'São Paulo' }],
+      byService: [{ bucket: '2026-11-20T00:00:00', service: 'Site' }],
+      crossBuckets: [{ bucket: '2026-11-20T00:00:00', niche: 'barbearia', city: 'São Paulo', service: 'Site' }],
+    })
+
+    for (const field of ['byNiche', 'byCity', 'byService'] as const) {
+      rpc.mockResolvedValue({ data: { ...payload, [field]: [{ ...bucket, bucket: 'Todos' }] }, error: null })
+      await expect(loadReportData('consolidated', filters)).rejects.toThrow(/Bucket local inválido/)
+    }
+    rpc.mockResolvedValue({ data: {
+      ...payload, crossBuckets: [{ ...bucket, bucket: '2026-11-20T00:00:00Z' }],
+    }, error: null })
+    await expect(loadReportData('consolidated', filters)).rejects.toThrow(/Bucket local inválido/)
   })
 
   it('rejeita taxa com valor diferente da contagem e amostra insuficiente incoerente', async () => {
@@ -4073,11 +4503,17 @@ describe('reportService', () => {
     await expect(loadReportData('prospecting', { period: 'today' })).rejects.toThrow(/Amostra inválida/)
   })
 
-  it('carrega cidades e serviços reais', async () => {
-    rpc.mockResolvedValue({ data: { cities: ['Santos', 'São Paulo'], services: ['Site'] }, error: null })
+  it('carrega cidades e serviços reais com totais e truncagem', async () => {
+    rpc.mockResolvedValue({ data: {
+      cities: ['Santos', 'São Paulo'], services: ['Site'], citiesTotal: 2, servicesTotal: 1,
+      citiesTruncated: false, servicesTruncated: false,
+    }, error: null })
     await expect(getReportFilterOptions()).resolves.toEqual({
-      cities: ['Santos', 'São Paulo'], services: ['Site'],
+      cities: ['Santos', 'São Paulo'], services: ['Site'], citiesTotal: 2, servicesTotal: 1,
+      citiesTruncated: false, servicesTruncated: false,
     })
+    rpc.mockResolvedValue({ data: { cities: [], services: [], citiesTotal: 0 }, error: null })
+    await expect(getReportFilterOptions()).rejects.toThrow(/servicesTotal/)
   })
 
   it('pagina o export até o fim e só então monta o CSV', async () => {
@@ -4178,6 +4614,14 @@ function text(value: unknown, path: string): string {
   return value
 }
 
+function localBucket(value: unknown, path: string): string {
+  const result = text(value, path)
+  if (!/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?)?$/.test(result)) {
+    throw new Error(`Bucket local inválido em ${path}.`)
+  }
+  return result
+}
+
 function nullableText(value: unknown, path: string): string | null {
   if (value === null || value === undefined) return null
   return text(value, path)
@@ -4262,7 +4706,7 @@ function parseSeries(value: unknown, path: string): ReportSeriesPoint[] {
   return array(value, path).map((item, index) => {
     const raw = object(item, `${path}.${index}`)
     return {
-      bucket: text(raw.bucket, `${path}.${index}.bucket`), label: text(raw.label, `${path}.${index}.label`),
+      bucket: localBucket(raw.bucket, `${path}.${index}.bucket`), label: text(raw.label, `${path}.${index}.label`),
       count: nonNegative(raw.count, `${path}.${index}.count`),
       ...(raw.numerator === undefined ? {} : { numerator: nonNegative(raw.numerator, `${path}.${index}.numerator`) }),
       ...(raw.denominator === undefined ? {} : { denominator: nonNegative(raw.denominator, `${path}.${index}.denominator`) }),
@@ -4409,7 +4853,7 @@ function parseFinancial(raw: Json, meta: ReportMeta): FinancialReport {
 function parseCross(value: unknown, path: string) {
   const raw = object(value, path)
   return {
-    bucket: text(raw.bucket, `${path}.bucket`), niche: text(raw.niche, `${path}.niche`),
+    bucket: localBucket(raw.bucket, `${path}.bucket`), niche: text(raw.niche, `${path}.niche`),
     city: text(raw.city, `${path}.city`), service: text(raw.service, `${path}.service`),
     leads: nonNegative(raw.leads, `${path}.leads`), clients: nonNegative(raw.clients, `${path}.clients`),
     projects: nonNegative(raw.projects, `${path}.projects`), movements: nonNegative(raw.movements, `${path}.movements`),
@@ -4490,6 +4934,10 @@ export async function getReportFilterOptions(): Promise<ReportFilterOptions> {
   return {
     cities: array(payload.cities, 'cities').map((item) => text(item, 'city')),
     services: array(payload.services, 'services').map((item) => text(item, 'service')),
+    citiesTotal: nonNegative(payload.citiesTotal, 'citiesTotal'),
+    servicesTotal: nonNegative(payload.servicesTotal, 'servicesTotal'),
+    citiesTruncated: boolean(payload.citiesTruncated, 'citiesTruncated'),
+    servicesTruncated: boolean(payload.servicesTruncated, 'servicesTruncated'),
   }
 }
 
@@ -4497,7 +4945,7 @@ function parseCursor(value: unknown, module: ReportExportModule): ReportExportCu
   const raw = object(value, 'cursor')
   const scope = text(raw.scope, 'cursor.scope')
   if (module === 'consolidated') {
-    return { scope, bucket: text(raw.bucket, 'cursor.bucket'), niche: text(raw.niche, 'cursor.niche'), city: text(raw.city, 'cursor.city'), service: text(raw.service, 'cursor.service') }
+    return { scope, bucket: localBucket(raw.bucket, 'cursor.bucket'), niche: text(raw.niche, 'cursor.niche'), city: text(raw.city, 'cursor.city'), service: text(raw.service, 'cursor.service') }
   }
   return { scope, occurredAt: text(raw.occurredAt, 'cursor.occurredAt'), id: text(raw.id, 'cursor.id') }
 }
@@ -4579,23 +5027,30 @@ set search_path = ''
 as $$
 begin
   perform public.report_require_session();
-  return jsonb_build_object(
-    'cities', coalesce((
-      select jsonb_agg(city order by city) from (
-        select nullif(pg_catalog.btrim(city), '') as city from public.leads where city is not null
-        union
-        select nullif(pg_catalog.btrim(city), '') from public.clients where city is not null
-      ) cities where city is not null
-    ), '[]'::jsonb),
-    'services', coalesce((
-      select jsonb_agg(service order by service) from (
-        select nullif(pg_catalog.btrim(offered_service), '') as service from public.leads where offered_service is not null
-        union
-        select nullif(pg_catalog.btrim(service), '') from public.contracts where service is not null
-        union
-        select nullif(pg_catalog.btrim(service), '') from public.projects where service is not null
-      ) services where service is not null
-    ), '[]'::jsonb)
+  return (
+    with cities as (
+      select nullif(pg_catalog.btrim(city), '') as city from public.leads where city is not null
+      union
+      select nullif(pg_catalog.btrim(city), '') from public.clients where city is not null
+    ), services as (
+      select nullif(pg_catalog.btrim(offered_service), '') as service from public.leads where offered_service is not null
+      union
+      select nullif(pg_catalog.btrim(service), '') from public.contracts where service is not null
+      union
+      select nullif(pg_catalog.btrim(service), '') from public.projects where service is not null
+    )
+    select jsonb_build_object(
+      'cities', coalesce((
+        select jsonb_agg(city order by city) from (select city from cities where city is not null order by city limit 200) x
+      ), '[]'::jsonb),
+      'services', coalesce((
+        select jsonb_agg(service order by service) from (select service from services where service is not null order by service limit 200) x
+      ), '[]'::jsonb),
+      'citiesTotal', (select count(*) from cities where city is not null),
+      'servicesTotal', (select count(*) from services where service is not null),
+      'citiesTruncated', (select count(*) from cities where city is not null) > 200,
+      'servicesTruncated', (select count(*) from services where service is not null) > 200
+    )
   );
 end;
 $$;
@@ -4604,7 +5059,7 @@ revoke all on function public.get_report_filter_options() from public, anon, aut
 grant execute on function public.get_report_filter_options() to authenticated;
 ```
 
-- [ ] **Step 5: Executar testes GREEN e commitar**
+- [ ] **Step 5: Executar testes GREEN e revisar**
 
 Comandos:
 
@@ -4612,15 +5067,10 @@ Comandos:
 npm test -- src/services/reportService.test.ts src/lib/reports.test.ts
 npx supabase db reset
 psql "$LOCAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_reports.sql
+git diff --check
 ```
 
 Resultado esperado: parsers, chamadas, opções reais, paginação, falha sem parcial, cursor repetido e limite de segurança passando.
-
-```bash
-git add src/services/reportService.ts src/services/reportService.test.ts \
-  supabase/migrations/0010_etapa3_reports.sql supabase/tests/etapa3_reports.sql
-git commit -m "feat: integrar relatórios ao Supabase"
-```
 
 ---
 
@@ -4931,13 +5381,6 @@ Resultado esperado: carga inicial, corrida entre requisições, troca de escopo,
 
 Comando de revisão: `git diff --check`.
 
-- [ ] **Step 4: Criar commit**
-
-```bash
-git add src/hooks/useReportData.ts src/hooks/useReportData.test.tsx
-git commit -m "feat: estabilizar snapshots das consultas de relatórios"
-```
-
 ---
 
 ### Task 10: Implementar filtros, indicadores, estados, exportação e gráficos lazy
@@ -4965,6 +5408,7 @@ Criar `src/components/reports/ReportComponents.test.tsx`:
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ReportFilterOptions } from '../../types/report'
 import { ReportExportButton } from './ReportExportButton'
 import { ReportFiltersBar } from './ReportFiltersBar'
 import { ReportMetric, ReportRateMetric } from './ReportMetric'
@@ -4972,6 +5416,10 @@ import { ReportEmpty, ReportError, ReportLoading } from './ReportsPageStates'
 
 const { exportReport } = vi.hoisted(() => ({ exportReport: vi.fn() }))
 vi.mock('../../services/reportService', () => ({ exportReport }))
+const emptyOptions: ReportFilterOptions = {
+  cities: [], services: [], citiesTotal: 0, servicesTotal: 0,
+  citiesTruncated: false, servicesTruncated: false,
+}
 
 const createUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
 const revokeUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
@@ -5012,7 +5460,7 @@ describe('controles de relatórios', () => {
       <ReportFiltersBar
         view="financial"
         filters={{ period: 'today', status: 'active' }}
-        options={{ cities: ['Santos'], services: ['Consultoria'] }}
+        options={{ cities: ['Santos'], services: ['Consultoria'], citiesTotal: 1, servicesTotal: 1, citiesTruncated: false, servicesTruncated: false }}
         onChange={onChange}
       />,
     )
@@ -5025,12 +5473,21 @@ describe('controles de relatórios', () => {
     expect(onChange).toHaveBeenCalledWith({ period: 'today', status: 'active', city: 'Santos' })
   })
 
+  it('exibe totais e aviso quando cidades ou serviços são truncados', () => {
+    render(<ReportFiltersBar view="clients" filters={{ period: 'today' }} options={{
+      cities: ['Santos'], services: ['Site'], citiesTotal: 201, servicesTotal: 250,
+      citiesTruncated: true, servicesTruncated: true,
+    }} onChange={vi.fn()} />)
+    expect(screen.getByText(/Cidades: 1 de 201; serviços: 1 de 250/)).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('limitada a 200 valores')
+  })
+
   it('mostra datas inicial e final somente no período personalizado', () => {
     const { rerender } = render(
       <ReportFiltersBar
         view="clients"
         filters={{ period: 'custom', startDate: '2026-11-20', endDate: '2026-11-26' }}
-        options={{ cities: [], services: [] }}
+        options={emptyOptions}
         onChange={vi.fn()}
       />,
     )
@@ -5041,7 +5498,7 @@ describe('controles de relatórios', () => {
       <ReportFiltersBar
         view="clients"
         filters={{ period: 'today' }}
-        options={{ cities: [], services: [] }}
+        options={emptyOptions}
         onChange={vi.fn()}
       />,
     )
@@ -5051,14 +5508,14 @@ describe('controles de relatórios', () => {
 
   it('exibe rótulos pt-BR de nicho e status sem exibir códigos crus', () => {
     const { rerender } = render(
-      <ReportFiltersBar view="prospecting" filters={{ period: 'today' }} options={{ cities: [], services: [] }} onChange={vi.fn()} />,
+      <ReportFiltersBar view="prospecting" filters={{ period: 'today' }} options={emptyOptions} onChange={vi.fn()} />,
     )
     expect(screen.getByRole('option', { name: 'Barbearia' })).toBeTruthy()
     expect(screen.getByRole('option', { name: 'Contato realizado' })).toBeTruthy()
     expect(screen.queryByRole('option', { name: 'barbearia' })).toBeNull()
     expect(screen.queryByRole('option', { name: 'contato_realizado' })).toBeNull()
 
-    rerender(<ReportFiltersBar view="projects" filters={{ period: 'today' }} options={{ cities: [], services: [] }} onChange={vi.fn()} />)
+    rerender(<ReportFiltersBar view="projects" filters={{ period: 'today' }} options={emptyOptions} onChange={vi.fn()} />)
     expect(screen.getByRole('option', { name: 'Em desenvolvimento' })).toBeTruthy()
   })
 
@@ -5093,20 +5550,18 @@ describe('controles de relatórios', () => {
   })
 
   it('mantém unidade monetária em centavos sem conversão flutuante', () => {
-    render(<ReportMetric label="Recebido" value="R$ 1.234,56" hint="Ledger financeiro" />)
-    expect(screen.getByRole('group', { name: 'Recebido' }).textContent).toContain('R$ 1.234,56')
+    render(<ReportMetric label="Recebido" value={123456} hint="Ledger financeiro" />)
+    expect(screen.getByRole('group', { name: 'Recebido' }).textContent).toContain('1.234,56')
     expect(screen.getByText('Ledger financeiro')).toBeTruthy()
   })
 })
 
 describe('ReportExportButton', () => {
   it('oferece recebimentos e despesas no Financeiro e só baixa ao concluir', async () => {
+    let resolve!: (file: { csv: string; fileName: string; total: number }) => void
     exportReport.mockImplementation((_module, _filters, onProgress) => {
       onProgress(1000, 2000)
-      return Promise.resolve({
-        csv: '\uFEFFNome;Valor\r\nLead;1,00\r\n',
-        fileName: 'ber-relatorio-receipts-2026-11-20-a-2026-11-26.csv', total: 1,
-      })
+      return new Promise((done) => { resolve = done })
     })
     render(<ReportExportButton view="financial" filters={{ period: 'today' }} />)
 
@@ -5114,11 +5569,23 @@ describe('ReportExportButton', () => {
     expect(screen.getByRole('option', { name: 'Despesas' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Exportar CSV' }))
 
-    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('1000 de 2000 registros'))
+    expect((screen.getByRole('button', { name: 'Exportar CSV' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(anchorClick).not.toHaveBeenCalled()
+    expect(createObjectURL).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolve({
+        csv: '\uFEFFNome;Valor\r\nLead;1,00\r\n',
+        fileName: 'ber-relatorio-receipts-2026-11-20-a-2026-11-26.csv', total: 1,
+      })
+    })
     expect(exportReport).toHaveBeenCalledWith('receipts', { period: 'today' }, expect.any(Function))
+    expect(anchorClick).toHaveBeenCalledTimes(1)
     expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob))
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:relatorio')
     expect(screen.getByRole('status').textContent).toContain('1 registro')
+    expect((screen.getByRole('button', { name: 'Exportar CSV' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('descarta a exportação anterior quando qualquer filtro muda', async () => {
@@ -5159,7 +5626,7 @@ Falha esperada: módulos de componentes ausentes.
 Criar `src/components/reports/ReportFiltersBar.tsx`:
 
 ```tsx
-import type { ReportFilters, ReportPeriod, ReportView } from '../../types/report'
+import type { ReportFilterOptions, ReportFilters, ReportPeriod, ReportView } from '../../types/report'
 import { reportNicheLabel, reportNiches, reportStatusLabel, reportStatusOptions } from '../../types/report'
 import { Card } from '../ui/Card'
 
@@ -5173,7 +5640,7 @@ const PERIODS: Array<[ReportPeriod, string]> = [
 interface ReportFiltersBarProps {
   view: ReportView
   filters: ReportFilters
-  options: { cities: string[]; services: string[] }
+  options: ReportFilterOptions
   onChange: (filters: ReportFilters) => void
 }
 
@@ -5239,6 +5706,14 @@ export function ReportFiltersBar({ view, filters, options, onChange }: ReportFil
         )}
       </div>
       <p className="mt-3 text-xs text-muted">Datas inclusivas em America/Sao_Paulo; o fim é exclusivo no servidor.</p>
+      <p className="mt-1 text-xs text-muted">
+        Cidades: {options.cities.length} de {options.citiesTotal}; serviços: {options.services.length} de {options.servicesTotal}.
+      </p>
+      {(options.citiesTruncated || options.servicesTruncated) && (
+        <p role="status" className="mt-1 text-xs text-warning">
+          A lista de opções foi limitada a 200 valores por campo; cidades ou serviços fora da lista não aparecem no seletor.
+        </p>
+      )}
     </Card>
   )
 }
@@ -5248,11 +5723,12 @@ Criar `src/components/reports/ReportMetric.tsx`:
 
 ```tsx
 import type { ReportRate } from '../../types/report'
+import { formatReportMoney } from '../../lib/reports'
 import { Card } from '../ui/Card'
 
 interface ReportMetricProps {
   label: string
-  value: string
+  value: string | number
   hint?: string
   tone?: 'default' | 'accent' | 'danger'
 }
@@ -5262,7 +5738,7 @@ export function ReportMetric({ label, value, hint, tone = 'default' }: ReportMet
     <Card className={tone === 'danger' ? 'border-danger/40' : tone === 'accent' ? 'border-accent/40' : ''}>
       <div role="group" aria-label={label}>
         <p className="text-xs text-muted">{label}</p>
-        <p className="mt-1 font-display text-xl font-bold text-ink">{value}</p>
+        <p className="mt-1 font-display text-xl font-bold text-ink">{typeof value === 'number' ? formatReportMoney(value) : value}</p>
         {hint && <p className="mt-1 text-xs text-muted">{hint}</p>}
       </div>
     </Card>
@@ -5453,7 +5929,7 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, ComposedChart, Line, LineChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
-import { formatReportMoney } from '../../lib/reports'
+import { formatReportDate, formatReportMoney } from '../../lib/reports'
 import { reportGroupLabel, reportNicheLabel } from '../../types/report'
 import type { ReportData, ReportSeriesPoint } from '../../types/report'
 import { Card } from '../ui/Card'
@@ -5695,11 +6171,12 @@ function ConsolidatedCharts({ data }: { data: Extract<ReportData, { crossBuckets
   return (
     <div className="grid gap-5 lg:grid-cols-2">
       <Chart title="Leads, clientes e projetos por período" headers={['Período', 'Leads', 'Clientes', 'Projetos']}
-        rows={data.byPeriod.map((item) => [item.bucket, item.leads, item.clients, item.projects])}>
+        rows={data.byPeriod.map((item) => [formatReportDate(item.bucket), item.leads, item.clients, item.projects])}>
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={data.byPeriod}>
             <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
-            <XAxis dataKey="bucket" {...AXIS} /><YAxis allowDecimals={false} {...AXIS} /><Tooltip contentStyle={TOOLTIP} />
+            <XAxis dataKey="bucket" tickFormatter={(value) => formatReportDate(String(value))} {...AXIS} />
+            <YAxis allowDecimals={false} {...AXIS} /><Tooltip contentStyle={TOOLTIP} />
             <Bar dataKey="leads" name="Leads" fill="#6db5ff" />
             <Bar dataKey="clients" name="Clientes" fill="#22c55e" />
             <Bar dataKey="projects" name="Projetos" fill="#fefa3d" />
@@ -5729,15 +6206,6 @@ Comando: `npm test -- src/components/reports/ReportComponents.test.tsx`
 Resultado esperado: filtros, datas customizadas, amostra mínima, estados, módulos de export, progresso, download completo e falha sem parcial passando sem aviso de console.
 
 Comando de revisão: `git diff --check`.
-
-- [ ] **Step 5: Criar commit**
-
-```bash
-git add src/components/reports/ReportFiltersBar.tsx src/components/reports/ReportMetric.tsx \
-  src/components/reports/ReportExportButton.tsx src/components/reports/ReportsPageStates.tsx \
-  src/components/reports/ReportCharts.tsx src/components/reports/ReportComponents.test.tsx
-git commit -m "feat: adicionar controles e gráficos dos relatórios"
-```
 
 ---
 
@@ -5790,6 +6258,9 @@ vi.mock('recharts', () => {
 const USER_A = { id: 'usuario-a-sintetico', email: 'a@exemplo.invalid' } as User
 const USER_B = { id: 'usuario-b-sintetico', email: 'b@exemplo.invalid' } as User
 const signOut = vi.fn()
+const createUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+const revokeUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+let anchorClick: ReturnType<typeof vi.spyOn>
 
 function meta(): ReportMeta {
   return {
@@ -5887,8 +6358,14 @@ beforeEach(() => {
   loadReportData.mockReset()
   getReportFilterOptions.mockReset()
   exportReport.mockReset()
-  getReportFilterOptions.mockResolvedValue({ cities: ['Santos'], services: ['Site'] })
+  getReportFilterOptions.mockResolvedValue({
+    cities: ['Santos'], services: ['Site'], citiesTotal: 1, servicesTotal: 1,
+    citiesTruncated: false, servicesTruncated: false,
+  })
   loadReportData.mockImplementation(async (view: ReportView) => reports()[view])
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:relatorio') })
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
   consoleError = vi.spyOn(console, 'error')
   consoleWarn = vi.spyOn(console, 'warn')
 })
@@ -5898,6 +6375,11 @@ afterEach(() => {
   expect(consoleWarn).not.toHaveBeenCalled()
   consoleError.mockRestore()
   consoleWarn.mockRestore()
+  anchorClick.mockRestore()
+  if (createUrlDescriptor) Object.defineProperty(URL, 'createObjectURL', createUrlDescriptor)
+  else Reflect.deleteProperty(URL, 'createObjectURL')
+  if (revokeUrlDescriptor) Object.defineProperty(URL, 'revokeObjectURL', revokeUrlDescriptor)
+  else Reflect.deleteProperty(URL, 'revokeObjectURL')
 })
 
 describe('ReportsPage', () => {
@@ -5943,8 +6425,8 @@ describe('ReportsPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Oportunidades' }))
     await screen.findByRole('group', { name: 'Leads no período' })
-    expect(screen.getByText('Precisa de site')).toBeTruthy()
-    expect(screen.getByText('Média')).toBeTruthy()
+    expect(screen.getAllByText('Precisa de site').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Média').length).toBeGreaterThan(0)
     expect(screen.queryByText('site')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Clientes' }))
@@ -5954,7 +6436,7 @@ describe('ReportsPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Projetos' }))
     await screen.findByRole('group', { name: 'Total de projetos' })
-    expect(screen.getByText('Em desenvolvimento')).toBeTruthy()
+    expect(screen.getAllByText('Em desenvolvimento').length).toBeGreaterThan(0)
     expect(screen.queryByText('in_development')).toBeNull()
   })
 
@@ -5987,7 +6469,41 @@ describe('ReportsPage', () => {
     expect(screen.queryByRole('list')).toBeNull()
   })
 
+  it.each([
+    ['prospecting', 'Prospecção', 'novo', 'Coorte de cadastro', 'Clientes', 'Total de clientes'],
+    ['prospecting', 'Prospecção', 'novo', 'Coorte de cadastro', 'Projetos', 'Total de projetos'],
+    ['opportunities', 'Oportunidades', 'negociando', 'Leads no período', 'Clientes', 'Total de clientes'],
+    ['opportunities', 'Oportunidades', 'negociando', 'Leads no período', 'Projetos', 'Total de projetos'],
+  ] as const)('limpa status de %s ao ir para %s e não o restaura no retorno', async (
+    source, sourceTab, status, sourceMetric, targetTab, targetMetric,
+  ) => {
+    render(pageFor(USER_A))
+    await screen.findByRole('group', { name: sourceMetric })
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: status } })
+    await waitFor(() => expect(loadReportData).toHaveBeenLastCalledWith(
+      source, { period: 'last_30_days', status },
+    ))
+
+    fireEvent.click(screen.getByRole('button', { name: targetTab }))
+    await screen.findByRole('group', { name: targetMetric })
+    const incompatibleStatus = screen.getByLabelText('Status') as HTMLSelectElement
+    expect(incompatibleStatus.value).toBe('')
+    expect(incompatibleStatus.disabled).toBe(false)
+    expect(loadReportData).toHaveBeenLastCalledWith(targetTab === 'Clientes' ? 'clients' : 'projects', {
+      period: 'last_30_days',
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: sourceTab }))
+    await screen.findByRole('group', { name: sourceMetric })
+    expect((screen.getByLabelText('Status') as HTMLSelectElement).value).toBe('')
+    expect(loadReportData).toHaveBeenLastCalledWith(source, { period: 'last_30_days' })
+  })
+
   it('aplica o mesmo filtro à visão e à exportação e remove status inaplicável', async () => {
+    exportReport.mockResolvedValue({
+      csv: '\uFEFFNome;Valor\r\nLead;1,00\r\n',
+      fileName: 'ber-relatorio-receipts-2026-11-20-a-2026-11-26.csv', total: 1,
+    })
     render(pageFor(USER_A))
     await screen.findByRole('group', { name: 'Coorte de cadastro' })
     fireEvent.change(screen.getByLabelText('Cidade'), { target: { value: 'Santos' } })
@@ -5999,7 +6515,11 @@ describe('ReportsPage', () => {
     await screen.findByRole('group', { name: 'Contratado ativo' })
     expect((screen.getByLabelText('Status') as HTMLSelectElement).disabled).toBe(true)
     expect(loadReportData).toHaveBeenLastCalledWith('financial', { period: 'last_30_days', city: 'Santos' })
-    expect(screen.getByRole('button', { name: 'Exportar CSV' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Exportar CSV' }))
+    expect(exportReport).toHaveBeenCalledWith(
+      'receipts', { period: 'last_30_days', city: 'Santos' }, expect.any(Function),
+    )
+    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(1))
   })
 
   it('mostra loading antes do módulo lazy e só publica o snapshot após a resposta', async () => {
@@ -6020,7 +6540,7 @@ describe('ReportsPage', () => {
       ...empty, cohort: { total: 0 },
       events: { contacts: 0, contactedLeads: 0, responses: 0, respondedLeads: 0, conversions: 0 },
     })
-    const utils = render(pageFor(USER_A))
+    render(pageFor(USER_A))
     expect(await screen.findByRole('heading', { name: 'Nenhum dado no recorte' })).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
 
@@ -6029,7 +6549,7 @@ describe('ReportsPage', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Falha ao consultar')
     fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
     expect(await screen.findByRole('group', { name: 'Coorte de cadastro' })).toBeTruthy()
-    expect(utils.container).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('falha das opções não bloqueia o relatório e oferece retry próprio', async () => {
@@ -6156,7 +6676,7 @@ function CrossTable({ title, rows }: { title: string; rows: ReportCrossBucket[] 
             </tr></thead>
             <tbody>{rows.map((row, index) => (
               <tr key={`${row.bucket}-${row.niche}-${row.city}-${row.service}-${index}`}>
-                <td className="border-b border-line/60 p-2">{row.bucket}</td>
+                <td className="border-b border-line/60 p-2">{formatReportDate(row.bucket)}</td>
                 <td className="border-b border-line/60 p-2">{reportNicheLabel(row.niche)}</td>
                 <td className="border-b border-line/60 p-2">{row.city}</td>
                 <td className="border-b border-line/60 p-2">{row.service}</td>
@@ -6433,7 +6953,7 @@ import { ReportEmpty, ReportError, ReportLoading } from '../components/reports/R
 import { ReportViewContent } from '../components/reports/ReportViewContent'
 import { useAuth } from '../hooks/useAuth'
 import { useReportData } from '../hooks/useReportData'
-import { formatReportDate, formatReportDateTime } from '../lib/reports'
+import { formatReportDate, formatReportDateTime, normalizeReportFilters } from '../lib/reports'
 import { getReportFilterOptions } from '../services/reportService'
 import {
   REPORT_VIEWS, reportStatusOptions, type ReportData, type ReportFilterOptions,
@@ -6473,7 +6993,10 @@ function ReportsContent() {
   const { data, loading, error, reload } = useReportData(view, filters)
   const [optionsReload, setOptionsReload] = useState(0)
   const [options, setOptions] = useState<OptionsState>({
-    data: { cities: [], services: [] }, loading: true, error: null,
+    data: {
+      cities: [], services: [], citiesTotal: 0, servicesTotal: 0,
+      citiesTruncated: false, servicesTruncated: false,
+    }, loading: true, error: null,
   })
 
   useEffect(() => {
@@ -6483,7 +7006,10 @@ function ReportsContent() {
       (result) => { if (active) setOptions({ data: result, loading: false, error: null }) },
       (cause: unknown) => {
         if (active) setOptions({
-          data: { cities: [], services: [] }, loading: false,
+          data: {
+            cities: [], services: [], citiesTotal: 0, servicesTotal: 0,
+            citiesTruncated: false, servicesTruncated: false,
+          }, loading: false,
           error: cause instanceof Error ? cause.message : 'Erro ao carregar opções de filtro.',
         })
       },
@@ -6492,14 +7018,8 @@ function ReportsContent() {
   }, [optionsReload])
 
   const changeView = (next: ReportView) => {
+    setFilters((current) => normalizeReportFilters(next, current))
     setView(next)
-    if (reportStatusOptions(next) === null) {
-      setFilters((current) => {
-        const normalized = { ...current }
-        delete normalized.status
-        return normalized
-      })
-    }
   }
 
   return (
@@ -6575,13 +7095,6 @@ Resultado esperado: seis abas e visões, filtros compartilhados, módulo lazy, l
 
 Comando de revisão: `git diff --check`.
 
-- [ ] **Step 5: Criar commit**
-
-```bash
-git add src/components/reports/ReportViewContent.tsx src/pages/ReportsPage.tsx src/pages/ReportsPage.test.tsx
-git commit -m "feat: compor pagina e seis visoes de relatorios"
-```
-
 ---
 
 ### Task 12: Ativar a rota lazy e isolar o Recharts do Dashboard
@@ -6643,6 +7156,8 @@ Falha esperada: `/relatorios` ainda renderiza `Módulo relatorios`.
 - [ ] **Step 2: Editar a rota e criar o módulo lazy do Dashboard**
 
 Fazer edições cirúrgicas em `src/routes/AppRoutes.tsx`. Preservar todos os imports e elementos de rota já existentes, incluindo `ClientsPage`, `ClientNewPage`, `ClientDetailPage`, `/clientes`, `/clientes/novo` e `/clientes/:id`. Não substituir o arquivo integralmente nem reverter rotas eventualmente implementadas pelos Planos 2–3.
+
+Depois que `/relatorios` deixar de usar `ModulePlaceholderPage`, remover de `src/routes/AppRoutes.tsx` o import `import { ModulePlaceholderPage } from '../pages/ModulePlaceholderPage'`. Preservar todas as demais rotas/imports e não apagar `src/pages/ModulePlaceholderPage.tsx`.
 
 Acrescentar o import do React:
 
@@ -6846,14 +7361,6 @@ git diff --check
 
 Resultado esperado: rota lazy, rotas e testes anteriores preservados, cinco gráficos do Dashboard com os mesmos dados/cores e todas as jornadas anteriores passando sem aviso de console.
 
-- [ ] **Step 6: Criar commit**
-
-```bash
-git add src/routes/AppRoutes.tsx src/routes/AppRoutes.test.tsx \
-  src/components/dashboard/DashboardCharts.tsx src/pages/DashboardPage.tsx src/pages/DashboardPage.test.tsx
-git commit -m "perf: carregar relatorios e recharts sob demanda"
-```
-
 ---
 
 ### Task 13: Validar em navegador local, executar o gate final e commitar
@@ -6878,6 +7385,8 @@ psql "$LOCAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_reports.s
 
 Resultado esperado: migrations `0001`–`0010` aplicadas somente no banco local e todos os probes de métricas, cursor, privilégios e isolamento entre dois owners aprovados. Se `LOCAL_DATABASE_URL` não estiver definido, obter a conexão local com `npx supabase status -o env` e exportar somente `LOCAL_DATABASE_URL` no shell da execução; nunca usar a connection string remota.
 
+Se o Supabase local, a CLI ou o Docker não estiverem disponíveis, a URL não for exclusivamente local, as migrations não puderem ser aplicadas ou o segundo usuário sintético não puder ser autenticado, classificar os gates SQL/RLS e de browser autenticado como `bloqueado por ambiente`. Não executar probes sem esse pré-requisito, não marcar esses gates como executados, não declarar o plano integralmente testado e não commitar como se o gate completo tivesse passado. Registrar os itens runtime pendentes como `implementado/não testado` e aguardar o ambiente local.
+
 - [ ] **Step 2: Preparar o smoke browser com dados sintéticos isolados**
 
 Comandos em terminais separados:
@@ -6891,11 +7400,11 @@ No navegador, abrir `http://localhost:5173/login`, criar uma conta local de test
 1. Um lead `Lead sintético de relatório`, com nicho/cidade/serviço, uma necessidade e uma atividade de contato e outra de resposta.
 2. A conversão desse lead para cliente, um contrato ativo com parcelas, um recebimento alocado, um estorno parcial alocado, uma despesa paga e uma despesa pendente.
 3. Um projeto criado no período, uma conclusão/entrega e um projeto atrasado para a lista de atenção.
-4. Um segundo lead com nome `=1+1` para inspecionar a proteção de fórmula no CSV.
+4. Distribuir o valor textual `=1+1` por um campo observável de cada fixture de export: nome de lead/cliente/projeto, serviço de contrato e descrição ou categoria de despesa, preservando os vínculos. Assim, a proteção da célula pode ser conferida nos sete CSVs, inclusive no Consolidado.
 
 Todos esses registros são sintéticos e existem apenas no Supabase local. A interface deve continuar identificando a fonte como dados reais do banco, sem apresentar esses valores como dados de produção.
 
-- [ ] **Step 3: Executar o smoke das seis visões e da responsividade**
+- [ ] **Step 3: Executar o smoke das seis visões, dos sete exports e da responsividade**
 
 Abrir `http://localhost:5173/relatorios` e verificar, sem usar dados de produção:
 
@@ -6904,10 +7413,10 @@ Abrir `http://localhost:5173/relatorios` e verificar, sem usar dados de produç�
 - Financeiro e Consolidado mantêm Status desabilitado; uma visão com status canônico o habilita.
 - Conferir que Prospecção rotula coorte, snapshot e eventos; Clientes diferencia novos de conversões; Projetos diferencia coorte de produtividade; Financeiro separa estimado/negociado/contratado/recebido e mostra recebido menos estornos.
 - Taxas com denominador zero mostram `Sem base de cálculo`; amostra abaixo de cinco e ranking abaixo de três mostram contagem e `Dados insuficientes para conclusão`.
-- Exportar Recebimentos e Despesas, abrir os arquivos e conferir BOM UTF-8, `;`, datas/timestamps pt-BR, dinheiro com duas casas e o nome `=1+1` precedido por apóstrofo. Não aceitar download se qualquer página falhar.
+- Exercitar os sete exports com o mesmo recorte da visão: Prospecção (`leads`), Oportunidades (`opportunities`), Clientes (`clients`), Projetos (`projects`), Recebimentos e estornos (`receipts`), Despesas (`expenses`) e Consolidado (`consolidated`). Para cada arquivo, abrir o CSV e conferir BOM UTF-8, `;`, cabeçalho esperado, datas `DD/MM/AAAA`, timestamps `DD/MM/AAAA HH:mm`, dinheiro com duas casas e a proteção da célula `=1+1` por apóstrofo. Não aceitar download se qualquer página falhar.
 - Testar loading, vazio com filtro sem resultados e erro interrompendo a conexão local; o retry deve recuperar e a falha de atualização deve preservar o último snapshot do mesmo escopo.
 - Criar uma segunda conta local sintética própria para o smoke (por exemplo, com email no domínio `example.test`) e cadastrar nela ao menos um lead. Entrar com essa conta e confirmar que visões, opções de filtro e exports contêm somente os registros sintéticos desse owner, sem dado do primeiro owner. Não reutilizar os UUIDs inseridos diretamente pelo teste SQL: a transação termina em `rollback` e eles não são contas de login.
-- Repetir em 1440 px, 768 px e 390 px: sem rolagem horizontal do corpo, abas/filtros/utilizáveis, tabelas com rolagem apenas no próprio contêiner e gráficos legíveis.
+- Repetir em 375 px, 768 px e 1280 px: sem rolagem horizontal do corpo, abas/filtros/utilizáveis, tabelas com rolagem apenas no próprio contêiner e gráficos legíveis.
 - Abrir o Dashboard antes e depois de Relatórios e conferir que os cinco gráficos, indicadores, follow-ups e painéis recentes permanecem; observar no Network que o chunk de gráficos é solicitado sob demanda, sem declarar tempo de carregamento não medido.
 
 Se qualquer item falhar, corrigir o arquivo responsável, repetir o teste direcionado e só então seguir para o gate.
@@ -6923,7 +7432,7 @@ npm run lint
 git diff --check
 ```
 
-Resultado esperado: suíte completa, build TypeScript/Vite e Oxlint aprovados, sem erros de whitespace. Não pular hook, não usar `--no-verify`, não executar push/deploy e não alterar SQL remoto. Uma falha interrompe o gate; corrigir e repetir o comando completo antes do commit.
+Resultado esperado: suíte completa, build TypeScript/Vite e Oxlint aprovados, sem erros de whitespace. Não pular hook, não usar `--no-verify`, não executar push/deploy e não alterar SQL remoto. Uma falha interrompe o gate; corrigir e repetir o comando completo antes do commit. Se qualquer gate SQL/RLS ou browser autenticado estiver `bloqueado por ambiente`, este gate não pode ser declarado completo e o Step 6 permanece proibido, mesmo que suíte, build e lint passem.
 
 - [ ] **Step 5: Revisar escopo e diff sem commitar**
 
@@ -6942,10 +7451,11 @@ Encerrar esta etapa com o resumo das evidências, dos arquivos alterados e de qu
 
 - [ ] **Step 6: Criar o commit final somente após aprovação**
 
-Após a aprovação explícita, fazer stage apenas dos arquivos revisados:
+Somente após os Steps 1–5 aprovados, inclusive os gates SQL/RLS e browser autenticado, e após a aprovação explícita do usuário/controller, fazer stage apenas dos arquivos revisados. Qualquer item `bloqueado por ambiente` impede este step.
 
 ```bash
-git add src/types/report.ts src/types/report.test.ts src/lib/reports.ts src/lib/reports.test.ts \
+git add src/types/report.ts src/types/report.test.ts src/lib/csv.ts src/lib/csv.test.ts \
+  src/lib/reports.ts src/lib/reports.test.ts \
   supabase/migrations/0010_etapa3_reports.sql supabase/tests/etapa3_reports.sql \
   src/services/reportService.ts src/services/reportService.test.ts \
   src/hooks/useReportData.ts src/hooks/useReportData.test.tsx \
@@ -6968,10 +7478,10 @@ Se o hook falhar, corrigir a causa, repetir o gate completo e solicitar nova rev
 Retornar na sessão de execução:
 
 - Tasks concluídas e testes que passaram com evidência fresca.
-- Migration/RLS local executada; aplicar em Supabase remoto continua `dependente de configuração externa` e não foi feita.
-- Smoke browser e larguras efetivamente verificadas.
+- Migration/RLS local executada somente com evidência fresca; se o ambiente local não estiver disponível, registrar `bloqueado por ambiente`. Aplicar em Supabase remoto continua `dependente de configuração externa` e não foi feita.
+- Smoke browser autenticado e larguras efetivamente verificadas, ou `bloqueado por ambiente` quando o segundo usuário sintético/local não estiver disponível.
 - Build/lint/suíte completa aprovados ou a falha específica que bloqueia o commit.
-- Relatórios classificados como `concluído/testado` somente após o gate; caso contrário, `implementado/não testado`.
+- Relatórios classificados como `concluído/testado` somente após o gate integral; caso contrário, `implementado/não testado`, sem commitar e aguardando o ambiente quando aplicável.
 - Configurações, Backup/Restore, auditoria `0013`, CI/documentação da finalização e deploy não pertencem a este plano e não são declarados concluídos. O CRM integral só será classificado como finalizado quando os planos correspondentes e os critérios globais da spec também estiverem satisfeitos.
 
 ---
