@@ -27,6 +27,8 @@ Autoridade: `docs/superpowers/specs/2026-11-26-etapa3-finalizacao-design.md`, es
 
 > **Impacto do WP4 (Equipe):** a partir de `0011_etapa3_teams.sql` o isolamento passou de `owner_id = auth.uid()` para `team_id` validado por `public.team_members`, e as FKs compostas `(owner_id, …)` das 16 tabelas de negócio passaram a ser `(team_id, …)`. `owner_id` continua o autor da linha. Toda policy, RPC e backup criado por este plano deve escopar por `team_id` (+ `updated_by`) e nunca assumir que `owner_id` é o usuário logado. `user_settings` permanece escopado por `owner_id` (preferência pessoal).
 
+> **Rótulos de pacote neste plano:** este plano é o `WP4` citado pelo plano de Segurança/Auditoria e o `WP4 — Configurações, Backup` da spec antes da entrada da Equipe. Na sequência canônica atual ele é o **WP5** (`0012_etapa3_settings.sql`/`0013_etapa3_backup.sql`), porque o **WP4** atual é Equipe e Colaboração (`0011_etapa3_teams.sql`). Os números de migration são a referência canônica (spec `2026-11-26-etapa3-finalizacao-design.md`, seção 13).
+
 Contratos consumidos:
 
 - Plano 1: `Client`, `Contract`, `Project`, `LeadClientLink`, `ClientActivity`, `CLIENT_STATUSES`, `PROJECT_STATUSES`, `parseMoneyInput`, `fromMoneyDecimal`, `toMoneyDecimal`, `MAX_MONEY_CENTS`.

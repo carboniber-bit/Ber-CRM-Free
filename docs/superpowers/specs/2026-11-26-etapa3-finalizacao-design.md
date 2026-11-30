@@ -329,9 +329,15 @@ interface UserPreferences {
 2. WP1 — corrigir auditoria do Plano 2 e executar Projetos.
 3. WP2 — executar Financeiro do Plano 3.
 4. WP3 — Relatórios e exports (`0010`).
-5. WP4 — Configurações, Backup/Dados e restore (`0012`–`0013`).
-6. WP5 — Segurança, auditoria, integridade, RLS runtime e performance (`0014`).
-7. WP6 — jornada integrada, responsividade, CI, documentação, preparação Vercel e relatório final.
+5. WP4 — Equipe e colaboração (`0011_etapa3_teams.sql`, plano `2026-11-30-etapa3-equipe-colaboracao.md`).
+6. WP5 — Configurações, Backup/Dados e restore (`0012`–`0013`).
+7. WP6 — Segurança, auditoria, integridade, RLS runtime e performance (`0014`).
+8. WP7 — jornada integrada, responsividade, CI, documentação, preparação Vercel e relatório final.
+
+Os números de migration são a referência canônica de dependência. Os planos
+`2026-11-26-etapa3-configuracoes-backup.md` e `2026-11-26-etapa3-seguranca-finalizacao.md` foram escritos
+antes da entrada do pacote de Equipe e ainda usam os rótulos `WP4`/`WP5`/`WP6` para Configurações/Backup,
+Segurança e Jornada; nesta sequência eles são, respectivamente, WP5, WP6 e WP7.
 
 ## 14. Critérios de aceite
 

@@ -12,6 +12,8 @@
 
 > **Impacto do WP4 (Equipe):** a partir de `0011_etapa3_teams.sql` o isolamento passou de `owner_id = auth.uid()` para `team_id` validado por `public.team_members`, e as FKs compostas `(owner_id, …)` das 16 tabelas de negócio passaram a ser `(team_id, …)`. `owner_id` continua o autor da linha. Toda policy, RPC e backup criado por este plano deve escopar por `team_id` (+ `updated_by`) e nunca assumir que `owner_id` é o usuário logado. `user_settings` permanece escopado por `owner_id` (preferência pessoal).
 
+> **Rótulos de pacote neste plano:** `WP4` aqui é o plano de Configurações/Backup (`0012`/`0013`), `WP5` é segurança/auditoria (`0014`) e `WP6` é a jornada final. Com a entrada do pacote de Equipe (`0011`), a sequência canônica é Relatórios (WP3) → Equipe (WP4) → Configurações/Backup (WP5) → Segurança (WP6) → Jornada (WP7). Os números de migration são a referência canônica de dependência (spec `2026-11-26-etapa3-finalizacao-design.md`, seção 13).
+
 **Global Constraints:**
 
 - Durante a autoria ou revisão documental, não implemente código, não execute testes/build/lint/SQL, não commite, não despache subagentes e não altere SQL remoto. Os comandos abaixo são instruções para a execução futura autorizada.

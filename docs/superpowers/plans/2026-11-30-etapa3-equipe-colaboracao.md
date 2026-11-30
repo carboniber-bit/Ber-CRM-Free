@@ -482,20 +482,41 @@ cd ../..
 ```
 Ordem obrigatória (0013→0014 antes de 0012→0013 antes de 0011→0012) para não colapsar numerações.
 
+O `sed` acima só pega referências com sufixo `_etapa3`. A maioria das menções reais nos documentos antigos é
+**nua** ("a migration `0013`", "ordem `0012` → `0013` → `0014`", listas de dependência), então depois do `sed`
+é obrigatório caçar as menções nuas uma a uma e ajustá-las com critério — inclusive as listas de "ordem
+canônica de aplicação", que precisam passar a citar `0011_etapa3_teams.sql` para não ficarem não contíguas.
+Também existem **iscas numéricas** que não são migrations (datas, contagens, `0010` de Relatórios): confirme
+cada `001[123]` restante no diff antes de aceitar.
+
 - [ ] **Step 3: Verificar a ausência de resíduos**
 
 ```bash
-grep -rn "0011_etapa3_settings\|0011_etapa3_backup\|0012_etapa3_security\|0013_etapa3_security" docs | wc -l
+grep -rn "0011_etapa3_settings\|0011_etapa3_backup\|0012_etapa3_security\|0013_etapa3_security" \
+  docs/superpowers/plans/2026-11-26-etapa3-configuracoes-backup.md \
+  docs/superpowers/plans/2026-11-26-etapa3-seguranca-finalizacao.md \
+  docs/superpowers/specs/2026-11-26-etapa3-finalizacao-design.md | wc -l
 ```
-Expected: `0`.
+Expected: `0`. Varra **somente** os três arquivos renumerados: este plano cita o próprio padrão de busca, então
+um `grep -r ... docs` devolve sempre `1` e não é um gate utilizável.
 
 - [ ] **Step 4: Registrar o impacto do WP4 nos dois planos**
 
-Acrescentar no fim do bloco de preâmbulo de cada plano (depois da linha `**Spec:**`):
+Acrescentar no fim do bloco de preâmbulo de cada plano (depois da linha `**Spec:**`; se a linha `**Spec:**`
+for um bloco multilinha, vai depois do bloco inteiro):
 
 ```markdown
 > **Impacto do WP4 (Equipe):** a partir de `0011_etapa3_teams.sql` o isolamento passou de `owner_id = auth.uid()` para `team_id` validado por `public.team_members`, e as FKs compostas `(owner_id, …)` das 16 tabelas de negócio passaram a ser `(team_id, …)`. `owner_id` continua o autor da linha. Toda policy, RPC e backup criado por este plano deve escopar por `team_id` (+ `updated_by`) e nunca assumir que `owner_id` é o usuário logado. `user_settings` permanece escopado por `owner_id` (preferência pessoal).
 ```
+
+Depois do bloco acima, acrescentar em cada um dos dois planos uma linha **Rótulos de pacote neste plano**
+desfazendo a colisão de nomes criada pela inserção da Equipe: nesses dois documentos `WP4` ainda significa
+Configurações/Backup, `WP5` = Segurança e `WP6` = Jornada, enquanto a sequência canônica atual é
+Relatórios (WP3) → Equipe (WP4) → Configurações/Backup (WP5) → Segurança (WP6) → Jornada (WP7). A legenda
+encerra a ambiguidade dizendo que **os números de migration são a referência canônica**; a seção 13 da spec
+`2026-11-26-etapa3-finalizacao-design.md` recebe a sequência completa. Renomear todos os rótulos `WP*` dos
+planos antigos está deliberadamente fora de escopo (são dezenas de referências cruzadas com risco de mudar
+sentido; a legenda e as migrations bastam).
 
 - [ ] **Step 5: Verificar que nada além de docs mudou**
 
