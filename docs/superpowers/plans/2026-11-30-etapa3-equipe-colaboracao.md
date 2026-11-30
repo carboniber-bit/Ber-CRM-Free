@@ -25,7 +25,7 @@ Cada task exige implicitamente esta seção inteira.
 - **Operações destrutivas** (drop de policy/column/constraint, `set not null`, backfill) só em transação com backup lógico prévio e confirmação explícita do usuário.
 - **Commits:** trabalhar direto em `main` (sem worktree/branch). **Nenhum `git push`, publish ou deploy sem autorização explícita.** Commits locais de checkpoint só quando a task manda e o usuário autorizou.
 - **Numeração de migrations:** WP4 = `0011_etapa3_teams.sql`. Settings/backup viram `0012`, segurança/auditoria vira `0013`/`0014` (Task 2 trata dos documentos).
-- **Testes:** TDD (RED → GREEN) em todo código de produção; gate de cada task = `npm test`, `npm run build`, `npm run lint` verdes.
+- **Testes:** TDD (RED → GREEN) em todo código de produção; gate de cada task = `npm test`, `npm run build`, `npm run lint` verdes. Cada gate redireciona para um log em `.superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/`, imprime `echo "<nome> exit=$?"` e só então é filtrado com `grep -a` — nunca `| tail` (o exit sairia do `tail`) e nunca encadear gate com `git commit`.
 
 ---
 
@@ -3222,7 +3222,7 @@ formulário chama uma única vez com três campos e o `id is distinct from new.i
 equivalente sem um quarto parâmetro. Quem consome descarta `lead_id === leadId` na Task 11 — assim
 editar o próprio telefone continua permitido, exatamente como o trigger permite.
 
-- [ ] **Step 10: Testes SQL (casos 18 a 22 do plano → `t19`–`t23` no harness)**
+- [ ] **Step 10: Testes SQL (casos 19 a 23, anexados ao arquivo como `t19`–`t23`)**
 
 ```sql
 -- Caso 19: membro 2 cadastra o mesmo telefone (com formatacao diferente) do membro 1
@@ -3369,15 +3369,27 @@ dos `begin ... exception` acima.
 
 - [ ] **Step 11: Gate e commit (após autorização)**
 
+Gate primeiro, com log por porta de saída; o commit só depois de ler os logs (nunca encadear
+`npm test && npm run build && git commit`, porque um gate sem leitura não é evidência):
+
 ```bash
 grep -c 'leads_team_phone_key\|leads_team_email_key\|leads_team_instagram_key' supabase/migrations/0011_etapa3_teams.sql
 grep -n 'create trigger leads_10_block_duplicate' supabase/migrations/0011_etapa3_teams.sql
-npm test && npm run build && npm run lint
+psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_teams.sql > .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t6-harness.log 2>&1; echo "harness exit=$?"
+npm test > .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t6-suite.log 2>&1; echo "suite exit=$?"
+npm run build > .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t6-build.log 2>&1; echo "build exit=$?"
+npm run lint > .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t6-lint.log 2>&1; echo "lint exit=$?"
+```
+
+Expected: contagem `3`, trigger presente, `harness exit=0` com os 27 blocos (`t1`…`t23` + `t4b`,
+`t6b`, `t6c`, `t6d`, `t7`) executados, `suite exit=0`, `build exit=0` e `lint exit=0`. Sem `psql`
+disponível, o harness fica pendente do gate remoto da Task 16 — dizer isso no relatório em vez de
+afirmar que passou. Depois de lidos os logs:
+
+```bash
 git add supabase/migrations/0011_etapa3_teams.sql supabase/tests/etapa3_teams.sql src/lib/duplicate-checks.ts src/lib/duplicate-checks.test.ts
 git commit -m "feat: bloquear leads duplicados por equipe com mensagem contextualizada"
 ```
-
-Expected: contagem `3`, trigger presente, suíte verde.
 
 ---
 
