@@ -8,11 +8,11 @@ Entregar configurações versionadas e validadas no cliente e no PostgreSQL, cat
 
 **Architecture:**
 
-- `user_settings` continua sendo a linha legada de configurações. `0011` acrescenta `preferences jsonb` versão 1, mantendo `service_prices` e `whatsapp_template`.
+- `user_settings` continua sendo a linha legada de configurações. `0012` acrescenta `preferences jsonb` versão 1, mantendo `service_prices` e `whatsapp_template`.
 - As telas consomem `UserPreferences` por um provider opcional; sem provider, usam `DEFAULT_PREFERENCES`. Nenhum código de status é criado.
-- `0011` também cria `revenue_categories`, adiciona `financial_payments.revenue_category_id` e adiciona `project_tasks.category`.
-- A ordem canônica de aplicação é `0011_etapa3_settings.sql` → `0012_etapa3_backup.sql` → `0013_etapa3_security_audit.sql`. O `0013` é o único dono de `audit_events`, `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid` e dos triggers de auditoria. Este plano não cria nem redefine esses objetos; settings e restore somente os consomem em runtime, após o preflight de `to_regprocedure`.
-- `0012` cria funções puras de registro/validação, funções de staging temporária, `preview_backup_restore(jsonb)`, `restore_backup(jsonb,text,text)` e `get_backup_diagnostics()`.
+- `0012` também cria `revenue_categories`, adiciona `financial_payments.revenue_category_id` e adiciona `project_tasks.category`.
+- A ordem canônica de aplicação é `0012_etapa3_settings.sql` → `0013_etapa3_backup.sql` → `0014_etapa3_security_audit.sql`. O `0014` é o único dono de `audit_events`, `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid` e dos triggers de auditoria. Este plano não cria nem redefine esses objetos; settings e restore somente os consomem em runtime, após o preflight de `to_regprocedure`.
+- `0013` cria funções puras de registro/validação, funções de staging temporária, `preview_backup_restore(jsonb)`, `restore_backup(jsonb,text,text)` e `get_backup_diagnostics()`.
 - O ZIP é montado e desmontado no navegador com `fflate`. O parser verifica manifesto e hashes antes de enviar um pacote canônico à RPC. O servidor revalida schema, proprietário, linhas, valores, relações e conflitos; nenhum `owner_id` do arquivo concede autorização.
 - A prévia não grava dados de negócio. O restore usa staging temporária, classifica todas as linhas antes da escrita, insere somente novas em ordem de dependência e aborta diante de qualquer conflito. Tabelas financeiras são restauradas por RPC dedicada, na mesma transação, com locks canônicos antes das linhas e sem INSERT direto para `authenticated`.
 - Relatórios (`0010`) e qualquer Etapa 4 ficam fora deste plano.
@@ -25,13 +25,15 @@ React 19, TypeScript strict, Vite 8, Tailwind CSS v4, React Router 7, Supabase F
 
 Autoridade: `docs/superpowers/specs/2026-11-26-etapa3-finalizacao-design.md`, especialmente seções 8–10 e 12–14.
 
+> **Impacto do WP4 (Equipe):** a partir de `0011_etapa3_teams.sql` o isolamento passou de `owner_id = auth.uid()` para `team_id` validado por `public.team_members`, e as FKs compostas `(owner_id, …)` das 16 tabelas de negócio passaram a ser `(team_id, …)`. `owner_id` continua o autor da linha. Toda policy, RPC e backup criado por este plano deve escopar por `team_id` (+ `updated_by`) e nunca assumir que `owner_id` é o usuário logado. `user_settings` permanece escopado por `owner_id` (preferência pessoal).
+
 Contratos consumidos:
 
 - Plano 1: `Client`, `Contract`, `Project`, `LeadClientLink`, `ClientActivity`, `CLIENT_STATUSES`, `PROJECT_STATUSES`, `parseMoneyInput`, `fromMoneyDecimal`, `toMoneyDecimal`, `MAX_MONEY_CENTS`.
 - Etapa 2: `LEAD_STATUSES`, `NICHES`, `NEEDS`, `LeadStatus`, `Niche`, `Need`, `LeadSort` e `leads.maps_url`.
 - Plano 2: `ProjectTask`, `ProjectTaskWrite`, `TASK_STATUSES`, `calculateProjectProgress`, `taskPayload`, `reorder_project_tasks(uuid,uuid[])`.
 - Plano 3: `FinancialPayment`, `PaymentInput`, `PaymentAllocation`, `Installment`, `FinancialExpense`, `ExpenseCategory`, `record_payment(jsonb)`, `create_expense_category(text)`, `archive_expense_category(uuid)`.
-- Etapa 3/`0013`: `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid`, com `actor_id = owner_id`, `entity_id text` e metadados allowlisted. A função é consumida em runtime e não criada neste plano.
+- Etapa 3/`0014`: `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid`, com `actor_id = owner_id`, `entity_id text` e metadados allowlisted. A função é consumida em runtime e não criada neste plano.
 - Migrations atuais: `0001_profiles.sql`, `0002_etapa2.sql`, `0003_duplicate_canonical.sql`, `0004_followup_atomic.sql`, `0005_followup_rpc_json.sql`, `0006_etapa3_clients.sql`, `0007_lead_maps_url.sql`.
 - Dependências externas deste plano: `0008_etapa3_projects.sql` e `0009_etapa3_finance.sql`, produzidas pelos Planos 2 e 3. Este plano não as recria nem altera.
 
@@ -45,7 +47,7 @@ Contratos consumidos:
 - RLS é a autoridade final. RPCs read-only usam `security invoker`; somente escritas sensíveis usam `security definer`. Todas usam `search_path = ''`, objetos qualificados e grants mínimos.
 - Nenhuma senha, token, chave, service role, sessão ou credencial entra no pacote.
 - TDD RED/GREEN sem commits intermediários. Não pular testes com `--passWithNoTests`. Build/lint somente depois que todas as tasks criarem seus arquivos; o gate final está na Task 12, após as tasks de implementação e documentação. Commit somente no gate final se o controller autorizar.
-- Auditoria é runtime, não tempo de compilação: `0011` e `0012` podem ser aplicadas antes de `0013`, mas RPCs que auditam e restore só podem ser executados ou declarados testados após `0013`. O preflight verifica a writer; sem isso, SQL/RLS é classificado como dependente de configuração externa.
+- Auditoria é runtime, não tempo de compilação: `0012` e `0013` podem ser aplicadas antes de `0014`, mas RPCs que auditam e restore só podem ser executados ou declarados testados após `0014`. O preflight verifica a writer; sem isso, SQL/RLS é classificado como dependente de configuração externa.
 - Restore e diagnóstico são read-only fora da confirmação explícita; nenhuma correção automática, exclusão ou sobrescrita é permitida. Backup é local, sem promessa de backup automático, disponibilidade ou armazenamento ilimitados.
 - A exportação local é um snapshot lógico multi-query, não um backup ponto-no-tempo do PostgreSQL nem uma coleção transacional entre consultas. O operador deve pausar todas as escritas e manter a pausa até o término da coleta e do download; a confirmação da UI não substitui um lock do banco.
 - `src/lib/csv.ts` é a política canônica única de proteção CSV no TypeScript, criada no WP3/Relatórios. Backup consome `protectCsvCell`; não mantém conjuntos, regex ou funções locais de detecção de fórmula.
@@ -58,7 +60,7 @@ Contratos consumidos:
 | `src/types/settings.ts` | Ampliar com `UserPreferences`, defaults e `preferences` em `UserSettings`. |
 | `src/lib/preferences.ts` | Criar validação/normalização pura e conversão de preços legados. |
 | `src/lib/preferences.test.ts` | Criar testes de limites, códigos canônicos e conversão monetária. |
-| `supabase/migrations/0011_etapa3_settings.sql` | Criar preferences, validação, RPCs, categorias de receita e categoria de tarefa. |
+| `supabase/migrations/0012_etapa3_settings.sql` | Criar preferences, validação, RPCs, categorias de receita e categoria de tarefa. |
 | `supabase/tests/etapa3_settings.sql` | Criar testes de validação, RPC, categorias e tarefas. |
 | `src/services/settingsService.ts` | Adicionar salvamento atômico na Task 3 e recálculo com prévia/token canônico na Task 5. |
 | `src/services/settingsService.test.ts` | Ampliar cobertura de settings/preferences/RPC. |
@@ -84,7 +86,7 @@ Contratos consumidos:
 | `src/lib/backupFormat.test.ts` | Criar testes de formato, limites e credenciais. |
 | `src/services/backupService.ts` | Criar exportação paginada, preview, restore e diagnóstico. |
 | `src/services/backupService.test.ts` | Criar testes de contrato/RPC/isolamento. |
-| `supabase/migrations/0012_etapa3_backup.sql` | Criar registry, staging, preview, restore e diagnóstico. |
+| `supabase/migrations/0013_etapa3_backup.sql` | Criar registry, staging, preview, restore e diagnóstico. |
 | `supabase/tests/etapa3_backup.sql` | Criar testes de conflitos, idênticos, relações, limites e rollback. |
 | `src/pages/BackupPage.tsx` | Criar exportação, importação, prévia, confirmação e diagnóstico. |
 | `src/pages/BackupPage.test.tsx` | Criar testes de jornada e estados. |
@@ -205,7 +207,7 @@ O serviço converte `by_priority` para `byPriority`; a confirmação envia `p_th
 
 **Files:** nenhuma alteração.
 
-**Interfaces consumidas:** migrations `0008`/`0009`, tipos e RPCs dos Planos 1–3 e, em runtime após `0013`, `public.audit_events` e `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid`.
+**Interfaces consumidas:** migrations `0008`/`0009`, tipos e RPCs dos Planos 1–3 e, em runtime após `0014`, `public.audit_events` e `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid`.
 
 **Interfaces produced:** nenhuma; esta task apenas registra o preflight e não gera commit vazio.
 
@@ -241,7 +243,7 @@ select
   pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') as audit_writer;
 ```
 
-Esperado antes de `0013`: ambos `NULL`. Nesse estado, execute somente as partes de `0011`/`0012` que não auditam nem restauram e classifique SQL/RLS runtime como pendente de configuração externa; não declare RED/GREEN aprovado. Depois de aplicar `0011` → `0012` → `0013`, a tabela e a assinatura exata devem existir; somente então execute settings auditado, recálculo auditado, restore e seus testes. Não crie função, tabela ou trigger de auditoria neste plano.
+Esperado antes de `0014`: ambos `NULL`. Nesse estado, execute somente as partes de `0012`/`0013` que não auditam nem restauram e classifique SQL/RLS runtime como pendente de configuração externa; não declare RED/GREEN aprovado. Depois de aplicar `0012` → `0013` → `0014`, a tabela e a assinatura exata devem existir; somente então execute settings auditado, recálculo auditado, restore e seus testes. Não crie função, tabela ou trigger de auditoria neste plano.
 
 - [ ] **Step 4: Confirmar working tree limpo e encerrar sem commit**
 
@@ -778,7 +780,7 @@ Esperado: todos os testes passam.
 
 **Files:**
 
-- Create: `supabase/migrations/0011_etapa3_settings.sql`
+- Create: `supabase/migrations/0012_etapa3_settings.sql`
 - Create: `supabase/tests/etapa3_settings.sql`
 - Modify: `src/services/settingsService.ts`
 - Modify: `src/services/settingsService.test.ts`
@@ -942,12 +944,12 @@ Comando RED:
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
 ```
 
-Esperado: falha porque as funções/coluna de `0011` não existem.
+Esperado: falha porque as funções/coluna de `0012` não existem.
 
-- [ ] **Step 2: Criar `0011_etapa3_settings.sql`**
+- [ ] **Step 2: Criar `0012_etapa3_settings.sql`**
 
 ```sql
--- supabase/migrations/0011_etapa3_settings.sql
+-- supabase/migrations/0012_etapa3_settings.sql
 begin;
 
 create or replace function public.default_user_preferences()
@@ -1593,7 +1595,7 @@ Atualize o fixture `settings` de `SettingsPage.test.tsx` para incluir `preferenc
 - [ ] **Step 5: GREEN**
 
 ```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0011_etapa3_settings.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0012_etapa3_settings.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
 npm test -- src/services/settingsService.test.ts
 ```
@@ -1604,7 +1606,7 @@ Esperado: a migration é aplicada e o harness SQL cobre persistência, `22023`, 
 
 **Files:**
 
-- Modify: `supabase/migrations/0011_etapa3_settings.sql`
+- Modify: `supabase/migrations/0012_etapa3_settings.sql`
 - Modify: `supabase/tests/etapa3_settings.sql`
 - Modify: `src/types/finance.ts`
 - Modify: `src/types/project.ts`
@@ -1743,7 +1745,7 @@ Acrescente ao final do `do $$` de `etapa3_settings.sql`, antes de `end\n$$;`:
 
 Esperado no RED: `create_revenue_category` e a coluna `category` ainda não existem. O teste de persistência válida da categoria é coberto pelo serviço/componente do Plano 2 estendido abaixo.
 
-Comando RED, com `0011` já aplicada no estado da Task 3:
+Comando RED, com `0012` já aplicada no estado da Task 3:
 
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
@@ -1751,7 +1753,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
 
 Sem banco local/configuração autorizada, classifique o RED SQL como **pendente de configuração externa**.
 
-- [ ] **Step 2: Acrescentar SQL de categorias antes do `commit;` de `0011`**
+- [ ] **Step 2: Acrescentar SQL de categorias antes do `commit;` de `0012`**
 
 ```sql
 create table public.revenue_categories (
@@ -2021,10 +2023,10 @@ Em `ProjectTaskList.tsx`:
 
 - [ ] **Step 7: GREEN**
 
-Use um banco local autorizado e descartável, restaurado à base antes de `0011`, para aplicar a migration modificada sem duplicar constraints já existentes.
+Use um banco local autorizado e descartável, restaurado à base antes de `0012`, para aplicar a migration modificada sem duplicar constraints já existentes.
 
 ```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0011_etapa3_settings.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0012_etapa3_settings.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
 npm test -- src/services/projectTaskService.test.ts src/services/contractService.test.ts src/components/finance/PaymentDialog.test.tsx src/components/projects/ProjectTaskList.test.tsx
 git diff --check
@@ -2063,7 +2065,7 @@ Esperado: o harness SQL comprova categorias, constraint `23514` e categoria text
 - Modify: `src/lib/opportunity.test.ts`
 - Modify: `src/services/settingsService.ts`
 - Modify: `src/services/settingsService.test.ts`
-- Modify: `supabase/migrations/0011_etapa3_settings.sql`
+- Modify: `supabase/migrations/0012_etapa3_settings.sql`
 - Modify: `supabase/tests/etapa3_settings.sql`
 - Create: `supabase/tests/etapa3_settings_audit.sql`
 
@@ -2471,7 +2473,7 @@ Inclua `vi` no import de `vitest`. Atualize as expectativas dos testes de `Proje
 
 - [ ] **Step 5: Recálculo explícito de prioridades com prévia vinculada**
 
-Antes de modificar `0011` nesta etapa, acrescente ao harness a prova read-only definida abaixo e registre o RED contra a migration da Task 4 já aplicada. Não aplique ainda o bloco SQL desta etapa.
+Antes de modificar `0012` nesta etapa, acrescente ao harness a prova read-only definida abaixo e registre o RED contra a migration da Task 4 já aplicada. Não aplique ainda o bloco SQL desta etapa.
 
 Comando RED:
 
@@ -2481,7 +2483,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
 
 Esperado: falha porque `preview_opportunity_recalculation` ainda não existe. Sem banco local/configuração autorizada, classifique o RED SQL como **pendente de configuração externa**.
 
-Acrescente as funções ao final de `0011`, antes do `commit;`. As assinaturas públicas permanecem `preview_opportunity_recalculation(jsonb)` e `recalculate_opportunity_priorities(jsonb,text)`. A prévia é read-only/`security invoker` e retorna `{ affected, by_priority, thresholds, token }`; a aplicação é `security definer`, pois atualiza leads e audita. O token é SHA-256 hex do JSON canônico `{ owner, thresholds, version }`, e a escrita revalida settings, formato do token e hash atual antes do UPDATE:
+Acrescente as funções ao final de `0012`, antes do `commit;`. As assinaturas públicas permanecem `preview_opportunity_recalculation(jsonb)` e `recalculate_opportunity_priorities(jsonb,text)`. A prévia é read-only/`security invoker` e retorna `{ affected, by_priority, thresholds, token }`; a aplicação é `security definer`, pois atualiza leads e audita. O token é SHA-256 hex do JSON canônico `{ owner, thresholds, version }`, e a escrita revalida settings, formato do token e hash atual antes do UPDATE:
 
 ```sql
 create or replace function public.opportunity_thresholds_valid(p_thresholds jsonb)
@@ -2633,7 +2635,7 @@ begin
     raise exception 'Confirmação inválida.' using errcode = '22023';
   end if;
   if pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') is null then
-    raise exception 'Auditoria 0013 é obrigatória antes do recálculo.' using errcode = '42501';
+    raise exception 'Auditoria 0014 é obrigatória antes do recálculo.' using errcode = '42501';
   end if;
   update public.leads set priority = case
     when score >= (v_canonical ->> 'veryHigh')::int then 'muito_alta'
@@ -2663,7 +2665,7 @@ grant execute on function public.preview_opportunity_recalculation(jsonb) to aut
 grant execute on function public.recalculate_opportunity_priorities(jsonb,text) to authenticated;
 ```
 
-Acrescente ao final de `supabase/tests/etapa3_settings.sql`, imediatamente antes do `rollback;`, a prova read-only abaixo. Ela roda após `0011`, sem `0013`:
+Acrescente ao final de `supabase/tests/etapa3_settings.sql`, imediatamente antes do `rollback;`, a prova read-only abaixo. Ela roda após `0012`, sem `0014`:
 
 ```sql
 do $$
@@ -2712,7 +2714,7 @@ end
 $$;
 ```
 
-Crie `supabase/tests/etapa3_settings_audit.sql`. Ele fica separado do harness não auditado e **pendente para o gate integrado WP5/WP6**, pois depende de `0013`; não execute no RED/GREEN de WP4 e não crie stub de auditoria:
+Crie `supabase/tests/etapa3_settings_audit.sql`. Ele fica separado do harness não auditado e **pendente para o gate integrado WP5/WP6**, pois depende de `0014`; não execute no RED/GREEN de WP4 e não crie stub de auditoria:
 
 ```sql
 -- supabase/tests/etapa3_settings_audit.sql
@@ -2740,7 +2742,7 @@ declare
   v_count int;
 begin
   if pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') is null then
-    raise exception 'Execute 0011 -> 0012 -> 0013 antes do teste auditado de settings.';
+    raise exception 'Execute 0012 -> 0013 -> 0014 antes do teste auditado de settings.';
   end if;
   perform set_config('request.jwt.claim.sub', v_owner::text, true);
   v_payload := jsonb_build_object(
@@ -2748,12 +2750,12 @@ begin
     'whatsapp_template', 'Olá!', 'preferences', v_preferences);
   perform public.save_configuration('Ana Auditada', v_payload);
 
-  -- Asserções de auditoria pertencem exclusivamente a este harness posterior a 0013.
+  -- Asserções de auditoria pertencem exclusivamente a este harness posterior a 0014.
   select count(*) into v_count from public.audit_events
     where owner_id = v_owner and actor_id = v_owner and action = 'user_settings.created'
       and entity_type = 'user_settings' and entity_id = v_owner::text
       and metadata = jsonb_build_object('settings_version', 1)::jsonb;
-  if v_count <> 1 then raise exception 'Trigger 0013 não registrou exatamente um user_settings.created.'; end if;
+  if v_count <> 1 then raise exception 'Trigger 0014 não registrou exatamente um user_settings.created.'; end if;
 
   v_old_thresholds := v_preferences -> 'commercial' -> 'scoringThresholds';
   v_preview := public.preview_opportunity_recalculation(v_old_thresholds);
@@ -2824,10 +2826,10 @@ begin
     where owner_id = v_owner and actor_id = v_owner and action = 'user_settings.updated'
       and entity_type = 'user_settings' and entity_id = v_owner::text
       and metadata = jsonb_build_object('settings_version', 1)::jsonb;
-  if v_count <> 1 then raise exception 'Trigger 0013 não registrou exatamente um user_settings.updated.'; end if;
+  if v_count <> 1 then raise exception 'Trigger 0014 não registrou exatamente um user_settings.updated.'; end if;
   select count(*) into v_count from public.audit_events
     where owner_id = v_owner and entity_type = 'user_settings';
-  if v_count <> 2 then raise exception 'Cada salvamento deve gerar somente um evento do trigger 0013, sem duplicação.'; end if;
+  if v_count <> 2 then raise exception 'Cada salvamento deve gerar somente um evento do trigger 0014, sem duplicação.'; end if;
   select count(*) into v_count from public.audit_events
     where owner_id = v_owner and action = 'settings.updated';
   if v_count <> 0 then raise exception 'Auditoria manual settings.updated não deve existir.'; end if;
@@ -2994,10 +2996,10 @@ O teste RED de `OpportunityRecalculationCard.test.tsx` definido no Step 1 verifi
 
 - [ ] **Step 6: GREEN**
 
-Use um banco local autorizado e descartável, restaurado à base antes de `0011`, para aplicar a migration modificada sem duplicar constraints já existentes.
+Use um banco local autorizado e descartável, restaurado à base antes de `0012`, para aplicar a migration modificada sem duplicar constraints já existentes.
 
 ```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0011_etapa3_settings.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0012_etapa3_settings.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
 npm test -- src/routes/AppRoutes.test.tsx src/components/preferences/PreferencesProvider.test.tsx src/components/preferences/OpportunityRecalculationCard.test.tsx src/services/settingsService.test.ts src/lib/opportunity.test.ts src/components/ui/StatusBadge.test.tsx src/pages/LeadsPage.test.tsx src/pages/PipelinePage.test.tsx src/components/projects/ProjectStatusBadge.test.tsx src/components/projects/ProjectKanbanColumn.test.tsx src/pages/ProjectsPage.test.tsx src/pages/ProjectDetailPage.test.tsx
 git diff --check
@@ -4572,14 +4574,14 @@ Esperado: todas as consultas filtram `owner_id`, usam página de até 1000, para
 
 **Files:**
 
-- Create: `supabase/migrations/0012_etapa3_backup.sql`
+- Create: `supabase/migrations/0013_etapa3_backup.sql`
 - Create: `supabase/tests/etapa3_backup.sql`
 
 **Interfaces consumed:**
 
-- `0001`–`0011`, incluindo `public.contracts`, `public.projects`, `public.project_tasks`, `public.contract_installments`, `public.financial_payments`, `public.financial_payment_allocations`, `public.financial_expenses`, `public.lead_client_links`, `public.validate_user_preferences(jsonb)`, `public.canonical_phone(text)`, `public.record_payment(jsonb)` e `public.reorder_project_tasks(uuid,uuid[])`.
+- `0001`–`0012`, incluindo `public.contracts`, `public.projects`, `public.project_tasks`, `public.contract_installments`, `public.financial_payments`, `public.financial_payment_allocations`, `public.financial_expenses`, `public.lead_client_links`, `public.validate_user_preferences(jsonb)`, `public.canonical_phone(text)`, `public.record_payment(jsonb)` e `public.reorder_project_tasks(uuid,uuid[])`.
 - `BackupPackage` e os limites da Task 7: chaves exatas `manifest`, `tables` e `csvText`; 18 tabelas allowlisted; 25 MiB de ZIP; 50 MiB descompactados; 4 MiB de payload; 1 MiB por campo; 32 arquivos; 50.000 linhas; 64 colunas.
-- Auditoria em runtime: `0013` deve criar `public.audit_events` e `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid` antes de qualquer execução do restore.
+- Auditoria em runtime: `0014` deve criar `public.audit_events` e `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid` antes de qualquer execução do restore.
 
 **Interfaces produced:**
 
@@ -4595,7 +4597,7 @@ Esperado: todas as consultas filtram `owner_id`, usam página de até 1000, para
 - `public.get_backup_diagnostics() returns jsonb`
 - Helpers internos `backup_json_canonical`, `backup_package_bytes`, `backup_uncompressed_bytes`, `backup_header`, `backup_csv_cell`, `backup_package_hash`, `validate_backup_package`, `stage_backup_package`, `classify_backup_package`, `add_backup_issue`, `backup_id_exists`, `backup_unique_issues`, `backup_relation_issues`, `backup_semantic_issues`, `backup_url_decode`, `backup_maps_url_valid`, `backup_preferences_valid`, `backup_service_prices_valid` e `backup_diagnostic_definition`. Como a prévia é `security invoker`, `authenticated` recebe EXECUTE apenas no fecho transitivo necessário: hash/validação do pacote, serialização JSON canônica, métricas canônicas de bytes, staging/classificação, emissores de issues, validadores puros e a definição do diagnóstico. Esses helpers são puros, validam somente o pacote/registry ou escrevem apenas em `pg_temp` e leem dados de negócio sob RLS; nenhum escreve em `public`. `lock_backup_restore`, `restore_backup_financial_rows` e os formatadores CSV não recebem EXECUTE de `authenticated`. `backup_diagnostic_definition` também é `security invoker`.
 
-`0012` não cria `audit_events`, `write_audit_event` nem triggers genéricas de auditoria. `0013` é seu único dono.
+`0013` não cria `audit_events`, `write_audit_event` nem triggers genéricas de auditoria. `0014` é seu único dono.
 
 - [ ] **Step 1: Escrever o teste SQL RED com dois proprietários**
 
@@ -6110,12 +6112,12 @@ Comando RED:
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_backup.sql
 ```
 
-Esperado: falha porque `0012` e o registry não existem. Sem banco/configuração autorizada, classificar como dependente de configuração externa. O harness completo inclui restore/auditoria e, depois do RED, fica separado do SQL de settings e **pendente para o gate integrado WP5/WP6**; WP4 não o executa como GREEN.
+Esperado: falha porque `0013` e o registry não existem. Sem banco/configuração autorizada, classificar como dependente de configuração externa. O harness completo inclui restore/auditoria e, depois do RED, fica separado do SQL de settings e **pendente para o gate integrado WP5/WP6**; WP4 não o executa como GREEN.
 
 - [ ] **Step 2: Criar registry e validação de pacote**
 
 ```sql
--- supabase/migrations/0012_etapa3_backup.sql
+-- supabase/migrations/0013_etapa3_backup.sql
 begin;
 
 create table public.backup_table_registry (
@@ -7847,7 +7849,7 @@ begin
   if p_confirmation is distinct from 'RESTAURAR' then raise exception 'Confirmação inválida.' using errcode = '22023'; end if;
   if pg_catalog.to_regclass('public.audit_events') is null
     or pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') is null then
-    raise exception 'Auditoria 0013 é obrigatória antes do restore.' using errcode = '42501';
+    raise exception 'Auditoria 0014 é obrigatória antes do restore.' using errcode = '42501';
   end if;
   perform public.validate_backup_package(p_package);
   v_hash := public.backup_package_hash(p_package);
@@ -8280,7 +8282,7 @@ grant execute on function public.get_backup_diagnostics() to authenticated;
 
 - [ ] **Step 6: Preservar timestamps sem desativar triggers globalmente**
 
-O GUC é `transaction local`; nenhuma trigger global é desabilitada. Redefina somente as funções abaixo, preservando seus corpos canônicos e acrescentando o guard de restore. Não edite nem redefina `public.audit_row_change()` nem `public.set_updated_at()`: a auditoria, seu guard e a versão hardenizada de `set_updated_at` pertencem exclusivamente a `0013_etapa3_security_audit.sql`. O preflight do restore impede executar antes dessa migration.
+O GUC é `transaction local`; nenhuma trigger global é desabilitada. Redefina somente as funções abaixo, preservando seus corpos canônicos e acrescentando o guard de restore. Não edite nem redefina `public.audit_row_change()` nem `public.set_updated_at()`: a auditoria, seu guard e a versão hardenizada de `set_updated_at` pertencem exclusivamente a `0014_etapa3_security_audit.sql`. O preflight do restore impede executar antes dessa migration.
 
 ```sql
 create or replace function public.enforce_lead_next_contact()
@@ -8517,15 +8519,15 @@ Não pule `enforce_contract_project_allocation` nem locks de mutação. O restor
 
 - [ ] **Step 7: GREEN e revisão**
 
-Em WP4, aplique somente `0011` e `0012` em ambiente autorizado e faça a revisão estática do harness. `supabase/tests/etapa3_backup.sql` contém restore e auditoria, depende de `0013` e fica separado do SQL não auditado de settings: está **pendente para o gate integrado WP5/WP6**, sem execução ou aprovação neste gate.
+Em WP4, aplique somente `0012` e `0013` em ambiente autorizado e faça a revisão estática do harness. `supabase/tests/etapa3_backup.sql` contém restore e auditoria, depende de `0014` e fica separado do SQL não auditado de settings: está **pendente para o gate integrado WP5/WP6**, sem execução ou aprovação neste gate.
 
 ```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0011_etapa3_settings.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0012_etapa3_backup.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0012_etapa3_settings.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0013_etapa3_backup.sql
 git diff --check
 ```
 
-Esperado em WP4: `0012` aplica sem criar objetos de auditoria e a revisão estática confirma registry, staging, prévia read-only, validação do pacote e ausência de INSERT direto concedido a `authenticated`. A execução de `etapa3_backup.sql` — conflitos, idempotência, cadeia financeira, timestamps, RLS cruzada, auditoria e rollback — permanece **pendente para WP5/WP6**; a prova estática da ordem dos locks não substitui concorrência runtime.
+Esperado em WP4: `0013` aplica sem criar objetos de auditoria e a revisão estática confirma registry, staging, prévia read-only, validação do pacote e ausência de INSERT direto concedido a `authenticated`. A execução de `etapa3_backup.sql` — conflitos, idempotência, cadeia financeira, timestamps, RLS cruzada, auditoria e rollback — permanece **pendente para WP5/WP6**; a prova estática da ordem dos locks não substitui concorrência runtime.
 
 ### Task 10: Página de backup, prévia, confirmação e diagnóstico
 
@@ -9223,14 +9225,14 @@ Esperado: exportação local bloqueada até a confirmação operacional de pausa
 - Create: `docs/backup-restore.md`
 - Test: validação estática inline do documento; não criar script de produção.
 
-**Interfaces consumed:** contratos e limites das Tasks 2–10; ordem de migrations `0011` → `0012` → `0013`.
+**Interfaces consumed:** contratos e limites das Tasks 2–10; ordem de migrations `0012` → `0013` → `0014`.
 
 **Interfaces produced:** `docs/backup-restore.md`, operação específica deste plano. `README.md`, `docs/supabase-schema.md`, `docs/vercel-deploy.md`, CI e relatório integrado permanecem ownership da Task 10/11 do plano `docs/superpowers/plans/2026-11-26-etapa3-seguranca-finalizacao.md`.
 
 - [ ] **Step 1: Capturar RED da documentação ausente**
 
 ```bash
-node --input-type=module -e "import fs from 'node:fs'; const p='docs/backup-restore.md'; if (!fs.existsSync(p)) { console.error('RED: docs/backup-restore.md ausente'); process.exit(1); } const text=fs.readFileSync(p,'utf8'); const required=['0011_etapa3_settings.sql','0012_etapa3_backup.sql','0013_etapa3_security_audit.sql','50.000','25 MiB','50 MiB','4 MiB','security definer','write_audit_event','backup manual','Configuração externa','logical_multi_query','snapshot lógico','writesPaused','collectedAt','sem consistência transacional','não substitui backup gerenciado','backup automático','disponibilidade','armazenamento ilimitados','protectCsvCell']; const missing=required.filter((token)=>!text.includes(token)); if (missing.length) { console.error('RED: conteúdo obrigatório ausente:',missing.join(', ')); process.exit(1); }"
+node --input-type=module -e "import fs from 'node:fs'; const p='docs/backup-restore.md'; if (!fs.existsSync(p)) { console.error('RED: docs/backup-restore.md ausente'); process.exit(1); } const text=fs.readFileSync(p,'utf8'); const required=['0012_etapa3_settings.sql','0013_etapa3_backup.sql','0014_etapa3_security_audit.sql','50.000','25 MiB','50 MiB','4 MiB','security definer','write_audit_event','backup manual','Configuração externa','logical_multi_query','snapshot lógico','writesPaused','collectedAt','sem consistência transacional','não substitui backup gerenciado','backup automático','disponibilidade','armazenamento ilimitados','protectCsvCell']; const missing=required.filter((token)=>!text.includes(token)); if (missing.length) { console.error('RED: conteúdo obrigatório ausente:',missing.join(', ')); process.exit(1); }"
 ```
 
 Esperado: exit 1 porque o arquivo ainda não existe. Não crie um README paralelo nem altere a documentação que pertence ao plano de Segurança.
@@ -9250,9 +9252,9 @@ O backup manual não substitui o backup gerenciado do banco. O Supabase Free e a
 
 Use Node.js 24 e as dependências do lockfile. Configure somente `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` com a URL e a chave pública anon/publishable em `.env.local`. Nunca use service role key no frontend, em CI público, em documentação ou neste pacote.
 
-Aplique as migrations existentes em ordem. Quando Relatórios estiver instalado, a sequência é `0001`–`0010`, depois `0011_etapa3_settings.sql`, `0012_etapa3_backup.sql` e `0013_etapa3_security_audit.sql`. Sem Relatórios, a sequência deste plano é `0011` → `0012` → `0013` após a base já aplicada. Não edite migrations históricas para instalar este módulo.
+Aplique as migrations existentes em ordem. Quando Relatórios estiver instalado, a sequência é `0001`–`0010`, depois `0011_etapa3_teams.sql`, `0012_etapa3_settings.sql`, `0013_etapa3_backup.sql` e `0014_etapa3_security_audit.sql`. Sem Relatórios, a sequência deste plano é `0012` → `0013` → `0014` após a base já aplicada. Não edite migrations históricas para instalar este módulo.
 
-`0013` é o único dono de `audit_events`, `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid` e dos triggers genéricos de auditoria. `0012` pode ser aplicado antes de `0013`, mas nenhum restore ou auditoria deve ser executado ou classificado como testado antes de `0013`.
+`0014` é o único dono de `audit_events`, `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid` e dos triggers genéricos de auditoria. `0013` pode ser aplicado antes de `0014`, mas nenhum restore ou auditoria deve ser executado ou classificado como testado antes de `0014`.
 
 ## Configurações
 
@@ -9347,7 +9349,7 @@ O documento deve usar a grafia “Configuração externa” na classificação e
 - [ ] **Step 3: Validar GREEN, conteúdo e ausência de segredos**
 
 ```bash
-node --input-type=module -e "import fs from 'node:fs'; const p='docs/backup-restore.md'; const text=fs.readFileSync(p,'utf8'); const required=['0011_etapa3_settings.sql','0012_etapa3_backup.sql','0013_etapa3_security_audit.sql','50.000','25 MiB','50 MiB','4 MiB','security definer','write_audit_event','backup manual','Configuração externa','logical_multi_query','snapshot lógico','writesPaused','collectedAt','sem consistência transacional','não substitui backup gerenciado','backup automático','disponibilidade','armazenamento ilimitados','protectCsvCell']; const missing=required.filter((token)=>!text.includes(token)); const placeholders=text.match(/\b(TODO|TBD|CONTINUA)\b|implement later/gi) ?? []; if (missing.length || placeholders.length) { console.error({missing,placeholders}); process.exit(1); } console.log('documento operacional conferido');"
+node --input-type=module -e "import fs from 'node:fs'; const p='docs/backup-restore.md'; const text=fs.readFileSync(p,'utf8'); const required=['0012_etapa3_settings.sql','0013_etapa3_backup.sql','0014_etapa3_security_audit.sql','50.000','25 MiB','50 MiB','4 MiB','security definer','write_audit_event','backup manual','Configuração externa','logical_multi_query','snapshot lógico','writesPaused','collectedAt','sem consistência transacional','não substitui backup gerenciado','backup automático','disponibilidade','armazenamento ilimitados','protectCsvCell']; const missing=required.filter((token)=>!text.includes(token)); const placeholders=text.match(/\b(TODO|TBD|CONTINUA)\b|implement later/gi) ?? []; if (missing.length || placeholders.length) { console.error({missing,placeholders}); process.exit(1); } console.log('documento operacional conferido');"
 git grep -nE 'service_role|SERVICE_ROLE|sb_secret_|sk_live_|PRIVATE KEY' -- docs/backup-restore.md .env.example
 git diff --check
 ```
@@ -9370,8 +9372,8 @@ Esperado: scanner encontra todos os tokens e nenhum placeholder; a busca de segr
 - [ ] **Step 1: Conferir dependências antes de executar os gates**
 
 ```bash
-test -f supabase/migrations/0011_etapa3_settings.sql
-test -f supabase/migrations/0012_etapa3_backup.sql
+test -f supabase/migrations/0012_etapa3_settings.sql
+test -f supabase/migrations/0013_etapa3_backup.sql
 test -f supabase/tests/etapa3_settings.sql
 test -f supabase/tests/etapa3_settings_audit.sql
 test -f supabase/tests/etapa3_backup.sql
@@ -9386,7 +9388,7 @@ test -f src/pages/BackupPage.tsx
 test -f docs/backup-restore.md
 ```
 
-Esperado: todos os artefatos de WP4 existem, inclusive os harnesses SQL estáticos. Este gate não exige `0013`, `README.md`, `docs/supabase-schema.md`, CI, deploy ou qualquer artefato produzido por WP5/WP6; a ausência desses itens não bloqueia WP4.
+Esperado: todos os artefatos de WP4 existem, inclusive os harnesses SQL estáticos. Este gate não exige `0014`, `README.md`, `docs/supabase-schema.md`, CI, deploy ou qualquer artefato produzido por WP5/WP6; a ausência desses itens não bloqueia WP4.
 
 - [ ] **Step 2: Executar o gate estático e o SQL não auditado de WP4**
 
@@ -9399,31 +9401,31 @@ git diff --check
 
 Registre comando, data, saída resumada e escopo para cada gate. Nenhum comando pode ser declarado aprovado sem exit 0 e inspeção do resultado.
 
-Somente com `DATABASE_URL` local e autorização para SQL, use um banco descartável restaurado à base, aplique `0011`/`0012` e execute o harness de settings não auditado:
+Somente com `DATABASE_URL` local e autorização para SQL, use um banco descartável restaurado à base, aplique `0012`/`0013` e execute o harness de settings não auditado:
 
 ```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0011_etapa3_settings.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0012_etapa3_backup.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0012_etapa3_settings.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0013_etapa3_backup.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
 ```
 
-Não execute `etapa3_settings_audit.sql` nem `etapa3_backup.sql` neste gate: ambos contêm verificações de auditoria/restore dependentes de `0013` e permanecem **pendentes para WP5/WP6**. Sem banco autorizado, classifique o SQL runtime como **Configuração externa**, sem inventar aprovação e sem bloquear o fechamento estático de WP4.
+Não execute `etapa3_settings_audit.sql` nem `etapa3_backup.sql` neste gate: ambos contêm verificações de auditoria/restore dependentes de `0014` e permanecem **pendentes para WP5/WP6**. Sem banco autorizado, classifique o SQL runtime como **Configuração externa**, sem inventar aprovação e sem bloquear o fechamento estático de WP4.
 
 - [ ] **Step 3: Revisar documentação, placeholders e segredos no escopo implementado**
 
 ```bash
-node --input-type=module -e "import fs from 'node:fs'; const files=['docs/backup-restore.md','.env.example']; const required=['0011_etapa3_settings.sql','0012_etapa3_backup.sql','logical_multi_query','snapshot lógico','writesPaused','collectedAt','sem consistência transacional','não substitui backup gerenciado','backup automático','disponibilidade','armazenamento ilimitados','protectCsvCell']; let failed=false; for (const file of files) { if (!fs.existsSync(file)) { console.error('arquivo ausente:',file); failed=true; continue; } const text=fs.readFileSync(file,'utf8'); const placeholders=text.match(/\b(TODO|TBD|CONTINUA)\b|implement later/gi) ?? []; if (placeholders.length) { console.error('placeholders:',file,placeholders); failed=true; } } const doc=fs.readFileSync('docs/backup-restore.md','utf8'); const missing=required.filter((token)=>!doc.includes(token)); if (missing.length) { console.error('tokens obrigatórios ausentes no documento:',missing); failed=true; } if (failed) process.exit(1); console.log('documentação WP4 e placeholders conferidos');"
+node --input-type=module -e "import fs from 'node:fs'; const files=['docs/backup-restore.md','.env.example']; const required=['0012_etapa3_settings.sql','0013_etapa3_backup.sql','logical_multi_query','snapshot lógico','writesPaused','collectedAt','sem consistência transacional','não substitui backup gerenciado','backup automático','disponibilidade','armazenamento ilimitados','protectCsvCell']; let failed=false; for (const file of files) { if (!fs.existsSync(file)) { console.error('arquivo ausente:',file); failed=true; continue; } const text=fs.readFileSync(file,'utf8'); const placeholders=text.match(/\b(TODO|TBD|CONTINUA)\b|implement later/gi) ?? []; if (placeholders.length) { console.error('placeholders:',file,placeholders); failed=true; } } const doc=fs.readFileSync('docs/backup-restore.md','utf8'); const missing=required.filter((token)=>!doc.includes(token)); if (missing.length) { console.error('tokens obrigatórios ausentes no documento:',missing); failed=true; } if (failed) process.exit(1); console.log('documentação WP4 e placeholders conferidos');"
 git grep -nE 'service_role|SERVICE_ROLE|sb_secret_|sk_live_|PRIVATE KEY' -- docs/backup-restore.md .env.example
 git status --short
 ```
 
-Esperado: nenhum placeholder real, referência a `0011`/`0012` e tokens de snapshot lógico, pausa de escritas, timestamps por tabela, ausência de consistência transacional, limites sem promessa de backup automático/disponibilidade/armazenamento ilimitados e consumo de `protectCsvCell` no documento operacional, além de nenhuma credencial. A busca de segredos é apenas scanner; qualquer correspondência exige leitura manual e bloqueia o aceite até ser descartada ou removida. `README.md`, `docs/supabase-schema.md`, CI e Vercel são documentação integrada de WP5/WP6 e não entram neste gate.
+Esperado: nenhum placeholder real, referência a `0012`/`0013` e tokens de snapshot lógico, pausa de escritas, timestamps por tabela, ausência de consistência transacional, limites sem promessa de backup automático/disponibilidade/armazenamento ilimitados e consumo de `protectCsvCell` no documento operacional, além de nenhuma credencial. A busca de segredos é apenas scanner; qualquer correspondência exige leitura manual e bloqueia o aceite até ser descartada ou removida. `README.md`, `docs/supabase-schema.md`, CI e Vercel são documentação integrada de WP5/WP6 e não entram neste gate.
 
 - [ ] **Step 4: Consolidar evidência de browser e runtime sem inventar aprovação**
 
 Para a evidência de browser de WP4, use a rota `/backup` em navegador local com usuário sintético autorizado ou mocks controlados e verifique: estados loading/vazio/erro; exportação do ZIP; reimportação do próprio ZIP; prévia sem escrita; conflito bloqueando confirmação; layout desktop/mobile; console sem erros. Registre data, URL local, escopo e resultado, sem apresentar mock como prova runtime.
 
-Restore real, auditoria, RLS entre dois owners, concorrência, CI, documentação integrada e publicação são dependências externas de WP5/WP6. Ficam **pendentes** até o gate integrado; se a execução runtime não estiver disponível, classifique como **Configuração externa**. A ausência de `0013` ou desses artefatos não bloqueia o gate WP4. Não aplique migration remota, não faça push/deploy e não use dados reais de prospecção.
+Restore real, auditoria, RLS entre dois owners, concorrência, CI, documentação integrada e publicação são dependências externas de WP5/WP6. Ficam **pendentes** até o gate integrado; se a execução runtime não estiver disponível, classifique como **Configuração externa**. A ausência de `0014` ou desses artefatos não bloqueia o gate WP4. Não aplique migration remota, não faça push/deploy e não use dados reais de prospecção.
 
 - [ ] **Step 5: Escrever o relatório de aceite escopado**
 
@@ -9478,7 +9480,7 @@ git add package.json package-lock.json \
   src/types/backup.ts src/lib/backupFormat.ts src/lib/backupFormat.test.ts \
   src/services/backupService.ts src/services/backupService.test.ts \
   src/pages/BackupPage.tsx src/pages/BackupPage.test.tsx \
-  supabase/migrations/0011_etapa3_settings.sql supabase/migrations/0012_etapa3_backup.sql \
+  supabase/migrations/0012_etapa3_settings.sql supabase/migrations/0013_etapa3_backup.sql \
   supabase/tests/etapa3_settings.sql supabase/tests/etapa3_settings_audit.sql supabase/tests/etapa3_backup.sql \
   docs/backup-restore.md
 git diff --cached --check

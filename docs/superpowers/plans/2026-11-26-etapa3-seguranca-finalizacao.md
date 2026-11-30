@@ -1,19 +1,21 @@
 # Etapa 3 — Segurança, Auditoria, Performance e Finalização Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` and implement one task at a time. Write the failing test first where a task says RED, run only that focused test, implement the literal change, run the focused test again for GREEN, then run the task verification. Do not dispatch subagents. Do not edit `0001`–`0012`, the Planos 1–3, or the parallel Relatórios and Configurações/Backup plans. Stop if a dependency named in Task 0 is absent or its actual interface differs; reconcile the dependency in its owning plan instead of inventing a second implementation here. Do not commit between tasks; the only permitted commit is the integrated, evidence-backed closure in Task 11 after separate authorization.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` and implement one task at a time. Write the failing test first where a task says RED, run only that focused test, implement the literal change, run the focused test again for GREEN, then run the task verification. Do not dispatch subagents. Do not edit `0001`–`0013`, the Planos 1–3, or the parallel Relatórios and Configurações/Backup plans. Stop if a dependency named in Task 0 is absent or its actual interface differs; reconcile the dependency in its owning plan instead of inventing a second implementation here. Do not commit between tasks; the only permitted commit is the integrated, evidence-backed closure in Task 11 after separate authorization.
 
 **Goal:** Entregar a Etapa 3 existente com autenticação recuperável, RLS/grants mínimos, `profiles.role` não autoeditável, `search_path` seguro, integridade relacional e financeira verificável, auditoria append-only transacional, diagnóstico read-only, consultas limitadas/cursorizadas, jornada integrada responsiva, CI Node 24, documentação e relatório final classificado, sem afirmar validação runtime que não tenha evidência.
 
-**Architecture:** React 19/TypeScript/Vite 8/Tailwind v4/React Router 7 continuam sendo a interface. Supabase Auth e o cliente browser com chave pública continuam sendo a única identidade e acesso. PostgreSQL/RLS é a autoridade final; leituras são `security invoker`, escritas sensíveis são RPCs/triggers `security definer` com `search_path = ''`. A migration aditiva `0013_etapa3_security_audit.sql` endurece privilégios e integridade, cria `audit_events`, o adaptador `diagnose_data_integrity()` e funções de performance; a matriz completa de diagnóstico permanece com `0012`/`get_backup_diagnostics()`. O frontend consome apenas RPCs/consultas dono-escopadas; Relatórios, Backup e Recharts são chunks sob demanda.
+**Architecture:** React 19/TypeScript/Vite 8/Tailwind v4/React Router 7 continuam sendo a interface. Supabase Auth e o cliente browser com chave pública continuam sendo a única identidade e acesso. PostgreSQL/RLS é a autoridade final; leituras são `security invoker`, escritas sensíveis são RPCs/triggers `security definer` com `search_path = ''`. A migration aditiva `0014_etapa3_security_audit.sql` endurece privilégios e integridade, cria `audit_events`, o adaptador `diagnose_data_integrity()` e funções de performance; a matriz completa de diagnóstico permanece com `0013`/`get_backup_diagnostics()`. O frontend consome apenas RPCs/consultas dono-escopadas; Relatórios, Backup e Recharts são chunks sob demanda.
 
 **Tech Stack:** React 19, TypeScript, Vite 8, Tailwind CSS v4, React Router 7, Supabase Free/PostgreSQL/Auth, Recharts, Vitest 5, Testing Library/jsdom, Playwright para smoke browser local, GitHub Actions Node 24 e Vercel Hobby. Nenhuma service role key, backend novo, Edge Function, API paga ou upgrade.
 
 **Spec:** `docs/superpowers/specs/2026-11-26-etapa3-finalizacao-design.md`, especialmente seções 10–14 e todos os critérios de aceite.
 
+> **Impacto do WP4 (Equipe):** a partir de `0011_etapa3_teams.sql` o isolamento passou de `owner_id = auth.uid()` para `team_id` validado por `public.team_members`, e as FKs compostas `(owner_id, …)` das 16 tabelas de negócio passaram a ser `(team_id, …)`. `owner_id` continua o autor da linha. Toda policy, RPC e backup criado por este plano deve escopar por `team_id` (+ `updated_by`) e nunca assumir que `owner_id` é o usuário logado. `user_settings` permanece escopado por `owner_id` (preferência pessoal).
+
 **Global Constraints:**
 
 - Durante a autoria ou revisão documental, não implemente código, não execute testes/build/lint/SQL, não commite, não despache subagentes e não altere SQL remoto. Os comandos abaixo são instruções para a execução futura autorizada.
-- Preserve os Planos 1–3 e os planos paralelos de Relatórios (`0010`) e Configurações/Backup (`0011`–`0012`); declare dependências sem editar esses arquivos. A ordem integral é `0010` → `0011` → `0012` → `0013`; o recorte de settings/backup/auditoria é `0011` → `0012` → `0013`. WP5/`0013` é o único dono de `audit_events`, `public.write_audit_event` e dos triggers de auditoria.
+- Preserve os Planos 1–3 e os planos paralelos de Relatórios (`0010`) e Configurações/Backup (`0012`–`0013`); declare dependências sem editar esses arquivos. A ordem integral é `0010` → `0011` → `0012` → `0013` → `0014`; o recorte de settings/backup/auditoria é `0012` → `0013` → `0014`. WP5/`0014` é o único dono de `audit_events`, `public.write_audit_event` e dos triggers de auditoria.
 - Não crie Etapa 4. Não recrie o projeto nem troque a stack.
 - Migrations novas são aditivas após `0009`; nunca edite migrations históricas.
 - Não use service role/APIs pagas, não faça push/deploy/publicação externa nem SQL remoto sem autorização específica.
@@ -33,15 +35,15 @@
 | WP1 | Plano 2 — Projetos | Tarefas, revisões e RPCs | `docs/superpowers/plans/2026-11-25-etapa3-plano2-projetos.md`; `supabase/migrations/0008_etapa3_projects.sql`; `src/types/project.ts` (`ProjectTask`, `ProjectTaskWrite`, `ProjectRevision`); `src/services/projectService.ts` (`listTasks`, `createTask`, `updateTask`, `reorderTasks`, `listRevisions`); `src/pages/ProjectsPage.tsx` |
 | WP2 | Plano 3 — Financeiro | Ledger, RPCs, estornos e saldos | `docs/superpowers/plans/2026-11-25-etapa3-plano3-financeiro.md`; `supabase/migrations/0009_etapa3_finance.sql`; `src/types/finance.ts` (`PaymentInput`, `FinancialPayment`, `PaymentAllocation`, `FinancialExpense`); `src/services/contractService.ts` (`recordPayment`); `src/services/expenseService.ts` (`createExpense`, `payExpense`); `src/services/financialService.ts` (`getFinancialSummary`); `src/pages/FinancePage.tsx` |
 | WP3 | Plano paralelo de Relatórios | Agregações canônicas e export cursorizada | `docs/superpowers/plans/2026-11-26-etapa3-relatorios.md`; `supabase/migrations/0010_etapa3_reports.sql`; `src/types/report.ts`; `src/services/reportService.ts` (`loadReportData`, `getReportFilterOptions`, `exportReport`); `src/pages/ReportsPage.tsx`; `src/components/reports/ReportCharts.tsx` |
-| WP4 | Plano paralelo de Configurações/Backup | Preferências, manifesto, prévia e restore transacional | `docs/superpowers/plans/2026-11-26-etapa3-configuracoes-backup.md`; `supabase/migrations/0011_etapa3_settings.sql`; `supabase/migrations/0012_etapa3_backup.sql`; `src/types/settings.ts`; `src/types/backup.ts`; `src/services/settingsService.ts`; `src/services/backupService.ts`; `src/pages/SettingsPage.tsx`; `src/pages/BackupPage.tsx` |
-| WP5 | Este plano | Segurança, auditoria, integridade, RLS runtime e performance | `supabase/migrations/0013_etapa3_security_audit.sql`; `supabase/tests/etapa3_security.sql`; `src/services/backupService.ts`; `src/types/backup.ts`; `src/pages/BackupPage.tsx`; limites de auth/UI/consulta |
+| WP4 | Plano paralelo de Configurações/Backup | Preferências, manifesto, prévia e restore transacional | `docs/superpowers/plans/2026-11-26-etapa3-configuracoes-backup.md`; `supabase/migrations/0012_etapa3_settings.sql`; `supabase/migrations/0013_etapa3_backup.sql`; `src/types/settings.ts`; `src/types/backup.ts`; `src/services/settingsService.ts`; `src/services/backupService.ts`; `src/pages/SettingsPage.tsx`; `src/pages/BackupPage.tsx` |
+| WP5 | Este plano | Segurança, auditoria, integridade, RLS runtime e performance | `supabase/migrations/0014_etapa3_security_audit.sql`; `supabase/tests/etapa3_security.sql`; `src/services/backupService.ts`; `src/types/backup.ts`; `src/pages/BackupPage.tsx`; limites de auth/UI/consulta |
 | WP6 | Este plano após WP5 | Jornada, responsividade, CI, docs e relatório | `src/pages/IntegratedJourney.test.tsx`; `playwright.config.ts`; `e2e/journey.spec.ts`; `.github/workflows/ci.yml`; `README.md`; `docs/supabase-schema.md`; `docs/vercel-deploy.md` |
 
-Os proprietários da tabela são os caminhos exatos acima. Leia e reconcilie os arquivos, mas nunca os edite a partir deste plano. Aplique as migrations na ordem integral `0010` → `0011` → `0012` → `0013`. WP4 possui settings, backup, a página `BackupPage` e a única RPC `public.restore_backup(p_package jsonb, p_preview_hash text, p_confirmation text) returns jsonb`; WP5/`0013` cria exclusivamente o schema, a writer e os triggers de auditoria. A função PL/pgSQL de `0012` pode referenciar `public.write_audit_event` antes de `0013` porque a resolução interna ocorre em execução; nenhum restore ou teste de auditoria é executado antes de `0013`.
+Os proprietários da tabela são os caminhos exatos acima. Leia e reconcilie os arquivos, mas nunca os edite a partir deste plano. Aplique as migrations na ordem integral `0010` → `0011` → `0012` → `0013` → `0014`. WP4 possui settings, backup, a página `BackupPage` e a única RPC `public.restore_backup(p_package jsonb, p_preview_hash text, p_confirmation text) returns jsonb`; WP5/`0014` cria exclusivamente o schema, a writer e os triggers de auditoria. A função PL/pgSQL de `0013` pode referenciar `public.write_audit_event` antes de `0014` porque a resolução interna ocorre em execução; nenhum restore ou teste de auditoria é executado antes de `0014`.
 
-**Dependency status at authoring:** `0008`–`0012` ainda não existem no working tree atual. O plano WP4 já declara o contrato canônico abaixo; isso não substitui o gate do Task 0. A execução para quando qualquer migration, página, tipo ou serviço exacto estiver ausente ou com assinatura divergente, sem criar implementação substituta.
+**Dependency status at authoring:** `0008`–`0013` ainda não existem no working tree atual. O plano WP4 já declara o contrato canônico abaixo; isso não substitui o gate do Task 0. A execução para quando qualquer migration, página, tipo ou serviço exacto estiver ausente ou com assinatura divergente, sem criar implementação substituta.
 
-**Canonical audit contract:** `public.audit_events(id uuid, owner_id uuid, actor_id uuid, action text, entity_type text, entity_id text, metadata jsonb, created_at timestamptz)` e `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid`. `entity_id` aceita UUID textual e hash SHA-256; `actor_id = owner_id`; `metadata` é JSON object de no máximo 2048 bytes. A writer nega EXECUTE direto a `anon`/`authenticated` e aceita exatamente as chaves/tipos da Task 3. `0011` e `0012` não criam tabela, função ou trigger de auditoria. O restore de `0012` invoca uma única vez a writer canônica com ação `backup.restore`, entidade textual `backup`, hash do pacote e metadados `backup_id`, `restore_id` e `count`; não cria evento por tabela. O serviço de Backup não exige `audit_event_id`. A auditoria genérica é suprimida durante `ber.restore = 'on'`, e uma falha de auditoria reverte o restore inteiro. Settings não emite evento manual: o trigger de `0013` é a única fonte de `user_settings.created`/`user_settings.updated`, e `settings.updated` não deve existir.
+**Canonical audit contract:** `public.audit_events(id uuid, owner_id uuid, actor_id uuid, action text, entity_type text, entity_id text, metadata jsonb, created_at timestamptz)` e `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid`. `entity_id` aceita UUID textual e hash SHA-256; `actor_id = owner_id`; `metadata` é JSON object de no máximo 2048 bytes. A writer nega EXECUTE direto a `anon`/`authenticated` e aceita exatamente as chaves/tipos da Task 3. `0012` e `0013` não criam tabela, função ou trigger de auditoria. O restore de `0013` invoca uma única vez a writer canônica com ação `backup.restore`, entidade textual `backup`, hash do pacote e metadados `backup_id`, `restore_id` e `count`; não cria evento por tabela. O serviço de Backup não exige `audit_event_id`. A auditoria genérica é suprimida durante `ber.restore = 'on'`, e uma falha de auditoria reverte o restore inteiro. Settings não emite evento manual: o trigger de `0014` é a única fonte de `user_settings.created`/`user_settings.updated`, e `settings.updated` não deve existir.
 
 ---
 
@@ -56,9 +58,9 @@ Os proprietários da tabela são os caminhos exatos acima. Leia e reconcilie os 
 
 **Interfaces:**
 
-- Input: a working tree containing completed `0001`–`0012` and the corresponding frontend.
-- Output: an execution inventory with table/RLS/grant/function/query/credential findings and a go/no-go decision for `0013`.
-- Required tables include `profiles`, `leads`, `lead_activities`, `lead_followups`, `lead_digital_checks`, `user_settings`, `clients`, `lead_client_links`, `contracts`, `projects`, `client_activities`, `project_tasks`, `project_revisions`, `expense_categories`, `contract_installments`, `financial_payments`, `financial_payment_allocations`, `financial_expenses`, plus every private settings/backup table introduced by `0011`/`0012`.
+- Input: a working tree containing completed `0001`–`0013` and the corresponding frontend.
+- Output: an execution inventory with table/RLS/grant/function/query/credential findings and a go/no-go decision for `0014`.
+- Required tables include `profiles`, `leads`, `lead_activities`, `lead_followups`, `lead_digital_checks`, `user_settings`, `clients`, `lead_client_links`, `contracts`, `projects`, `client_activities`, `project_tasks`, `project_revisions`, `expense_categories`, `contract_installments`, `financial_payments`, `financial_payment_allocations`, `financial_expenses`, plus every private settings/backup table introduced by `0012`/`0013`.
 
 - [ ] **Step 1: Confirm the dependency gate before editing.**
 
@@ -73,17 +75,17 @@ ls supabase/migrations
 ls docs/superpowers/plans
 ```
 
-Expected: `0008`, `0009`, `0010`, `0011` and `0012` exist in numeric order; Planos 1–3 and both parallel frontends are merged in the working branch. Record `BASELINE` for later `git diff "$BASELINE"..HEAD`; do not compare only against `main`, because execution may occur on `main`. Record and preserve every pre-existing user change. Stop at Task 0 if any migration/page/RPC is absent, if WP3 has only a service or plan but no literal merged `ReportsPage`, or if the WP4/WP5 ownership and audit-contract conflict described above remains unresolved. Classify the missing dependency as `pendente`; do not create substitute implementations in this plan.
+Expected: `0008`, `0009`, `0010`, `0011`, `0012` and `0013` exist in numeric order; Planos 1–3 and both parallel frontends are merged in the working branch. Record `BASELINE` for later `git diff "$BASELINE"..HEAD`; do not compare only against `main`, because execution may occur on `main`. Record and preserve every pre-existing user change. Stop at Task 0 if any migration/page/RPC is absent, if WP3 has only a service or plan but no literal merged `ReportsPage`, or if the WP4/WP5 ownership and audit-contract conflict described above remains unresolved. Classify the missing dependency as `pendente`; do not create substitute implementations in this plan.
 
 - [ ] **Step 2: Verify the WP4/WP5 boundary against the actual files.**
 
-Read the full WP4 plan and `0012_etapa3_backup.sql`; then run:
+Read the full WP4 plan and `0013_etapa3_backup.sql`; then run:
 
 ```bash
-git grep -nE '0013_etapa3_security_audit|write_audit_event|audit_events|restore_backup|audit_event_id' -- docs/superpowers/plans/2026-11-26-etapa3-configuracoes-backup.md supabase/migrations/0012_etapa3_backup.sql src/services/backupService.ts src/components/backup 2>/dev/null || true
+git grep -nE '0014_etapa3_security_audit|write_audit_event|audit_events|restore_backup|audit_event_id' -- docs/superpowers/plans/2026-11-26-etapa3-configuracoes-backup.md supabase/migrations/0013_etapa3_backup.sql src/services/backupService.ts src/components/backup 2>/dev/null || true
 ```
 
-Pass only if WP4 does not own/create `0013`; `0012` remains the sole owner of `public.restore_backup(p_package jsonb, p_preview_hash text, p_confirmation text) returns jsonb`; restore calls `public.write_audit_event(v_owner,v_owner,'backup.restore','backup',v_hash,jsonb_build_object('backup_id',v_hash,'restore_id',v_restore_id::text,'count',(v_classification -> 'totals' ->> 'new')::int))` exactly once and emits no `backup.table_restored` event. If `0012` differs, stop and return the issue to WP4's owner; this plan must not edit it. If only `backupService.ts` still requires `audit_event_id`, record that as the Task 5 client reconciliation and continue: Task 5 owns the shared service/type boundary, not the WP4 migration or plan.
+Pass only if WP4 does not own/create `0014`; `0013` remains the sole owner of `public.restore_backup(p_package jsonb, p_preview_hash text, p_confirmation text) returns jsonb`; restore calls `public.write_audit_event(v_owner,v_owner,'backup.restore','backup',v_hash,jsonb_build_object('backup_id',v_hash,'restore_id',v_restore_id::text,'count',(v_classification -> 'totals' ->> 'new')::int))` exactly once and emits no `backup.table_restored` event. If `0013` differs, stop and return the issue to WP4's owner; this plan must not edit it. If only `backupService.ts` still requires `audit_event_id`, record that as the Task 5 client reconciliation and continue: Task 5 owns the shared service/type boundary, not the WP4 migration or plan.
 
 - [ ] **Step 3: Re-read the current integration points.**
 
@@ -121,8 +123,8 @@ supabase/migrations/0001_profiles.sql
 supabase/migrations/0002_etapa2.sql
 supabase/migrations/0006_etapa3_clients.sql
 supabase/migrations/0010_etapa3_reports.sql
-supabase/migrations/0011_etapa3_settings.sql
-supabase/migrations/0012_etapa3_backup.sql
+supabase/migrations/0012_etapa3_settings.sql
+supabase/migrations/0013_etapa3_backup.sql
 ```
 
 Expected: use the actual current code, not the snapshot in this plan. The dashboard already has a global converted count and six parallel sources; preserve that behavior when replacing client aggregation with the server snapshot. Plan 2 currently permits direct task writes and Plan 3 permits only SELECT on financial tables; do not broaden either contract.
@@ -1516,13 +1518,13 @@ Expected: no untrusted HTML sink, no unsafe anchor, no raw backend detail in UI 
 
 ---
 
-### Task 3: Create the additive 0013 hardening, audit, diagnostics and performance migration
+### Task 3: Create the additive 0014 hardening, audit, diagnostics and performance migration
 
 **Files:**
 
-- Create: `supabase/migrations/0013_etapa3_security_audit.sql`
+- Create: `supabase/migrations/0014_etapa3_security_audit.sql`
 - Create: `supabase/tests/etapa3_security_red.sql`
-- Read but do not edit: `0010_etapa3_reports.sql`, `0011_etapa3_settings.sql`, `0012_etapa3_backup.sql`.
+- Read but do not edit: `0010_etapa3_reports.sql`, `0012_etapa3_settings.sql`, `0013_etapa3_backup.sql`.
 
 **Interfaces produced:**
 
@@ -1537,29 +1539,29 @@ public.list_lead_activities_cursor(uuid,timestamptz,uuid,integer) returns jsonb
 public.get_dashboard_snapshot(timestamptz) returns jsonb
 ```
 
-- [ ] **Step 1: Inspect the actual `0012` restore function and record the expected RED for `0013`.**
+- [ ] **Step 1: Inspect the actual `0013` restore function and record the expected RED for `0014`.**
 
-Record the exact signature `public.restore_backup(p_package jsonb, p_preview_hash text, p_confirmation text) returns jsonb`, owner validation, transaction-local `ber.restore` scope and explicit audit call, but do not edit `0012`. Pass only if WP4 already calls the canonical writer exactly once with `actor_id = owner_id`, action `backup.restore`, entity type `backup`, package SHA-256 hash as textual `entity_id`, and metadata `backup_id`, `restore_id` and `count`; emits no `backup.table_restored`; and its service does not require `audit_event_id`. The function may reference the writer before `0013` exists; restore execution and audit tests wait until `0013`. If incompatible, stop and return the issue to WP4's owner; never duplicate, rename or patch restore here.
+Record the exact signature `public.restore_backup(p_package jsonb, p_preview_hash text, p_confirmation text) returns jsonb`, owner validation, transaction-local `ber.restore` scope and explicit audit call, but do not edit `0013`. Pass only if WP4 already calls the canonical writer exactly once with `actor_id = owner_id`, action `backup.restore`, entity type `backup`, package SHA-256 hash as textual `entity_id`, and metadata `backup_id`, `restore_id` and `count`; emits no `backup.table_restored`; and its service does not require `audit_event_id`. The function may reference the writer before `0014` exists; restore execution and audit tests wait until `0014`. If incompatible, stop and return the issue to WP4's owner; never duplicate, rename or patch restore here.
 
 Before creating the migration, write `supabase/tests/etapa3_security_red.sql`:
 
 ```sql
--- Expected RED before 0013; expected GREEN after 0013 on a disposable database.
+-- Expected RED before 0014; expected GREEN after 0014 on a disposable database.
 begin;
 do $$
 begin
   if pg_catalog.to_regclass('public.audit_events') is null then
-    raise exception 'RED_0013: public.audit_events nao existe.';
+    raise exception 'RED_0014: public.audit_events nao existe.';
   end if;
   if pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') is null then
-    raise exception 'RED_0013: public.write_audit_event(uuid,uuid,text,text,text,jsonb) nao existe.';
+    raise exception 'RED_0014: public.write_audit_event(uuid,uuid,text,text,text,jsonb) nao existe.';
   end if;
   if not exists (
     select 1 from pg_catalog.pg_trigger
     where tgrelid = 'public.audit_events'::regclass
       and tgname = 'audit_events_reject_row_mutation' and not tgisinternal
   ) then
-    raise exception 'RED_0013: trigger append-only de audit_events nao existe.';
+    raise exception 'RED_0014: trigger append-only de audit_events nao existe.';
   end if;
   if not exists (
     select 1 from pg_catalog.pg_proc p
@@ -1567,28 +1569,28 @@ begin
     where n.nspname = 'public' and p.proname = 'diagnose_data_integrity'
       and not p.prosecdef and p.proconfig = array['search_path=']
   ) then
-    raise exception 'RED_0013: diagnose_data_integrity nao e security invoker com search_path vazio.';
+    raise exception 'RED_0014: diagnose_data_integrity nao e security invoker com search_path vazio.';
   end if;
 end;
 $$;
 rollback;
 ```
 
-Run only against the disposable database with `0001`–`0012` applied and before creating `0013`:
+Run only against the disposable database with `0001`–`0013` applied and before creating `0014`:
 
 ```bash
 psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_security_red.sql
 ```
 
-Expected RED: nonzero exit with `RED_0013: public.audit_events nao existe.` Do not treat this expected failure as a gate pass; record command, database scope, timestamp and output. Only then continue to Step 2.
+Expected RED: nonzero exit with `RED_0014: public.audit_events nao existe.` Do not treat this expected failure as a gate pass; record command, database scope, timestamp and output. Only then continue to Step 2.
 
 - [ ] **Step 2: Write the complete migration.**
 
-Create `supabase/migrations/0013_etapa3_security_audit.sql` with the following literal content. The preflight intentionally aborts on bad existing data; it never updates, deletes or backfills rows.
+Create `supabase/migrations/0014_etapa3_security_audit.sql` with the following literal content. The preflight intentionally aborts on bad existing data; it never updates, deletes or backfills rows.
 
 ```sql
--- supabase/migrations/0013_etapa3_security_audit.sql
--- Additive Etapa 3 hardening. Requires 0001-0012. Never edit historical migrations.
+-- supabase/migrations/0014_etapa3_security_audit.sql
+-- Additive Etapa 3 hardening. Requires 0001-0013. Never edit historical migrations.
 begin;
 
 -- ============ PROFILES AND FUNCTION SEARCH PATHS ============
@@ -1615,7 +1617,7 @@ security invoker
 set search_path = ''
 as $$
 begin
-  -- 0012 owns restore and supplies package timestamps. Only its transaction-local
+  -- 0013 owns restore and supplies package timestamps. Only its transaction-local
   -- scope bypasses the normal timestamp; every ordinary UPDATE still refreshes it.
   if pg_catalog.current_setting('ber.restore', true) = 'on' then
     return new;
@@ -1656,47 +1658,47 @@ begin
     left join public.leads l on l.id = a.lead_id
     where l.id is null or l.owner_id <> a.owner_id
   ) then
-    raise exception 'PREFLIGHT_LEAD_ACTIVITIES: existem orfaos ou donos incompativeis; corrija manualmente com backup antes de 0013.';
+    raise exception 'PREFLIGHT_LEAD_ACTIVITIES: existem orfaos ou donos incompativeis; corrija manualmente com backup antes de 0014.';
   end if;
   if exists (
     select 1 from public.lead_followups f
     left join public.leads l on l.id = f.lead_id
     where l.id is null or l.owner_id <> f.owner_id
   ) then
-    raise exception 'PREFLIGHT_LEAD_FOLLOWUPS: existem orfaos ou donos incompativeis; corrija manualmente com backup antes de 0013.';
+    raise exception 'PREFLIGHT_LEAD_FOLLOWUPS: existem orfaos ou donos incompativeis; corrija manualmente com backup antes de 0014.';
   end if;
   if exists (
     select 1 from public.lead_digital_checks c
     left join public.leads l on l.id = c.lead_id
     where l.id is null or l.owner_id <> c.owner_id
   ) then
-    raise exception 'PREFLIGHT_LEAD_DIGITAL_CHECKS: existem orfaos ou donos incompativeis; corrija manualmente com backup antes de 0013.';
+    raise exception 'PREFLIGHT_LEAD_DIGITAL_CHECKS: existem orfaos ou donos incompativeis; corrija manualmente com backup antes de 0014.';
   end if;
   if exists (
     select 1 from public.leads
     where estimated_value < 0 or negotiated_value < 0 or contracted_value < 0 or received_value < 0
        or length(pg_catalog.btrim(name)) = 0 or length(name) > 200
   ) then
-    raise exception 'PREFLIGHT_LEADS: nomes ou valores legados invalidos; corrija manualmente com backup antes de 0013.';
+    raise exception 'PREFLIGHT_LEADS: nomes ou valores legados invalidos; corrija manualmente com backup antes de 0014.';
   end if;
   if exists (
     select 1 from public.lead_followups
     where (status = 'concluido' and completed_at is null)
        or (status <> 'concluido' and completed_at is not null)
   ) then
-    raise exception 'PREFLIGHT_FOLLOWUPS: conclusao e completed_at divergentes; corrija manualmente antes de 0013.';
+    raise exception 'PREFLIGHT_FOLLOWUPS: conclusao e completed_at divergentes; corrija manualmente antes de 0014.';
   end if;
   if exists (
     select 1 from public.contracts
     where (status = 'cancelled' and cancelled_at is null)
        or (status <> 'cancelled' and cancelled_at is not null)
   ) then
-    raise exception 'PREFLIGHT_CONTRACTS: cancelamento e cancelled_at divergentes; corrija manualmente antes de 0013.';
+    raise exception 'PREFLIGHT_CONTRACTS: cancelamento e cancelled_at divergentes; corrija manualmente antes de 0014.';
   end if;
   if exists (
     select 1 from public.financial_expenses where due_date < expense_date
   ) then
-    raise exception 'PREFLIGHT_EXPENSES: due_date anterior a expense_date; corrija manualmente antes de 0013.';
+    raise exception 'PREFLIGHT_EXPENSES: due_date anterior a expense_date; corrija manualmente antes de 0014.';
   end if;
   if exists (
     select 1 from public.user_settings s
@@ -1709,17 +1711,17 @@ begin
             )
           else true end
   ) then
-    raise exception 'PREFLIGHT_SETTINGS: service_prices contem valor invalido; corrija manualmente antes de 0013.';
+    raise exception 'PREFLIGHT_SETTINGS: service_prices contem valor invalido; corrija manualmente antes de 0014.';
   end if;
   if exists (
     select 1 from public.lead_digital_checks
     where (verified and verified_at is null)
        or (not verified and verified_at is not null)
   ) then
-    raise exception 'PREFLIGHT_DIGITAL_CHECKS: verified e verified_at divergentes; corrija manualmente antes de 0013.';
+    raise exception 'PREFLIGHT_DIGITAL_CHECKS: verified e verified_at divergentes; corrija manualmente antes de 0014.';
   end if;
   if exists (select 1 from public.profiles where full_name is not null and length(full_name) > 120) then
-    raise exception 'PREFLIGHT_PROFILES: full_name excede 120 caracteres; corrija manualmente antes de 0013.';
+    raise exception 'PREFLIGHT_PROFILES: full_name excede 120 caracteres; corrija manualmente antes de 0014.';
   end if;
 end;
 $$;
@@ -2043,7 +2045,7 @@ end;
 $$;
 revoke all on function public.audit_business_change() from public, anon, authenticated;
 
--- Every current/future-at-0013 private table with owner_id and uuid id gets the same
+-- Every current/future-at-0014 private table with owner_id and uuid id gets the same
 -- transactional audit trigger. No raw row or payload is persisted.
 do $$
 declare
@@ -2100,7 +2102,7 @@ create index if not exists contracts_owner_service_idx
   on public.contracts (owner_id, service);
 
 -- ============ READ-ONLY DIAGNOSTICS ADAPTER ============
--- WP4/0012 owns the complete get_backup_diagnostics() matrix.
+-- WP4/0013 owns the complete get_backup_diagnostics() matrix.
 create or replace function public.diagnose_data_integrity()
 returns jsonb
 language sql
@@ -2427,15 +2429,15 @@ Run only static/local checks first:
 
 ```bash
 git diff --check
-git diff -- supabase/migrations/0013_etapa3_security_audit.sql
+git diff -- supabase/migrations/0014_etapa3_security_audit.sql
 ```
 
-Expected static result: no edits to `0001`–`0012`; all `security definer` functions created here have `set search_path = ''`; all objects are `public.`-qualified; all client writes to financial/history/audit tables are revoked; all private audit reads remain owner-scoped; metadata keys are allowlisted and capped; audit writer has no client EXECUTE; mandatory trigger exceptions are not caught.
+Expected static result: no edits to `0001`–`0013`; all `security definer` functions created here have `set search_path = ''`; all objects are `public.`-qualified; all client writes to financial/history/audit tables are revoked; all private audit reads remain owner-scoped; metadata keys are allowlisted and capped; audit writer has no client EXECUTE; mandatory trigger exceptions are not caught.
 
 When a disposable local database is available, apply only the new migration and rerun the exact Step 1 probe:
 
 ```bash
-psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0013_etapa3_security_audit.sql
+psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0014_etapa3_security_audit.sql
 psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_security_red.sql
 ```
 
@@ -2467,14 +2469,14 @@ where n.nspname = 'public' and c.relkind = 'r'
 order by c.relname;
 ```
 
-Expected: every `security definer` function has an explicit empty `search_path`; every private table has RLS; `profiles` has no table UPDATE but has column UPDATE(`full_name`); `audit_events`, financial tables and important histories have SELECT only for `authenticated`; any extra definer function from `0010`–`0012` without empty path blocks the migration and must be fixed in its owning plan.
+Expected: every `security definer` function has an explicit empty `search_path`; every private table has RLS; `profiles` has no table UPDATE but has column UPDATE(`full_name`); `audit_events`, financial tables and important histories have SELECT only for `authenticated`; any extra definer function from `0010`–`0013` without empty path blocks the migration and must be fixed in its owning plan.
 
 - [ ] **Step 5: Reconfirm restore audit compatibility without editing WP4.**
 
-Read the final `0012` restore body and its service result type. The accepted explicit calls are exactly the canonical owner/actor pair and textual entity IDs:
+Read the final `0013` restore body and its service result type. The accepted explicit calls are exactly the canonical owner/actor pair and textual entity IDs:
 
 ```sql
--- 0012 already owns this call; 0013 must not recreate or edit it.
+-- 0013 already owns this call; 0014 must not recreate or edit it.
 v_audit_id := public.write_audit_event(
   v_owner, v_owner, 'backup.restore', 'backup', v_hash,
   jsonb_build_object(
@@ -2486,12 +2488,12 @@ v_audit_id := public.write_audit_event(
 return jsonb_build_object('inserted', v_inserted, 'audit_event_id', v_audit_id);
 ```
 
-`v_hash` is the validated 64-character SHA-256 package hash and `v_restore_id` is the UUID generated by the validated restore transaction. `ber.restore = 'on'` must surround only the trusted insert loop, and the generic trigger must suppress duplicate events while that setting is on. The RPC may return `audit_event_id` as an optional extra; `src/services/backupService.ts` and `src/types/backup.ts` must accept success without requiring it. The writer raises on failure, so restore and audit commit or roll back together. If any detail differs, stop and have WP4's owner correct WP4/`0012`; this task creates only `0013` and never edits `0012`.
+`v_hash` is the validated 64-character SHA-256 package hash and `v_restore_id` is the UUID generated by the validated restore transaction. `ber.restore = 'on'` must surround only the trusted insert loop, and the generic trigger must suppress duplicate events while that setting is on. The RPC may return `audit_event_id` as an optional extra; `src/services/backupService.ts` and `src/types/backup.ts` must accept success without requiring it. The writer raises on failure, so restore and audit commit or roll back together. If any detail differs, stop and have WP4's owner correct WP4/`0013`; this task creates only `0014` and never edits `0013`.
 
 - [ ] **Step 6: Review and defer the migration commit.**
 
 ```bash
-git diff --check -- supabase/migrations/0013_etapa3_security_audit.sql supabase/tests/etapa3_security_red.sql
+git diff --check -- supabase/migrations/0014_etapa3_security_audit.sql supabase/tests/etapa3_security_red.sql
 git status --short
 ```
 
@@ -2506,11 +2508,11 @@ Do not commit or apply this migration remotely in this task. Database execution 
 - Create: `supabase/tests/etapa3_security.sql`.
 - Read/run but do not edit: `supabase/tests/etapa3_backup.sql` (canonical WP4 diagnostic/CSV-parity matrix).
 - Read/run but do not edit: `supabase/tests/etapa3_settings_audit.sql` (canonical WP4 settings audit suite).
-- Do not edit `0010`–`0012`, the WP4 audit tests or the two-owner manual checklist owned by Task 6.
+- Do not edit `0010`–`0013`, the WP4 audit tests or the two-owner manual checklist owned by Task 6.
 
 **Interfaces:**
 
-- Input: a disposable/local PostgreSQL database with `0001`–`0013` applied and permission to create synthetic auth users.
+- Input: a disposable/local PostgreSQL database with `0001`–`0014` applied and permission to create synthetic auth users.
 - Output: transactional assertions for role protection, direct-write denial, typed audit metadata, rollback, cursor stability, diagnostic adapter equivalence/read-only behavior and two-owner SELECT isolation; the complete diagnostic category matrix is verified by the canonical WP4 suite.
 - The test uses `set local role authenticated` and `request.jwt.claim.sub`; it is synthetic SQL evidence, not a substitute for the real two-user browser checklist.
 
@@ -2519,7 +2521,7 @@ Do not commit or apply this migration remotely in this task. Database execution 
 Create `supabase/tests/etapa3_security.sql`:
 
 ```sql
--- Run only against a disposable/local database with 0001-0013 applied.
+-- Run only against a disposable/local database with 0001-0014 applied.
 begin;
 
 create or replace function public.etapa3_test_reject_audit_insert()
@@ -2575,7 +2577,7 @@ begin
 
   if pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') is null
      or pg_catalog.to_regprocedure('public.restore_backup(jsonb,text,text)') is null then
-    raise exception 'writer canonica ou restore de 0012 ausente; aplique 0011 -> 0012 -> 0013.';
+    raise exception 'writer canonica ou restore de 0013 ausente; aplique 0012 -> 0013 -> 0014.';
   end if;
   select pg_catalog.pg_get_functiondef('public.restore_backup(jsonb,text,text)'::regprocedure)
     into v_restore_definition;
@@ -2585,7 +2587,7 @@ begin
      or strpos(v_restore_definition, 'restore_id') = 0
      or strpos(v_restore_definition, 'ber.restore') = 0
      or strpos(v_restore_definition, 'backup.table_restored') > 0 then
-    raise exception '0012 nao contem o contrato canonico de auditoria de restore.';
+    raise exception '0013 nao contem o contrato canonico de auditoria de restore.';
   end if;
 
   insert into public.leads (owner_id, name, status, estimated_value)
@@ -3496,7 +3498,7 @@ commit;
 - [ ] **Step 2: Execute the real browser checklist only with authorization.**
 
 1. Create users A and B in Supabase Auth; confirm email according to project settings.
-2. Apply `0001`–`0013` through the authorized migration process and record the migration versions.
+2. Apply `0001`–`0014` through the authorized migration process and record the migration versions.
 3. Open two isolated browser profiles. Sign in as A in one and B in the other.
 4. In A create a lead, client, project task, contract/payment/expense through the UI. In B create separate records.
 5. Reload both browsers, sign out/in, and confirm each session persists only its own data.
@@ -6683,7 +6685,7 @@ Expected: no secret reference in the workflow. Actual Actions execution remains 
 
 **Interfaces:**
 
-- Documentation states Node 24, migrations `0001`–`0013`, Auth/RLS/audit/diagnostics, local/CI commands, free-tier limitations and external dependencies.
+- Documentation states Node 24, migrations `0001`–`0014`, Auth/RLS/audit/diagnostics, local/CI commands, free-tier limitations and external dependencies.
 - No credential, private URL, token or unverified runtime claim.
 
 - [ ] **Step 1: Replace README.md.**
@@ -6726,7 +6728,7 @@ Abra o endereço informado pelo Vite. Sem configuração, rotas privadas direcio
 
 ## Banco e migrations
 
-Aplique `supabase/migrations/0001_profiles.sql` até `0013_etapa3_security_audit.sql`, em ordem, pelo processo autorizado. Não edite migrations antigas. `0010`–`0012` são dependências de Relatórios, Configurações e Backup. `0012`/`get_backup_diagnostics()` é a dona da matriz completa de diagnóstico; `0013` é segurança, auditoria, performance e expõe `diagnose_data_integrity()` somente como adaptador read-only desse contrato.
+Aplique `supabase/migrations/0001_profiles.sql` até `0014_etapa3_security_audit.sql`, em ordem, pelo processo autorizado. Não edite migrations antigas. `0010`–`0013` são dependências de Relatórios, Configurações e Backup. `0013`/`get_backup_diagnostics()` é a dona da matriz completa de diagnóstico; `0014` é segurança, auditoria, performance e expõe `diagnose_data_integrity()` somente como adaptador read-only desse contrato.
 
 Detalhes de tabelas, RLS, grants, FKs compostas, auditoria e manutenção estão em [`docs/supabase-schema.md`](docs/supabase-schema.md).
 
@@ -6789,7 +6791,7 @@ Siga [`docs/vercel-deploy.md`](docs/vercel-deploy.md). Nenhum deploy ou publica�
 
 ## Ordem e autoridade
 
-Aplique `0001`–`0013` em ordem. O design autorizado é `docs/superpowers/specs/2026-11-26-etapa3-finalizacao-design.md`. Migrations são aditivas; nunca reescreva histórico.
+Aplique `0001`–`0014` em ordem. O design autorizado é `docs/superpowers/specs/2026-11-26-etapa3-finalizacao-design.md`. Migrations são aditivas; nunca reescreva histórico.
 
 ## Identidade e perfis
 
@@ -6806,8 +6808,8 @@ Aplique `0001`–`0013` em ordem. O design autorizado é `docs/superpowers/specs
 | Clientes | `clients`, `lead_client_links`, `contracts`, `projects`, `client_activities` |
 | Projetos | `project_tasks`, `project_revisions` |
 | Financeiro | `expense_categories`, `contract_installments`, `financial_payments`, `financial_payment_allocations`, `financial_expenses` |
-| Configurações | `user_settings` e tabelas/preferências introduzidas por `0011` |
-| Backup | manifesto/restore introduzidos por `0012` |
+| Configurações | `user_settings` e tabelas/preferências introduzidas por `0012` |
+| Backup | manifesto/restore introduzidos por `0013` |
 | Segurança | `audit_events` |
 
 ## Relacionamentos e integridade
@@ -6817,7 +6819,7 @@ Aplique `0001`–`0013` em ordem. O design autorizado é `docs/superpowers/specs
 - Clientes, contratos, projetos, tarefas, revisões, parcelas, pagamentos, alocações e despesas usam FKs compostas de dono/entidade.
 - `owner_id` é imutável por trigger.
 - Checks cobrem dinheiro não negativo, datas, status, cancelamento/conclusão e timestamps relacionados.
-- A migration `0013` faz preflight e aborta se encontrar órfãos/donos incompatíveis/valores inválidos; não corrige dados automaticamente.
+- A migration `0014` faz preflight e aborta se encontrar órfãos/donos incompatíveis/valores inválidos; não corrige dados automaticamente.
 
 ## Dinheiro e datas
 
@@ -6908,7 +6910,7 @@ Nunca configure service role key, segredo de banco, token de Auth ou chave priva
 
 ## Supabase Auth
 
-1. Aplique `0001`–`0013` pelo processo autorizado.
+1. Aplique `0001`–`0014` pelo processo autorizado.
 2. Em Auth URL Configuration, adicione o Site URL e a URL de retorno:
    - `https://SEU-DOMINIO/login?mode=recovery`
    - `http://localhost:5173/login?mode=recovery` para desenvolvimento
@@ -6917,7 +6919,7 @@ Nunca configure service role key, segredo de banco, token de Auth ou chave priva
 
 ## Banco
 
-Não aplique migrations pelo navegador de produção sem backup e autorização. `0013` aborta em dados inválidos e não faz reparo automático. Registre a versão aplicada e execute o diagnóstico read-only.
+Não aplique migrations pelo navegador de produção sem backup e autorização. `0014` aborta em dados inválidos e não faz reparo automático. Registre a versão aplicada e execute o diagnóstico read-only.
 
 ## Gate antes de publicar
 
@@ -6935,7 +6937,7 @@ O CI Node 24 executa testes, lint, build e smoke browser mockado. O smoke não p
 ## Checklist de publicação autorizada
 
 - [ ] Variáveis públicas configuradas; nenhum segredo no bundle.
-- [ ] `0001`–`0013` aplicadas e evidenciadas.
+- [ ] `0001`–`0014` aplicadas e evidenciadas.
 - [ ] Dois usuários reais validaram isolamento, persistência, logout, expiração e recuperação.
 - [ ] Nenhum Bloqueio Critical/Important aberto.
 - [ ] Rewrite SPA e headers verificados na URL final.
@@ -7098,7 +7100,7 @@ DECLARAÇÃO
 
 Instructions to include in the execution handoff:
 
-1. Apply migrations `0001`–`0013` in order after backup and diagnostic preflight.
+1. Apply migrations `0001`–`0014` in order after backup and diagnostic preflight.
 2. Record migration versions and configure Auth return URLs.
 3. Run the real two-owner checklist and retain redacted evidence.
 4. Configure only public Vercel variables; verify SPA rewrite and headers.
@@ -7112,7 +7114,7 @@ Before staging, stop if `git status --short` contains any path outside the appro
 ```bash
 git status --short
 git diff --check
-git add src supabase/migrations/0013_etapa3_security_audit.sql supabase/tests/etapa3_security_red.sql supabase/tests/etapa3_security.sql supabase/tests/etapa3_two_owners_manual.sql e2e .github/workflows/ci.yml README.md docs/supabase-schema.md docs/vercel-deploy.md vercel.json .gitignore .env.example package.json package-lock.json playwright.config.ts
+git add src supabase/migrations/0014_etapa3_security_audit.sql supabase/tests/etapa3_security_red.sql supabase/tests/etapa3_security.sql supabase/tests/etapa3_two_owners_manual.sql e2e .github/workflows/ci.yml README.md docs/supabase-schema.md docs/vercel-deploy.md vercel.json .gitignore .env.example package.json package-lock.json playwright.config.ts
 git diff --cached --check
 git diff --cached --stat
 git commit -m "feat: concluir seguranca auditoria e integracao da etapa 3"
@@ -7126,7 +7128,7 @@ If no files changed, do not create an empty commit. Do not push or deploy; publi
 ## Plan self-review
 
 - Spec coverage: sections 10–14 map to Tasks 1–11; no acceptance criterion is delegated to Etapa 4.
-- Ownership: Planos 1–3 and parallel `0010`–`0012` are dependencies only; this plan creates only `0013`, tests, shared boundaries, CI and requested docs.
+- Ownership: Planos 1–3 and parallel `0010`–`0013` are dependencies only; this plan creates only `0014`, tests, shared boundaries, CI and requested docs.
 - Literal implementation: new modules, migration, tests, workflow, headers and docs are provided in full; generated-ID fixture correction is an explicit mandatory step, not an omitted implementation.
 - Signatures: frontend RPC names/arguments match the SQL definitions listed in Task 11.
 - Evidence: synthetic SQL, jsdom, real browser and real Supabase A/B evidence are distinguished; runtime/publication remain external until executed.
@@ -7135,4 +7137,4 @@ If no files changed, do not create an empty commit. Do not push or deploy; publi
 
 ## Summary
 
-Este plano finaliza a Etapa 3 existente sem recriar o projeto. Ele endurece Auth, recuperação, expiração, erros, URLs, RLS, grants, `profiles.role`, `search_path`, checks e FKs compostas por dono. A migration aditiva `0013` cria auditoria append-only com metadados mínimos e rollback transacional, expõe o diagnóstico read-only por um adaptador, agrega no servidor e adiciona índices/cursor estável; `0012`/`get_backup_diagnostics()` continua dona da matriz diagnóstica completa. O frontend passa a usar snapshot do dashboard, listas limitadas e chunks lazy para gráficos, Relatórios e Backup. Testes cobrem dois donos sintéticos, jornada integrada, responsividade mobile/desktop e smoke browser mockado. CI Node 24, headers Vercel, README, schema e deploy são atualizados. A execução depende de Planos 1–3 e dos planos paralelos `0010`–`0012`, sem editá-los. Migrations remotas, RLS real entre usuários, persistência autenticada e publicação permanecem dependentes de configuração externa até haver evidência. Nenhum Critical/Important aberto permite declarar finalização.
+Este plano finaliza a Etapa 3 existente sem recriar o projeto. Ele endurece Auth, recuperação, expiração, erros, URLs, RLS, grants, `profiles.role`, `search_path`, checks e FKs compostas por dono. A migration aditiva `0014` cria auditoria append-only com metadados mínimos e rollback transacional, expõe o diagnóstico read-only por um adaptador, agrega no servidor e adiciona índices/cursor estável; `0013`/`get_backup_diagnostics()` continua dona da matriz diagnóstica completa. O frontend passa a usar snapshot do dashboard, listas limitadas e chunks lazy para gráficos, Relatórios e Backup. Testes cobrem dois donos sintéticos, jornada integrada, responsividade mobile/desktop e smoke browser mockado. CI Node 24, headers Vercel, README, schema e deploy são atualizados. A execução depende de Planos 1–3 e dos planos paralelos `0010`–`0013`, sem editá-los. Migrations remotas, RLS real entre usuários, persistência autenticada e publicação permanecem dependentes de configuração externa até haver evidência. Nenhum Critical/Important aberto permite declarar finalização.
