@@ -5,9 +5,9 @@
 -- O QUE E ESPERADO PASSAR AGORA versus o que depende das Secoes 5 a 8.5 (Task 4)
 -- e das RPCs reescritas (Task 5).
 --
--- Enquanto o isolamento de leads/clientes/financeiro for por owner_id
--- (0002_etapa2.sql:72-77), o resultado desta bateria NAO diz nada sobre
--- isolamento de equipe. Caso a caso:
+-- Enquanto o isolamento de leads/clientes/financeiro for por owner_id (as 4 policies de
+-- leads em 0002_etapa2.sql:74-77), o resultado desta bateria NAO diz nada sobre isolamento
+-- de equipe. Caso a caso:
 --
 --   t1   GREEN hoje  - conta sem equipe: current_user_team_id() null e zero leads.
 --   t2   GREEN hoje  - create_own_team e a unicidade "uma pessoa, uma equipe" sao

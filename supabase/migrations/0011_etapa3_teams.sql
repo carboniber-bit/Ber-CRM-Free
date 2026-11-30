@@ -899,10 +899,14 @@ begin
 end $$;
 
 -- 7.3 `public.owns_lead` deixa de ser porta de entrada: revogar execução.
--- A função nasce em 0002:85 e e chamada apenas por 15 policies das tabelas filhas de lead
--- (0002:127-244), todas derrubadas em 7.1; nenhuma RPC e nenhum codigo em src/ a chama
--- (grep owns_lead so casa em 0002). Sem a revogacao ela continuaria executavel por
--- authenticated (grant em 0002:101) sem nenhuma politica dependendo dela.
+-- A função nasce em 0002:85 e e chamada por 15 clausulas de policy (using/with check)
+-- distribuidas em 12 policies das tres tabelas filhas de lead -- activities, followups e
+-- digital_checks, quatro policies cada (0002:126-127, 128-129, 130-132, 133-134 e os
+-- espelhos em 0002:208-216 e 0002:236-244). As 12 sao todas derrubadas em 7.1. Nenhuma RPC
+-- e nenhum codigo em src/ a chama: `grep -rc owns_lead supabase/migrations/*.sql` da 18 em
+-- 0002 (1 definicao + 2 linhas de ACL + 15 clausulas) e 0 em 0001 e 0003 a 0010; em src/ o
+-- grep nao casa nada. Sem a revogacao ela continuaria executavel por authenticated
+-- (grant em 0002:101) sem nenhuma politica dependendo dela.
 revoke all on function public.owns_lead(uuid) from public, anon, authenticated;
 
 -- ===========================================================================
