@@ -818,7 +818,8 @@ alter table public.financial_expenses
 -- Estas sao as unicas tres FKs simples entre tabelas de negocio do repo (0002:106, 0002:190,
 -- 0002:224). Antes da Seção 7 a garantia de que o filho apontava para um lead do chamador era
 -- a policy `with check (... and public.owns_lead(lead_id))` (0002:127-134, 209-216, 237-244).
--- A Seção 7 derruba essas 12 clauses e repoe apenas is_team_member(team_id) sobre a propria
+-- A Seção 7 derruba essas 12 policies (15 clauses de owns_lead: 0002:127,129,131,132,134 e as
+-- mesmas cinco em 209-216 e 237-244) e repoe apenas is_team_member(team_id) sobre a propria
 -- linha, que e sempre a equipe do chamador (default/trigger). Sem este re-key, um membro da
 -- equipe B grava `lead_digital_checks (team_id = B, lead_id = lead da equipe A)`; a linha fica
 -- invisivel para A e, como a tabela tem unique (lead_id, item) (0002:230), um membro legitimo
