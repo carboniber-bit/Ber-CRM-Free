@@ -10,6 +10,10 @@
 -- das RPCs de negocio so mudam na Task 5.
 -- O commit; e escrito por humano, numa unica sessao autorizada: nunca rodar partes soltas.
 -- As Secoes 1 a 4 sao idempotentes; os add/drop constraint da Seção 6.5 nao sao.
+-- O backfill da Seção 6 roda com `disable trigger user` entre o disable e o enable: por isso
+-- ele NAO reescreve updated_at nem cascateia UPDATE em leads. Se algum dia o disable trigger
+-- for removido, updated_at depois de 0011 passa a significar "data da migration", nao
+-- "ultima edicao do usuario" -- e a bateria (caso t8 do harness) deixa de ser a unica prova.
 -- O harness supabase/tests/etapa3_teams.sql termina em `rollback;`. Rodar a migration e o
 -- harness na MESMA sessao/do SQL Editor faz o `rollback;` do teste descartar a migration
 -- inteira. Sao duas execucoes (duas sessoes) separadas.
@@ -497,6 +501,23 @@ grant execute on function public.preview_team_invite(text) to anon, authenticate
 -- 0006:194 e financial_payments em 0009:51) mantem a coluna e o check existentes.
 -- As colunas entram NULABLES de proposito: o not null so vale depois do backfill da
 -- Seção 6, senão as linhas históricas fariam o ALTER abortar.
+--
+-- CONTRATO DE ERRO da UI (o que o usuario ve quando nao tem equipe). Depois do
+-- `set not null` + `set default public.current_user_team_id()` da Seção 6, um usuario
+-- autenticado SEM equipe que gravar direto pela anon key recebe:
+--   * 23502 (null_value) -- "null value in column \"team_id\" ... violates not-null constraint", ou
+--   * 42501 (insufficient_privilege) -- da policy `with check (is_team_member(team_id))`.
+-- A ORDEM nao e contratual: depende de o planner avaliar o NOT NULL antes do WithCheckOption da
+-- policy. O harness reconhece os dois (supabase/tests/etapa3_teams.sql, caso t7, aceita 42501 ou
+-- 23502 com justificativa). A mensagem humana combinada para os dois casos e:
+--   "Equipe não ativa: crie sua equipe ou aceite um convite."
+-- Escrita direta afetada hoje (front-end que inserta/updateia sem RPC):
+--   src/services/leadService.ts:145 (insert), :155-160 e :176 (update), :167 (delete);
+--   src/services/projectTaskService.ts:47 (insert), :55 (update), :62 (delete);
+--   src/services/projectRevisionService.ts:43 (insert), :51 (update).
+-- O MAPPER desses SQLSTATEs para a mensagem acima AINDA NAO EXISTE: grep de 23502/42501/23505 em
+-- src/ devolve zero ocorrencias. Ele e requisito da task de frontend que consumir a pagina
+-- /equipe (Task 7-10 do WP4), nao desta task, que e de escopo SQL. Nao criar nada em src/ aqui.
 do $$
 declare
   v_tbl text;
@@ -522,6 +543,15 @@ end $$;
 -- antigo com nome longo estouraria o check e derrubaria a migration inteira.
 -- O select faz parte do insert porque os aliases pf/u precisam de uma clausula FROM:
 -- sem ela o bloco original nao compila (missing FROM-clause entry for table "pf").
+-- Dois efeitos colaterais contratuais desta Seção 6, que ela e de uso unico:
+--   (a) o nome da equipe e derivado do perfil/e-mail NO INSTANTE em que aquele dono e processado.
+--       Um dono que so aparecer numa reaplicacao posterior, ou a mesma migration rodada sobre
+--       outro snapshot do banco com perfil editado no meio, gera teams.name diferente: o guard
+--       abaixo impede a segunda equipe, mas nao reancora nem renomeia o que ja foi gravado.
+--   (b) um dono que ja entrou na equipe de outro por convite tem o legado inteiro MESCLADO naquela
+--       equipe ("uma pessoa, uma equipe", indice team_members_one_team_idx da Seção 2). Essa e a
+--       decisao contratual da spec, nao um bug do backfill: quem aceita convite antes da migration
+--       assume os dados do outro dono no mesmo escopo de visibilidade.
 do $$
 declare
   v_owner record;
@@ -584,11 +614,19 @@ begin
     'expense_categories', 'contract_installments',
     'financial_payments', 'financial_payment_allocations', 'financial_expenses'
   ] loop
+    -- O carimbo de team_id NAO e edicao do usuario: os triggers legados de updated_at
+    -- (0001:52-60) e o sync de next_contact_at (0004:71-73, after update for each row, nao
+    -- column-scoped) reescreveriam updated_at de todo o banco e cascateariam UPDATEs em
+    -- leads. DISABLE TRIGGER USER nao desliga os triggers de integridade referencial e e
+    -- restaurado no commit (ou no rollback). Nessa altura os triggers 00_stamp_team e
+    -- 01_guard_team desta Seção 8 ainda nao existem, entao nada necessario e silenciado.
+    execute format('alter table public.%I disable trigger user', v_tbl);
     execute format(
       'update public.%I as row set team_id = m.team_id '
       'from public.team_members as m where m.user_id = row.owner_id and row.team_id is null',
       v_tbl
     );
+    execute format('alter table public.%I enable trigger user', v_tbl);
     execute format('create index if not exists %I on public.%I using btree (team_id)',
                    v_tbl || '_team_id_idx', v_tbl);
   end loop;
@@ -776,7 +814,35 @@ alter table public.financial_expenses
   add constraint financial_expenses_contract_team_fk foreign key (team_id, contract_id)
     references public.contracts (team_id, id) on delete restrict;
 
--- 6.5.4 Auditoria: nenhuma FK composta pode continuar keyed por owner_id.
+-- 6.5.4 As tres FKs simples de filho de lead passam a compostas.
+-- Estas sao as unicas tres FKs simples entre tabelas de negocio do repo (0002:106, 0002:190,
+-- 0002:224). Antes da Seção 7 a garantia de que o filho apontava para um lead do chamador era
+-- a policy `with check (... and public.owns_lead(lead_id))` (0002:127-134, 209-216, 237-244).
+-- A Seção 7 derruba essas 12 clauses e repoe apenas is_team_member(team_id) sobre a propria
+-- linha, que e sempre a equipe do chamador (default/trigger). Sem este re-key, um membro da
+-- equipe B grava `lead_digital_checks (team_id = B, lead_id = lead da equipe A)`; a linha fica
+-- invisivel para A e, como a tabela tem unique (lead_id, item) (0002:230), um membro legitimo
+-- de A passa a receber 23505 ao salvar o proprio check. O cascade de 0002 esta preservado.
+-- Os nomes das constraints sao os automaticos do inline references de 0002; nenhum migration
+-- posterior as renomeou ou derrubou (grep de drop constraint / rename constraint em 0001-0010
+-- so devolve lead_activities_type_check, em 0006:37).
+-- NAO "corrigir" o unique: o unique (lead_id, item) de 0002:230 fica como esta. leads.id e
+-- globalmente unico, entao unique (lead_id, item) ja e mais estrito que um hipotetico
+-- unique (team_id, lead_id, item); trocar para a forma com team_id afrouxaria a garantia.
+alter table public.lead_activities
+  drop constraint lead_activities_lead_id_fkey,
+  add constraint lead_activities_lead_team_fk foreign key (team_id, lead_id)
+    references public.leads (team_id, id) on delete cascade;
+alter table public.lead_followups
+  drop constraint lead_followups_lead_id_fkey,
+  add constraint lead_followups_lead_team_fk foreign key (team_id, lead_id)
+    references public.leads (team_id, id) on delete cascade;
+alter table public.lead_digital_checks
+  drop constraint lead_digital_checks_lead_id_fkey,
+  add constraint lead_digital_checks_lead_team_fk foreign key (team_id, lead_id)
+    references public.leads (team_id, id) on delete cascade;
+
+-- 6.5.5 Auditoria: nenhuma FK composta pode continuar keyed por owner_id.
 do $$
 declare
   v_row record;
@@ -795,6 +861,46 @@ begin
   end loop;
 end $$;
 
+-- 6.5.6 Auditoria: nenhuma FK entre tabelas de negocio pode continuar simples.
+-- A auditoria acima so ve FKs compostas keyed por (owner_id, ...). Uma FK simples como
+-- lead_activities_lead_id -> leads(id) nao e vista por ela, e era exatamente o C1 desta task.
+-- FKs para public.teams (a coluna de fronteira) e para auth.users/public.profiles ficam fora
+-- por definicao: seus pais nao estao na lista de tabelas de negocio.
+-- O predicado array_length(conkey, 1) = 1 nao captura nenhuma das 22 FKs compostas re-keyadas
+-- em 6.5.3 e 6.5.4 -- incluidas as duas de financial_payment_allocations (payment_id e
+-- installment_id, cada uma com tres colunas em conkey) -- entao qualquer hit aqui e uma FK
+-- simples entre tabela de negocio e tabela de negocio, ou seja: tenant ainda garantido so por
+-- policy. A lista de 16 tabelas e o mesmo array da Seção 6 (0011:580-585).
+do $$
+declare
+  v_row record;
+begin
+  for v_row in
+    select cls.relname as tablename, con.conname,
+           pg_catalog.pg_get_constraintdef(con.oid) as def
+    from pg_catalog.pg_constraint as con
+      join pg_catalog.pg_class as cls on cls.oid = con.conrelid
+      join pg_catalog.pg_class as pcls on pcls.oid = con.confrelid
+      join pg_catalog.pg_namespace as ns on ns.oid = cls.relnamespace
+      join pg_catalog.pg_namespace as pns on pns.oid = pcls.relnamespace
+    where ns.nspname = 'public' and pns.nspname = 'public'
+      and con.contype = 'f'
+      and array_length(con.conkey, 1) = 1
+      and cls.relname in ('leads','lead_activities','lead_followups','lead_digital_checks',
+        'clients','lead_client_links','contracts','projects','client_activities',
+        'project_tasks','project_revisions','expense_categories','contract_installments',
+        'financial_payments','financial_payment_allocations','financial_expenses')
+      and pcls.relname in ('leads','lead_activities','lead_followups','lead_digital_checks',
+        'clients','lead_client_links','contracts','projects','client_activities',
+        'project_tasks','project_revisions','expense_categories','contract_installments',
+        'financial_payments','financial_payment_allocations','financial_expenses')
+  loop
+    raise exception 'FK simples entre tabelas de negocio continua sem team_id: %.% (%)',
+      v_row.tablename, v_row.conname, v_row.def
+      using errcode = 'P0001';
+  end loop;
+end $$;
+
 -- ===========================================================================
 -- Seção 7 — Policies por equipe nas tabelas de negocio
 -- ===========================================================================
@@ -802,6 +908,10 @@ end $$;
 -- O loop so faz DROP depois de checar a linha: policy desconhecida aborta a transacao
 -- inteira antes de qualquer destruicao. user_settings (4 policies) e profiles (2) ficam
 -- de fora por nao estarem na lista: preferencia e perfil continuam owner_id = auth.uid().
+-- Escopo desta auditoria: ela vale no instante em que roda e so olha as 16 tabelas da lista.
+-- A auditoria permanente de que NENHUMA policy com owner_id sobrevive ao final da migration e
+-- da Task 6, que e dona do commit; e do gate final -- as Tasks 5 e 6 ainda vao criar policies
+-- (Seção 9/10) depois deste ponto, entao um "zero policies owner_id" aqui seria falso verde.
 do $$
 declare
   v_row record;
@@ -907,15 +1017,24 @@ end $$;
 -- 0002 (1 definicao + 2 linhas de ACL + 15 clausulas) e 0 em 0001 e 0003 a 0010; em src/ o
 -- grep nao casa nada. Sem a revogacao ela continuaria executavel por authenticated
 -- (grant em 0002:101) sem nenhuma politica dependendo dela.
+-- O substituto estrutural daquela garantia e a FK composta de 6.5.4: sem ela o revoke deixaria
+-- as tres tabelas filhas de lead sem nada impedindo filho de equipe A apontar para lead de
+-- equipe B (a policy nova so olha is_team_member(team_id) da propria linha). Ver t13 do harness.
 revoke all on function public.owns_lead(uuid) from public, anon, authenticated;
 
 -- ===========================================================================
 -- Seção 8 — Carimbo de equipe, última alteração e imutabilidade
 -- ===========================================================================
--- Os nomes tem prefixo ordinal porque o PostgreSQL dispara triggers BEFORE do mesmo momento
--- em ordem alfabetica: o carimbo precisa rodar antes de qualquer validacao que dependa de
--- team_id (leads_enforce_next_contact_update, guard_converted_lead_financials,
--- project_tasks_lock_mutations). "00"/"01" precedem qualquer letra.
+-- Os nomes tem prefixo ordinal porque, entre triggers do MESMO momento e da MESMA granularidade
+-- (row), o PostgreSQL os dispara em ordem alfabetica de nome: "00"/"01" precedem qualquer letra
+-- minuscula, entao o carimbo e a guarda rodam antes dos triggers legados de negocio de cada
+-- tabela (leads_set_updated_at em 0002:79, leads_enforce_next_contact_update,
+-- leads_guard_converted_financials em 0006:103, project_tasks_set_timestamps, ...). O objetivo e
+-- estrutural: garantir team_id/updated_by presentes antes de qualquer trigger de negocio ler a
+-- linha, e nao satisfazer dependencia de team_id -- NAO existe validacao legada que leia team_id
+-- (verificado estaticamente em 0001-0010: nenhuma dessas funcoes menciona a coluna).
+-- project_tasks_lock_mutations (0008:721-722) e `for each statement`, entao nao participa dessa
+-- ordenacao alfabetica row-level; citar triggers de statement aqui seria argumento falso.
 -- Esta secao vem DEPOIS do backfill da Seção 6 de proposito: o guard bloquearia o proprio
 -- update de team_id se ja existisse.
 create or replace function public.stamp_team_columns()
