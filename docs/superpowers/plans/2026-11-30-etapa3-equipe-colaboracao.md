@@ -4,7 +4,7 @@
 
 **Goal:** Transformar o Ber CRM de um CRM de usuário único em um CRM compartilhado por uma equipe, mantendo isolamento total entre equipes diferentes.
 
-**Architecture:** A fronteira de acesso deixa de ser `owner_id = auth.uid()` e passa a ser `team_id` validado por `public.team_members` através de funções `security definer` (`current_user_team_id()` / `is_team_member()`). `owner_id` continua sendo o autor da linha (default `auth.uid()`), e as 19 FKs compostas `(owner_id, …)` do esquema são **re-keyadas para `(team_id, …)`** para que um membro possa derivar dados de registros criados por outro. `updated_by` registra a última alteração. `user_settings` e `profiles` continuam pessoais. Convites são por e-mail com token de uso único armazenado apenas como hash, e a duplicidade de identificadores dentro da equipe é bloqueada por trigger com índice único condicional.
+**Architecture:** A fronteira de acesso deixa de ser `owner_id = auth.uid()` e passa a ser `team_id` validado por `public.team_members` através de funções `security definer` (`current_user_team_id()` / `is_team_member()`). `owner_id` continua sendo o autor da linha (default `auth.uid()`), e as 19 FKs compostas `(owner_id, …)` do esquema, mais as 3 FKs simples entre tabelas de negócio que eram garantidas só por policy (`lead_activities`/`lead_followups`/`lead_digital_checks`.`lead_id`, `0002:106/190/224`), são **re-keyadas para `(team_id, …)`** — 22 ao todo — para que um membro possa derivar dados de registros criados por outro. `updated_by` registra a última alteração. `user_settings` e `profiles` continuam pessoais. Convites são por e-mail com token de uso único armazenado apenas como hash, e a duplicidade de identificadores dentro da equipe é bloqueada por trigger com índice único condicional.
 
 **Tech Stack:** React 19.3.1 + TypeScript + Vite + Tailwind v4 + React Router 7 + `@supabase/supabase-js` (somente anon key) + Vitest 5 + @testing-library/react 16 + jsdom + oxlint; PostgreSQL/RLS do Supabase Free.
 
@@ -64,8 +64,8 @@ Entregues aqui, que cobrem a intenção no plano gratuito:
 
 ## Regra central: `team_id` é a fronteira e as FKs compostas mudam para `team_id`
 
-O esquema atual amarra cada linha filha ao pai pelo par `(owner_id, …)`. Inventário completo (19
-constraints, obtido por `grep -A2 "foreign key (owner_id" supabase/migrations/*.sql`):
+O esquema atual amarra cada linha filha ao pai pelo par `(owner_id, …)`. Inventário das **19 FKs
+compostas** keyed por `owner_id` (obtido por `grep -A2 "foreign key (owner_id" supabase/migrations/*.sql`):
 
 | # | Constraint | Origem | Alvo |
 | --- | --- | --- | --- |
@@ -88,6 +88,33 @@ constraints, obtido por `grep -A2 "foreign key (owner_id" supabase/migrations/*.
 | 17 | `financial_expenses_category_owner_fk` | `0009:112` | `expense_categories (owner_id, id)` restrict |
 | 18 | `financial_expenses_project_owner_fk` | `0009:114` | `projects (owner_id, id)` restrict |
 | 19 | `financial_expenses_contract_owner_fk` | `0009:116` | `contracts (owner_id, id)` restrict |
+
+A planilha acima **não é o inventário completo da regra**: ela só enumera FKs já compostas.
+Existem exatamente **3 FKs simples entre tabelas de negócio** no esquema, que nunca tiveram par
+`(owner_id, …)` e cuja fronteira de tenant era garantida **só por policy**
+(`with check (... and public.owns_lead(lead_id))` em `0002:127-134`, `209-216`, `237-244`):
+
+| # | Constraint (nome automático) | Origem | Alvo pós-re-key |
+| --- | --- | --- | --- |
+| 20 | `lead_activities_lead_id_fkey` | `0002:106` | `lead_activities_lead_team_fk` → `leads (team_id, id)` cascade |
+| 21 | `lead_followups_lead_id_fkey` | `0002:190` | `lead_followups_lead_team_fk` → `leads (team_id, id)` cascade |
+| 22 | `lead_digital_checks_lead_id_fkey` | `0002:224` | `lead_digital_checks_lead_team_fk` → `leads (team_id, id)` cascade |
+
+Exaustividade verificada por `grep -n "references" supabase/migrations/000[1-9]*.sql 0010*.sql`
+filtrando `auth.users` e `owner_id`: sobem exatamente `0002:106`, `0002:190`, `0002:224` — nenhuma
+outra FK simples entre tabelas de negócio existe em `0001`–`0010`, e nenhuma das três foi
+renomeada ou derrubada depois.
+
+**A regra cobre, portanto, 22 FKs** — as 19 compostas `(owner_id, …)` mais as 3 simples de filho de
+lead cujo tenant era garantido por `owns_lead`. A formulação correta não é "toda FK composta ganha
+`team_id`", e sim: **nenhuma FK entre duas das 16 tabelas de negócio pode continuar dependendo de
+policy para impor a equipe**. É isso que a Seção 6.5.4 faz e que a auditoria 6.5.6 da migration
+assevera no instante da aplicação (`array_length(conkey, 1) = 1` sobre as 16 tabelas com pai nas 16);
+o harness prova o comportamento com o caso `t13` (ataque, repoint e controle positivo, todos com
+23503). Sem o re-key, a Seção 7 troca a única barreira dessas três tabelas por
+`is_team_member(team_id)` da própria linha — que é sempre a equipe do chamador — e abre
+`lead_digital_checks` para filho cross-team, travando o membro legítimo da outra equipe no
+`unique (lead_id, item)` de `0002:230` com 23505.
 
 **Por que a "regra de linhagem" da spec é impossível.** `public.financial_expenses` referencia
 **três** pais ao mesmo tempo (`expense_categories`, `projects`, `contracts`) por `(owner_id, …)`.
@@ -1409,8 +1436,8 @@ git commit -m "feat: adicionar nucleo de equipe, membros e convites"
 - Test: `supabase/tests/etapa3_teams.sql` (casos 7 a 12)
 
 **Interfaces:**
-- Consumes: `public.current_user_team_id()`, `public.is_team_member(uuid)` (Task 3); as 16 tabelas de negócio existentes, suas 37 policies `*_own` e as 19 FKs compostas da tabela da "Regra central".
-- Produces: colunas `team_id uuid not null default public.current_user_team_id() references public.teams(id) on delete restrict` e `updated_by uuid` em todas as 16 tabelas; as 10 chaves `unique (team_id, …)` espelhando as de `owner_id` (`(team_id, id)` em leads/clients/lead_client_links/contracts/projects/expense_categories, `(team_id, client_id, id)` em contracts/projects, `(team_id, contract_id, id)` em contract_installments/financial_payments); as 19 FKs re-keyadas para `team_id`; policies `<tabela>_team_select/insert/update/delete`; triggers `<tabela>_00_stamp_team` e `<tabela>_01_guard_team`; índices `*_team_*`. Task 5 depende de `team_id` existir em todas elas.
+- Consumes: `public.current_user_team_id()`, `public.is_team_member(uuid)` (Task 3); as 16 tabelas de negócio existentes, suas **33** policies `*_own` e as **22** FKs da tabela da "Regra central" (19 compostas `(owner_id, …)` + 3 simples de filho de lead). O número de policies é 33, não 37: as 4 de `user_settings` (`0002:258-261`) ficam deliberadamente fora do swap, porque preferência continua pessoal — é o que o comentário de escopo em `0011` (Seção 7.1) declara.
+- Produces: colunas `team_id uuid not null default public.current_user_team_id() references public.teams(id) on delete restrict` e `updated_by uuid` em todas as 16 tabelas; as 10 chaves `unique (team_id, …)` espelhando as de `owner_id` (`(team_id, id)` em leads/clients/lead_client_links/contracts/projects/expense_categories, `(team_id, client_id, id)` em contracts/projects, `(team_id, contract_id, id)` em contract_installments/financial_payments); as 22 FKs re-keyadas para `team_id` (19 compostas de 6.5.3 + 3 simples de filho de lead de 6.5.4); policies `<tabela>_team_select/insert/update/delete`; triggers `<tabela>_00_stamp_team` e `<tabela>_01_guard_team`; índices `*_team_*`. Task 5 depende de `team_id` existir em todas elas.
 
 **Matriz de operações (fechada — vem do inventário real de policies):**
 
@@ -1735,7 +1762,7 @@ end $$;
 como "Autor anterior" (`UNKNOWN_AUTHOR_LABEL`, Task 1). Preencher com `owner_id` afirmaria uma
 alteração que nunca aconteceu.
 
-- [ ] **Step 3b: Seção 6.5 — re-keying das 19 FKs compostas para `team_id`**
+- [ ] **Step 3b: Seção 6.5 — re-keying das 22 FKs para `team_id` (19 compostas + 3 simples)**
 
 Esta é a seção que a "regra de linhagem" da spec não permitia escrever e que o caso 12 do teste
 comprova ser necessária. Ordem obrigatória: primeiro as chaves únicas de pai em `team_id`, depois
@@ -2124,12 +2151,31 @@ Nomes de coluna verificados nas migrations de origem: `financial_expenses.expens
 - [ ] **Step 7: Rodar o gate documental e commit (após autorização + aplicação remota da Seção 5-8)**
 
 ```bash
+grep -c "create policy %I on public.%I" supabase/migrations/0011_etapa3_teams.sql
+awk '/from \(values/,/as t\(tbl, ops\)/' supabase/migrations/0011_etapa3_teams.sql | grep "^      ('" | grep -o "select\|insert\|update\|delete" | wc -l
+grep -n "create policy" supabase/migrations/0002_etapa2.sql supabase/migrations/0006_etapa3_clients.sql supabase/migrations/0008_etapa3_projects.sql supabase/migrations/0009_etapa3_finance.sql | grep -vc "settings_"
 grep -c "_team_select\|_team_insert\|_team_update\|_team_delete" supabase/migrations/0011_etapa3_teams.sql
 npm test && npm run build && npm run lint
 git add supabase/migrations/0011_etapa3_teams.sql supabase/tests/etapa3_teams.sql
 git commit -m "feat: migrar isolamento de dados para equipe no schema"
 ```
-Expected: contagem ≥ 39 (select em 16 + insert em 6 + update em 6 + delete em 5, contando drop e create).
+
+Expected: **4** ramos de `create policy` no loop de 7.2; matriz de **33** operações
+(select 16 + insert 6 + update 6 + delete 5); **33** policies legadas nas tabelas de negócio.
+Paridade 33↔33 contra o inventário `0002:74-77,126-133,208-215,236-243` (16), `0006:227-231` (5),
+`0008:60-67` (7), `0009:162-170` (5). O último grep devolve **14** e está aqui só como registro da
+contagem que este gate costumava exigir.
+
+**Por que o `Expected: contagem ≥ 39` foi abandonado.** O gate antigo contava ocorrências literais
+de `_team_select|_team_insert|_team_update|_team_delete` e exigia ≥ 39, presumindo quatro nomes por
+tabela escritos à mão. A Seção 7.2 gera as policies por loop sobre a matriz `(tbl, ops)`: cada nome
+aparece uma única vez dentro do ramo correspondente (`format('%I', v_row.tbl || '_team_select')`),
+8 ocorrências no loop + 6 das tabelas de equipe da Seção 3 = **14** no arquivo. A contagem era
+incompatível com a implementação por construção — e a implementação é a desejada (menos repetição,
+mesma matriz). A evidência passa a ser a paridade 33↔33 acima, verificável nas duas pontas: o
+inventário legado e os tokens de operação da matriz geradora. A auditoria de que **nenhuma** policy
+com `owner_id` sobrevive ao fim da migration é da **Task 6** (dona do `commit;` e do gate final):
+7.1 audita só no instante em que roda, e as Tasks 5 e 6 ainda criam policies depois dele.
 
 ---
 
