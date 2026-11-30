@@ -2440,7 +2440,7 @@ conversão de um lead do irmão falha com "Lead não encontrado".
 | `<a>.owner_id = <b>.owner_id` (join entre tabelas) | 3 | → `<a>.team_id = <b>.team_id` |
 | `owner_id = old.owner_id` / `owner_id = new.owner_id` | 2 / 3 | → `team_id = old.team_id` / `new.team_id` |
 | `p_owner` em `resolve_expense_client_id` | 2 usos + assinatura | → `p_team` (exige `drop function`) |
-| `on conflict (owner_id, …)` | **0** | nada a fazer — os únicos conflitos são `(creation_key)`, `(idempotency_key)` |
+| `on conflict (owner_id, …)` | **0** | nada a fazer — os conflitos são `(creation_key)` (`0006:338`, `0009:242`), `(idempotency_key)` (`0009:921`) e um `on conflict do nothing` **sem cláusula de inferência** (`0009:1024`, dentro de `create_expense_category`), que nenhuma re-key afeta |
 
 Fonte autorizada por RPC (26 funções; `update_client` é redefinido 3× ao longo das migrations e a
 versão de `0009` é a vigente):
@@ -2831,11 +2831,17 @@ npm run build > .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t5-build.l
 Expected: `harness exit=0` e `grep` sem `ERROR` nos casos 1-18; `suite exit=0` e `build exit=0`
 (a reescrita é SQL, nenhum teste unitário muda). Ler os logs por `Read`, não por `tail`.
 
-- [ ] **Step 9: Commit (após autorização + aplicação remota das Seções 9-10)**
+- [ ] **Step 9: Commit (commit local após o gate estático; aplicação remota fica na Task 16)**
+
+Ruling do controlador: o usuário autorizou commit/push contínuos e proibiu Docker, e `psql` não está
+no PATH — portanto a aplicação remota das Seções 9-10 **não** é pré-requisito deste commit (é o gate
+único autorizado da Task 16). O relatório da task deve dizer "harness pendente do gate remoto", nunca
+"passou".
 
 ```bash
 git add supabase/migrations/0011_etapa3_teams.sql supabase/tests/etapa3_teams.sql
-git commit -m "feat: reescrever RPCs e relatórios para a fronteira de equipe"
+git -c user.name=carboniber-bit -c user.email=carboniber@gmail.com commit -m "feat: reescrever RPCs e relatórios para a fronteira de equipe"
+git push origin main 2>&1 | tee .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t5-push.log
 ```
 
 ---
