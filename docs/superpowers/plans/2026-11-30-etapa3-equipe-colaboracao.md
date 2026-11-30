@@ -649,8 +649,8 @@ end $$;
 reset role;
 rollback to savepoint t2;
 
--- Casos 3 a 6 (membro 2 via convite, bloqueio de leitura entre equipes,
--- convite expirado/usado, revogação) são adicionados nos Steps 4 a 7.
+-- Casos 3 a 6c (membro 2 via convite, bloqueio de leitura entre equipes, convite
+-- expirado/usado, revogação, aceite duplicado e preview anônimo) são adicionados no Step 5.
 ```
 
 - [ ] **Step 3: Implementar as Seções 1 a 3 da migration**
@@ -1154,13 +1154,24 @@ grant execute on function
 to authenticated;
 -- preview_team_invite permanece EXECUTABLE por anon: a página de convite é pública.
 grant execute on function public.preview_team_invite(text) to anon, authenticated;
+
+-- ===========================================================================
+-- Continuação contratual (Tasks 4, 5 e 6 anexam abaixo, na mesma transacao):
+--   Seção 5 — team_id/updated_by nas tabelas de negocio
+--   Seção 6 — backfill de equipes e owner_id
+--   Seção 7 — policies de equipe substituindo as de dono
+--   Seção 8 — triggers de imutabilidade (obrigatoriamente depois do backfill)
+-- O commit; desta migration e escrito ao final da ultima secao: as Seções 1 a 4
+-- ainda nao formam um arquivo aplicavel isoladamente (deixa o isolamento em
+-- owner_id ativo enquanto team_id nao existe).
+-- ===========================================================================
 ```
 
 Ordem das seções é contratual: o backfill (Seção 6) precisa rodar **antes** dos triggers de
 imutabilidade (Seção 8), porque a normalização de `owner_id` para o dono da equipe reescreve a
 coluna. As policies da Seção 7 substituem as de dono na mesma transação.
 
-- [ ] **Step 5: Completar os casos 3 a 6b do teste SQL**
+- [ ] **Step 5: Completar os casos 3 a 6c do teste SQL**
 
 Anexar a `supabase/tests/etapa3_teams.sql`:
 
