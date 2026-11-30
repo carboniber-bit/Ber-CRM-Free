@@ -815,6 +815,32 @@ $$;
 revoke all on function public.is_team_member(uuid) from public, anon;
 grant execute on function public.is_team_member(uuid) to authenticated;
 
+-- `is_team_member_of` é a garantia de AUTORIA que a Seção 7.2 exige no INSERT. As 6 policies legadas
+-- de insert traziam `with check (auth.uid() = owner_id)` (`0002:75/129/211/239`, `0008:61/66`) e o loop
+-- de 7.1 derruba todas sem repor a fórmula. A fórmula antiga não pode voltar: `log_lead_status_change`
+-- (`0002:138-182`) e `log_followup_completion` (`0004:75-96`) inserem `lead_activities` com o
+-- `owner_id` do pai e são `security invoker`, então o membro B que muda o status do lead de A grava
+-- linha com `owner_id = A != auth.uid() = B` e o WCO antigo quebraria o audit trail. A regra que fecha
+-- a falsificação de autoria sem quebrar esses inserts é "o autor tem de ser membro da equipe da
+-- linha". Null em qualquer lado é falso, então o ramo insert nunca passa por uma cláusula vazia.
+create or replace function public.is_team_member_of(p_team_id uuid, p_user_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select p_team_id is not null and p_user_id is not null and exists (
+    select 1
+    from public.team_members as member
+    where member.team_id = p_team_id
+      and member.user_id = p_user_id
+  )
+$$;
+
+revoke all on function public.is_team_member_of(uuid, uuid) from public, anon;
+grant execute on function public.is_team_member_of(uuid, uuid) to authenticated;
+
 drop policy if exists teams_team_select on public.teams;
 create policy teams_team_select on public.teams
   for select to authenticated using (public.is_team_member(id));
@@ -1482,7 +1508,8 @@ end $$;
 reset role;
 rollback to savepoint t7;
 
--- Caso 8: membros compartilham a linha e a autoria fica em owner_id/updated_by
+-- Caso 8: membros compartilham a linha, a autoria fica em owner_id/updated_by e o audit trail
+-- de status (trigger com owner_id do pai) sobrevive às policies novas
 savepoint t8;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
@@ -1514,7 +1541,15 @@ begin
   if (select count(*) from public.leads) <> 1 then
     raise exception 'Caso 8 falhou: membro 2 nao enxerga o lead do membro 1';
   end if;
-  update public.leads set notes = 'contatado' where id = v_lead;
+  -- `status` entra no update de proposito: leads_log_status_change (0002:183) e `after update of
+  -- status`, entao so esta coluna faz o audit trail rodar. O trigger (security invoker) insere
+  -- lead_activities com owner_id = new.owner_id = membro 1 sendo auth.uid() = membro 2, que e
+  -- exatamente a linha que o `with check (auth.uid() = owner_id)` legado de 7.1 barraria. Se o
+  -- WCO de insert do 7.2 fosse demasiado estreito, o 42501 viria daqui, nao tratado, e o caso
+  -- aborta; a assercao abaixo e o outro lado -- o trigger escreveu com o autor do pai.
+  update public.leads
+     set notes = 'contatado', status = 'interessado'
+   where id = v_lead;
   if (select updated_by from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
     raise exception 'Caso 8 falhou: updated_by nao registra quem editou (default ou trigger de carimbo; a SQL nao distingue as origens)';
@@ -1526,6 +1561,13 @@ begin
   if (select owner_id from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
     raise exception 'Caso 8 falhou: edicao de outro membro mudou owner_id';
+  end if;
+  if not exists (select 1 from public.lead_activities
+                  where lead_id = v_lead
+                    and type = 'mudanca_status'
+                    and owner_id = 'a0000000-0000-4000-8000-000000000001'::uuid
+                    and user_id = 'a0000000-0000-4000-8000-000000000002'::uuid) then
+    raise exception 'Caso 8 falhou: o audit trail de status nao gravou (trigger sumiu, ou o WCO de insert do 7.2 barrou a linha do outro membro)';
   end if;
 end $$;
 reset role;
@@ -1662,8 +1704,9 @@ rollback to savepoint t11;
 -- Criterio das assercoes: so ficam as que podem falhar por motivo proprio. Um `if not
 -- v_barrado` logo abaixo de um handler e inalcancavel -- o unico caminho que nao passa pelo
 -- handler e o raise interno, que ja encerra o caso -- e um `if exists` sobre linha que nunca foi
--- gravada e vacuo pela mesma razao. O que resta sao os dois bloqueios qualificados e o estado
--- da linha que o controle positivo (insert legitimo) efetivamente grava.
+-- gravada e vacuo pela mesma razao. O que resta sao os dois bloqueios qualificados; o controle
+-- positivo (insert legitimo) e assercao por si, porque qualquer erro seu nao e tratado e encerra o
+-- caso, e as colunas que ele preenche vem de defaults que o caso nao varia.
 savepoint t13;
 -- Fixture em uuids literais (mesmo padrao dos teams de t9 e t11, criados no papel dono da
 -- migration): equipe A com o seu lead, equipe B com o seu, e um check legitimo da equipe B para
@@ -1712,20 +1755,14 @@ begin
       raise exception 'Caso 13 falhou: o 23503 do repoint veio da FK errada (%)', v_con;
     end if;
   end;
-  -- 3) Controle positivo: o mesmo insert mirando lead da PROPRIA equipe tem de gravar. Se ele
-  -- falhar, a FK de 6.5.4 foi escrita errada (team_id no par errado) e a bateria precisa gritar.
+  -- 3) Controle positivo: o mesmo insert mirando lead da PROPRIA equipe tem de gravar. Nao ha
+  -- assercao aqui de proposito -- o sinal e o erro nao tratado: um 23503 (FK de 6.5.4 escrita com o
+  -- par trocado) ou um 42501 (clausula de autoria do 7.2 demasiado estreita) aborta o bloco antes do
+  -- `reset role` e a bateria grita. Checar team_id/owner_id da linha gravada seria vacuo: os dois
+  -- valores vem de defaults da propria tabela (current_user_team_id() e auth.uid()) que este caso nao
+  -- varia, entao nenhuma mudanca de fix os faria falhar por motivo proprio.
   insert into public.lead_digital_checks (lead_id, item)
     values ('d0000000-0000-4000-8000-000000000201', 'instagram');
-  if (select team_id from public.lead_digital_checks
-       where lead_id = 'd0000000-0000-4000-8000-000000000201' and item = 'instagram')
-     is distinct from 'd0000000-0000-4000-8000-000000000020'::uuid then
-    raise exception 'Caso 13 falhou: o controle positivo gravou com team_id de outra equipe';
-  end if;
-  if (select owner_id from public.lead_digital_checks
-       where lead_id = 'd0000000-0000-4000-8000-000000000201' and item = 'instagram')
-     is distinct from 'b0000000-0000-4000-8000-000000000001'::uuid then
-    raise exception 'Caso 13 falhou: o controle positivo gravou com owner_id de outro usuario';
-  end if;
 end $$;
 reset role;
 rollback to savepoint t13;
@@ -2213,7 +2250,7 @@ begin
         'drop policy if exists %I on public.%I', v_row.tbl || '_team_insert', v_row.tbl);
       execute format(
         'create policy %I on public.%I for insert to authenticated '
-        'with check (public.is_team_member(team_id))',
+        'with check (public.is_team_member(team_id) and public.is_team_member_of(team_id, owner_id))',
         v_row.tbl || '_team_insert', v_row.tbl);
     end if;
     if pg_catalog.position('update' in v_row.ops) > 0 then
@@ -2239,6 +2276,14 @@ end $$;
 -- 7.3 `public.owns_lead` deixa de ser porta de entrada: revogar execução.
 revoke all on function public.owns_lead(uuid) from public, anon, authenticated;
 ```
+
+A segunda cláusula existe **só no ramo INSERT**: é nela que `owner_id` é valor de entrada que ninguém
+conferiria. No UPDATE o `owner_id` testado é sempre o da própria linha — ou já passou por este WCO, ou
+veio do backfill da Seção 6, que carimba `team_id = m.team_id where m.user_id = row.owner_id` — e o
+`guard_team_immutable` da Seção 8 impede trocar de autor. Acrescentar a cláusula ao update custaria um
+lookup em `team_members` por escrita sem barrar nada de novo, e ainda passaria a reprovar o audit trail
+(`log_lead_status_change` insere `lead_activities` com o autor do pai quando outro membro muda o status).
+O ponto único de entrada é o insert: quem entra, entra com autor da equipe; quem edita, não troca de autor.
 
 - [ ] **Step 5: Seção 8 — triggers de carimbo e imutabilidade**
 
@@ -7167,8 +7212,8 @@ git commit -m "feat: registrar quem cadastrou cada lead no CSV de exportação"
 pendência desde a Etapa 2) e a documentação do novo modelo de isolamento. Sem Docker em nenhum passo.
 
 **Files:**
-- Executar: `supabase/migrations/0011_etapa3_teams.sql` e `supabase/tests/etapa3_teams.sql` (casos 1-22
-  + 4b + 6b, escritos nas Tasks 3-6)
+- Executar: `supabase/migrations/0011_etapa3_teams.sql` e `supabase/tests/etapa3_teams.sql` (casos 1-23
+  + 4b + 6b + 6c + 6d — 27 blocos de savepoint, escritos nas Tasks 3-6)
 - Modify: `README.md` — `### Segurança` (`:85-92`), `## Estrutura do projeto` (`:94-136`),
   `## Roadmap por etapas` (`:201-213`) e uma seção nova `## Equipe e colaboração` inserida antes de
   `## Estrutura do projeto`
