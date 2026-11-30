@@ -1,6 +1,13 @@
 -- WP4 — Equipe e colaboracao.
 -- Aditiva em relacao a 0010. Altera policies/RPCs das tabelas de negocio.
 -- Aplicar SOMENTE com backup logico previo e confirmacao explicita do usuario.
+--
+-- NAO APLICAR ISOLADO: este arquivo abre `begin;` (abaixo) e o `commit;` correspondente
+-- so e escrito ao final da Seção 8 (Task 6). As Seções 1 a 4, sozinhas, nunca formam uma
+-- migration aplicavel em isolamento.
+-- O harness supabase/tests/etapa3_teams.sql termina em `rollback;`. Rodar a migration e o
+-- harness na MESMA sessao/do SQL Editor faz o `rollback;` do teste descartar a migration
+-- inteira. Sao duas execucoes (duas sessoes) separadas.
 
 begin;
 
@@ -25,7 +32,7 @@ end $$;
 create table if not exists public.teams (
   id uuid primary key default gen_random_uuid(),
   name text not null check (pg_catalog.char_length(pg_catalog.btrim(name)) between 2 and 60),
-  founder_user_id uuid not null references auth.users (id) on delete cascade,
+  founder_user_id uuid not null references auth.users (id) on delete restrict,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -35,6 +42,7 @@ create table if not exists public.team_members (
   user_id uuid not null references auth.users (id) on delete cascade,
   role text not null default 'admin' check (role in ('admin')),
   joined_at timestamptz not null default now(),
+  invited_by uuid null references auth.users (id) on delete set null,
   primary key (team_id, user_id)
 );
 
@@ -52,6 +60,7 @@ create table if not exists public.team_invites (
   invited_by uuid not null references auth.users (id) on delete cascade,
   created_at timestamptz not null default now(),
   expires_at timestamptz not null,
+  accepted_user_id uuid null references auth.users (id) on delete set null,
   accepted_at timestamptz
 );
 
@@ -101,19 +110,6 @@ $$;
 revoke all on function public.current_user_team_id() from public, anon;
 grant execute on function public.current_user_team_id() to authenticated;
 
-create or replace function public.team_owner_id()
-returns uuid
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select team.founder_user_id
-  from public.team_members as member
-  join public.teams as team on team.id = member.team_id
-  where member.user_id = (select auth.uid())
-$$;
-
 create or replace function public.is_team_member(p_team_id uuid)
 returns boolean
 language sql
@@ -129,8 +125,6 @@ as $$
   )
 $$;
 
-revoke all on function public.team_owner_id() from public, anon;
-grant execute on function public.team_owner_id() to authenticated;
 revoke all on function public.is_team_member(uuid) from public, anon;
 grant execute on function public.is_team_member(uuid) to authenticated;
 
@@ -215,14 +209,14 @@ begin
   end if;
   select m.team_id into v_team from public.team_members as m where m.user_id = v_user;
   if v_team is null then
-    return jsonb_build_object(
+    return pg_catalog.jsonb_build_object(
       'team', null, 'members', '[]'::jsonb, 'invites', '[]'::jsonb,
       'generated_at', pg_catalog.now()
     );
   end if;
-  return jsonb_build_object(
+  return pg_catalog.jsonb_build_object(
     'team', (
-      select jsonb_build_object(
+      select pg_catalog.jsonb_build_object(
         'id', t.id, 'name', t.name, 'founder_user_id', t.founder_user_id,
         'created_at', t.created_at, 'updated_at', t.updated_at
       )
@@ -230,7 +224,7 @@ begin
     ),
     'members', (
       select pg_catalog.coalesce(
-        jsonb_agg(jsonb_build_object(
+        pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
           'user_id', m.user_id,
           'email', pg_catalog.lower(u.email),
           'full_name', nullif(pg_catalog.btrim(pf.full_name), ''),
@@ -246,7 +240,7 @@ begin
     ),
     'invites', (
       select pg_catalog.coalesce(
-        jsonb_agg(jsonb_build_object(
+        pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
           'id', i.id,
           'email', i.email,
           'role', i.role,
@@ -332,7 +326,8 @@ begin
     where team_id = v_team and email = v_email
       and status = 'pending' and expires_at <= pg_catalog.now();
 
-  -- Token de 128 bits de entropia, usando somente funcoes nativas.
+  -- Token de 64 caracteres hex: dois gen_random_uuid() concatenados sem tracos, ou seja,
+  -- ~244 bits aleatorios. Somente funcoes nativas (nenhum pgcrypto).
   v_token := pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', '')
           || pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', '');
   v_expires := pg_catalog.now() + interval '7 days';
@@ -351,7 +346,7 @@ begin
     )
     returning id into v_invite_id;
 
-  return jsonb_build_object(
+  return pg_catalog.jsonb_build_object(
     'invite_id', v_invite_id,
     'token', v_token,
     'email', v_email,
@@ -412,7 +407,7 @@ begin
     select pg_catalog.lower(u.email) into v_email from auth.users as u where u.id = v_user;
   end if;
 
-  return jsonb_build_object(
+  return pg_catalog.jsonb_build_object(
     'team_name', v_invite.team_name,
     'invited_by_name', v_invite.invited_by_name,
     'email', v_invite.email,
@@ -444,7 +439,7 @@ begin
     pg_catalog.hashtextextended(coalesce(p_token, 'none'), 0)
   );
 
-  select i.id, i.team_id, i.email, i.status, i.expires_at
+  select i.id, i.team_id, i.email, i.status, i.expires_at, i.invited_by
     into v_invite
     from public.team_invites as i
     where i.token_hash = pg_catalog.encode(
@@ -467,10 +462,10 @@ begin
     raise exception 'Esta conta já pertence a uma equipe.' using errcode = '23505';
   end if;
 
-  insert into public.team_members (team_id, user_id, role)
-    values (v_invite.team_id, v_user, 'admin');
+  insert into public.team_members (team_id, user_id, role, invited_by)
+    values (v_invite.team_id, v_user, 'admin', v_invite.invited_by);
   update public.team_invites
-    set status = 'accepted', accepted_at = pg_catalog.now()
+    set status = 'accepted', accepted_user_id = (select auth.uid()), accepted_at = pg_catalog.now()
     where id = v_invite.id;
   return v_invite.team_id;
 end;
