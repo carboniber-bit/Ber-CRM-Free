@@ -217,6 +217,9 @@ describe('teams helpers', () => {
     expect(teamInviteUrl('https://ber-crm.vercel.app/', 'ab12')).toBe(
       'https://ber-crm.vercel.app/convite/ab12',
     )
+    expect(teamInviteUrl('https://ber-crm.vercel.app/', 'a+b/c')).toBe(
+      'https://ber-crm.vercel.app/convite/a%2Bb%2Fc',
+    )
   })
 
   it('considera o snapshot pronto apenas com equipe carregada', () => {
@@ -245,6 +248,7 @@ describe('teams helpers', () => {
       expires_at: '2026-11-27T12:00:00Z',
     }
     expect(isInviteExpired(invite, '2026-11-30T00:00:00Z')).toBe(true)
+    expect(isInviteExpired(invite, '2026-11-27T12:00:00Z')).toBe(true)
     expect(isInviteExpired({ ...invite, expires_at: '2026-12-05T12:00:00Z' }, '2026-11-30T00:00:00Z')).toBe(false)
   })
 
@@ -258,7 +262,20 @@ describe('teams helpers', () => {
     expect(draft.subject).toContain('Ber Studio')
     expect(draft.body).toContain('https://ber-crm.vercel.app/convite/ab12')
     expect(draft.body).toContain('irmao@ber.dev')
-    expect(draft.body).not.toMatch(/envi(a|ado) automaticamente/)
+    expect(draft.body).toContain('expira em 7 dias')
+    expect(draft.body).toContain('o sistema não envia e-mails')
+    expect(draft.body).not.toMatch(/envio\s+autom|automaticamente/i)
+  })
+
+  it('usa rótulo honesto quando quem administra a equipe não tem nome', () => {
+    const draft = buildInviteEmailDraft({
+      teamName: 'Ber Studio',
+      inviterName: null,
+      inviteeEmail: 'amigo@ber.dev',
+      url: 'https://ber-crm.vercel.app/convite/ab12',
+    })
+    expect(draft.body).toContain('Um administrador convidou amigo@ber.dev')
+    expect(UNKNOWN_AUTHOR_LABEL).toBe('Autor anterior')
   })
 })
 ```
@@ -266,9 +283,10 @@ describe('teams helpers', () => {
 - [ ] **Step 2: Rodar o teste e confirmar a falha correta**
 
 Run: `npm test src/lib/teams.test.ts`
-Expected: FAIL — `Failed to resolve import "./teams"` (nem `src/lib/teams.ts` nem `src/types/team.ts`
-existem nesta iteração; a mensagem pode nomear `../types/team` em vez de `./teams`, o importante é que a
-falha seja de módulo ausente e não de asserção).
+Expected: FAIL — `Failed to resolve import "./teams"` em Vitest antigo; no Vitest 5.1.1 deste repo a
+mensagem real é `Cannot find module './teams' imported from <abs path>` com **zero testes coletados**
+(`no tests`). O que importa é a falha ser de módulo ausente, não de asserção — não ajuste o teste para
+"consertar" a mensagem.
 
 - [ ] **Step 3: Criar os tipos**
 
