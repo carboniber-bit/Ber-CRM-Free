@@ -431,7 +431,8 @@ end $$;
 reset role;
 rollback to savepoint t7;
 
--- Caso 8: membros compartilham a linha e a autoria fica em owner_id/updated_by
+-- Caso 8: membros compartilham a linha, a autoria fica em owner_id/updated_by e o audit trail
+-- de status (trigger com owner_id do pai) sobrevive às policies novas
 savepoint t8;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
@@ -463,7 +464,15 @@ begin
   if (select count(*) from public.leads) <> 1 then
     raise exception 'Caso 8 falhou: membro 2 nao enxerga o lead do membro 1';
   end if;
-  update public.leads set notes = 'contatado' where id = v_lead;
+  -- `status` entra no update de proposito: leads_log_status_change (0002:183) e `after update of
+  -- status`, entao so esta coluna faz o audit trail rodar. O trigger (security invoker) insere
+  -- lead_activities com owner_id = new.owner_id = membro 1 sendo auth.uid() = membro 2, que e
+  -- exatamente a linha que o `with check (auth.uid() = owner_id)` legado de 7.1 barraria. Se o
+  -- WCO de insert do 7.2 fosse demasiado estreito, o 42501 viria daqui, nao tratado, e o caso
+  -- aborta; a assercao abaixo e o outro lado -- o trigger escreveu com o autor do pai.
+  update public.leads
+     set notes = 'contatado', status = 'interessado'
+   where id = v_lead;
   if (select updated_by from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
     raise exception 'Caso 8 falhou: updated_by nao registra quem editou (default ou trigger de carimbo; a SQL nao distingue as origens)';
@@ -475,6 +484,13 @@ begin
   if (select owner_id from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
     raise exception 'Caso 8 falhou: edicao de outro membro mudou owner_id';
+  end if;
+  if not exists (select 1 from public.lead_activities
+                  where lead_id = v_lead
+                    and type = 'mudanca_status'
+                    and owner_id = 'a0000000-0000-4000-8000-000000000001'::uuid
+                    and user_id = 'a0000000-0000-4000-8000-000000000002'::uuid) then
+    raise exception 'Caso 8 falhou: o audit trail de status nao gravou (trigger sumiu, ou o WCO de insert do 7.2 barrou a linha do outro membro)';
   end if;
 end $$;
 reset role;
@@ -576,8 +592,9 @@ rollback to savepoint t11;
 -- Criterio das assercoes: so ficam as que podem falhar por motivo proprio. Um `if not
 -- v_barrado` logo abaixo de um handler e inalcancavel -- o unico caminho que nao passa pelo
 -- handler e o raise interno, que ja encerra o caso -- e um `if exists` sobre linha que nunca foi
--- gravada e vacuo pela mesma razao. O que resta sao os dois bloqueios qualificados e o estado
--- da linha que o controle positivo (insert legitimo) efetivamente grava.
+-- gravada e vacuo pela mesma razao. O que resta sao os dois bloqueios qualificados; o controle
+-- positivo (insert legitimo) e assercao por si, porque qualquer erro seu nao e tratado e encerra o
+-- caso, e as colunas que ele preenche vem de defaults que o caso nao varia.
 savepoint t13;
 -- Fixture em uuids literais (mesmo padrao dos teams de t9 e t11, criados no papel dono da
 -- migration): equipe A com o seu lead, equipe B com o seu, e um check legitimo da equipe B para
@@ -626,20 +643,14 @@ begin
       raise exception 'Caso 13 falhou: o 23503 do repoint veio da FK errada (%)', v_con;
     end if;
   end;
-  -- 3) Controle positivo: o mesmo insert mirando lead da PROPRIA equipe tem de gravar. Se ele
-  -- falhar, a FK de 6.5.4 foi escrita errada (team_id no par errado) e a bateria precisa gritar.
+  -- 3) Controle positivo: o mesmo insert mirando lead da PROPRIA equipe tem de gravar. Nao ha
+  -- assercao aqui de proposito -- o sinal e o erro nao tratado: um 23503 (FK de 6.5.4 escrita com o
+  -- par trocado) ou um 42501 (clausula de autoria do 7.2 demasiado estreita) aborta o bloco antes do
+  -- `reset role` e a bateria grita. Checar team_id/owner_id da linha gravada seria vacuo: os dois
+  -- valores vem de defaults da propria tabela (current_user_team_id() e auth.uid()) que este caso nao
+  -- varia, entao nenhuma mudanca de fix os faria falhar por motivo proprio.
   insert into public.lead_digital_checks (lead_id, item)
     values ('d0000000-0000-4000-8000-000000000201', 'instagram');
-  if (select team_id from public.lead_digital_checks
-       where lead_id = 'd0000000-0000-4000-8000-000000000201' and item = 'instagram')
-     is distinct from 'd0000000-0000-4000-8000-000000000020'::uuid then
-    raise exception 'Caso 13 falhou: o controle positivo gravou com team_id de outra equipe';
-  end if;
-  if (select owner_id from public.lead_digital_checks
-       where lead_id = 'd0000000-0000-4000-8000-000000000201' and item = 'instagram')
-     is distinct from 'b0000000-0000-4000-8000-000000000001'::uuid then
-    raise exception 'Caso 13 falhou: o controle positivo gravou com owner_id de outro usuario';
-  end if;
 end $$;
 reset role;
 rollback to savepoint t13;
