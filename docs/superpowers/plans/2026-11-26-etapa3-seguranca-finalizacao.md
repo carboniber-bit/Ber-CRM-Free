@@ -1526,7 +1526,7 @@ Expected: no untrusted HTML sink, no unsafe anchor, no raw backend detail in UI 
 
 - Create: `supabase/migrations/0014_etapa3_security_audit.sql`
 - Create: `supabase/tests/etapa3_security_red.sql`
-- Read but do not edit: `0010_etapa3_reports.sql`, `0012_etapa3_settings.sql`, `0013_etapa3_backup.sql`.
+- Read but do not edit: `0010_etapa3_reports.sql`, `0011_etapa3_teams.sql`, `0012_etapa3_settings.sql`, `0013_etapa3_backup.sql`.
 
 **Interfaces produced:**
 

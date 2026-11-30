@@ -76,6 +76,7 @@ O anexo de 2026-11-26 amplia a mesma Etapa 3 e supersede apenas a exclusão de r
 ### 4.3 Migrations
 
 - `0010_etapa3_reports.sql`: RPCs de relatório/exportação, views e índices.
+- `0011_etapa3_teams.sql`: equipes, membros, convites, `team_id`/`updated_by` e re-chave das FKs compostas (plano `2026-11-30-etapa3-equipe-colaboracao.md`).
 - `0012_etapa3_settings.sql`: preferências versionadas, categorias de receita e categoria de tarefa.
 - `0013_etapa3_backup.sql`: manifesto e RPC transacional de restore.
 - `0014_etapa3_security_audit.sql`: endurecimento, auditoria append-only e diagnóstico.
