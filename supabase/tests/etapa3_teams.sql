@@ -5,23 +5,31 @@
 -- O QUE E ESPERADO PASSAR AGORA versus o que depende das Secoes 5 a 8.5 (Task 4)
 -- e das RPCs reescritas (Task 5).
 --
--- Enquanto o isolamento de leads/clientes/financeiro for por owner_id (as 4 policies de
--- leads em 0002_etapa2.sql:74-77), o resultado desta bateria NAO diz nada sobre isolamento
--- de equipe. Caso a caso:
+-- Com as Seções 5 a 8.5 deste mesmo arquivo aplicadas (Task 4), o isolamento das 16 tabelas de
+-- negocio ja e por team_id: a Seção 7 derruba as 4 policies de leads de 0002_etapa2.sql:74-77 e
+-- as outras 29 das tabelas de negocio e as recria sobre public.is_team_member(team_id). Os
+-- unicos estados alcancaveis desta bateria sao entao (1) 0011 NAO aplicada -- os casos que citam
+-- team_id abortam com "column team_id does not exist" e inutilizam o resto da sessao -- e
+-- (2) 0011 aplicada ate a Seção 8.5 -- t3, t4b, t7, t8, t9, t11 e t13 verdes; t10 e t12 ainda
+-- vermelhos porque as RPCs de negocio filtram por owner_id ate a Task 5.
+--
+-- Caso a caso:
 --
 --   t1   GREEN hoje  - conta sem equipe: current_user_team_id() null e zero leads.
 --   t2   GREEN hoje  - create_own_team e a unicidade "uma pessoa, uma equipe" sao
 --                      garantias da Secao 4 + indice da Secao 2.
---   t3   RED  hoje   - unicos pontos que dependem de team_id: "membro 2 enxerga o
---                      lead do membro 1" e a leitura de team_invites pelo membro 2.
---                      Este caso SO fica verde quando as policies por team_id da
---                      Secao 7 existirem. Falhar hoje e o comportamento esperado.
+--   t3   GREEN com a Seção 7 deste arquivo - "membro 2 enxerga o lead do membro 1" e a leitura
+--                      de team_invites pelo membro 2 passam a valer pelo criterio de equipe
+--                      (is_team_member), nao mais pelo owner_id. Este era o caso que a Task 4
+--                      prometeia fechar. Continua RED se a 0011 nao foi aplicada ate a Seção 7
+--                      (sem as policies de equipe o membro 2 nao ve o lead; sem a 0011 aplicada
+--                      nem o insert inicial do caso roda).
 --   t4   GREEN hoje  - exercita create_own_team + list_team_snapshot (RPCs definer
 --                      da Secao 4), nenhuma dependencia de policy de negocio.
---   t4b  VERDE VACUO hoje - a assercao "equipe B nao ve leads da equipe A" passa
---                      porque o lead e do membro 1 (owner_id), NAO porque exista
---                      isolamento por equipe. So passa a significar o que o nome
---                      diz depois da Secao 7. Manter como anti-regressao.
+--   t4b  GREEN com a Seção 7 deste arquivo - deixa de ser verde-vazio: "equipe B nao ve leads da
+--                      equipe A" passa a ser verdade porque a policy de select e
+--                      is_team_member(team_id), e nao porque o lead pertence a outro owner_id.
+--                      Mantido como anti-regressao da troca de policies.
 --   t5   GREEN hoje  - expiracao (comparacao <=) e conferencia de e-mail vivem no
 --                      corpo de accept_team_invite (Secao 4).
 --   t6   GREEN hoje  - revogacao tambem e so a Secao 4.
@@ -49,13 +57,22 @@
 --                      (0009:990). Este e o caso que a regra de linhagem da spec nao
 --                      deixava escrever; a Seção 6.5 e condicional para ele, nao
 --                      suficiente.
+--   t13  GREEN com a Seção 6.5.4 deste arquivo - filho de lead de equipe B apontando para
+--                      lead da equipe A e barrado com 23503 pela FK composta
+--                      (team_id, lead_id) -> leads (team_id, id). A policy de insert de 7.2
+--                      NAO barra (so olha is_team_member da propria linha, que e a equipe do
+--                      chamador): quem barra e exclusivamente a constraint. Sem a Seção 6.5.4 a
+--                      assercao 1 do caso e exatamente o ataque do C1 da revisao - ela passa a
+--                      falhar com "insert aceito", porque a garantia era a policy
+--                      owns_lead(lead_id) derrubada em 7.1.
 --
--- Regra de leitura: "todos os casos passaram" so prova isolamento de equipe quando
--- t3 estiver verde. Ate a Secao 7 aterrissar, t3 deve falhar e t4b/t11 devem ser
--- tratados como vacuo - nao como evidencia de que a equipe B ficou de fora. Ate a
--- Task 5 reescrever as RPCs, t10 e t12 continuam vermelhos por filtro de codigo, nao
--- por policy. Um ERRO aborta a transacao e inutiliza as statements seguintes: a ordem
--- dos casos acima e a ordem em que a bateria consegue executar.
+-- Regra de leitura: "todos os casos passaram" so prova isolamento de equipe quando t3 estiver
+-- verde. A Seção 7 ja esta neste arquivo: aplicada a 0011 ate a Seção 8.5, t3, t4b e t11 sao
+-- verdes pelo criterio de equipe - se voces vir t3 passar, a migration pegou, nao o contrario.
+-- Sem a 0011 aplicada, t3 e RED e os casos que citam team_id dao "column team_id does not
+-- exist", o que aborta a transacao e inutiliza as statements seguintes. Ate a Task 5 reescrever
+-- as RPCs, t10 e t12 continuam vermelhos por filtro de codigo, nao por policy. Um ERRO aborta a
+-- transacao: a ordem dos casos acima e a ordem em que a bateria consegue executar.
 -- ===========================================================================
 begin;
 
@@ -409,7 +426,7 @@ begin
   insert into public.leads (name, phone) values ('Barbearia Teste', '5521999990000')
     returning id into v_lead;
   if (select team_id from public.leads where id = v_lead) is distinct from v_team then
-    raise exception 'Caso 8 falhou: team_id nao preenchido pelo default';
+    raise exception 'Caso 8 falhou: team_id nao preenchido pelo default ou pelo trigger de carimbo (a SQL nao distingue as origens)';
   end if;
   if (select owner_id from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
@@ -424,7 +441,7 @@ begin
   update public.leads set notes = 'contatado' where id = v_lead;
   if (select updated_by from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
-    raise exception 'Caso 8 falhou: updated_by nao registra quem editou';
+    raise exception 'Caso 8 falhou: updated_by nao registra quem editou (default ou trigger de carimbo; a SQL nao distingue as origens)';
   end if;
   if (select owner_id from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
@@ -604,7 +621,84 @@ end $$;
 reset role;
 rollback to savepoint t12;
 
--- Casos 13 a 22 (renomear equipe, guards de duplicidade na UI e o resto da bateria)
+-- Caso 13: filho de lead cross-team e barrado pela FK composta de 6.5.4 (fechamento do C1)
+-- GREEN com a Seção 6.5.4 deste arquivo (mesmo instante das demais Seções 5-8.5). Sem 6.5.4 a
+-- assercao 1 e o proprio ataque do C1: a policy de insert de 7.2 deixa passar, porque so olha
+-- is_team_member(team_id) da linha nova -- e team_id vem do default/trigger, sempre a equipe do
+-- chamador. Barreira 23503, nao 42501: aceitar 42501 aqui seria falso verde sobre o fix.
+savepoint t13;
+-- Fixture em uuids literais (mesmo padrao dos teams de t9 e t11, criados no papel dono da
+-- migration): equipe A com o seu lead, equipe B com o seu, e um check legitimo da equipe B para
+-- a assercao 2 ter o que repointar. O item 'website' do fixture e o 'instagram' dos ataques vem
+-- do check de itens de 0002:226; unique (lead_id, item) de 0002:230 fica intacto de proposito.
+set local role postgres;
+insert into public.teams (id, name, founder_user_id)
+values ('d0000000-0000-4000-8000-000000000010', 'Equipe A do caso 13', 'a0000000-0000-4000-8000-000000000001'),
+       ('d0000000-0000-4000-8000-000000000020', 'Equipe B do caso 13', 'b0000000-0000-4000-8000-000000000001');
+insert into public.team_members (team_id, user_id, role)
+values ('d0000000-0000-4000-8000-000000000010', 'a0000000-0000-4000-8000-000000000001', 'admin'),
+       ('d0000000-0000-4000-8000-000000000020', 'b0000000-0000-4000-8000-000000000001', 'admin');
+insert into public.leads (id, owner_id, team_id, name)
+values ('d0000000-0000-4000-8000-000000000101', 'a0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000010', 'Lead da equipe A (caso 13)'),
+       ('d0000000-0000-4000-8000-000000000201', 'b0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000020', 'Lead da equipe B (caso 13)');
+insert into public.lead_digital_checks (id, owner_id, team_id, lead_id, item)
+values ('d0000000-0000-4000-8000-000000000901', 'b0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000020', 'd0000000-0000-4000-8000-000000000201', 'website');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'b0000000-0000-4000-8000-000000000001', true);
+do $$
+declare
+  v_ataque_barrado boolean := false;
+  v_repoint_barrado boolean := false;
+begin
+  -- 1) Ataque: membro da equipe B cria check sobre lead da equipe A.
+  begin
+    insert into public.lead_digital_checks (lead_id, item)
+      values ('d0000000-0000-4000-8000-000000000101', 'instagram');
+    raise exception 'Caso 13 falhou: insert cross-team de filho de lead foi aceito (C1 aberto)';
+  exception when foreign_key_violation then
+    v_ataque_barrado := true; -- esperado (23503)
+  end;
+  if not v_ataque_barrado then
+    raise exception 'Caso 13 falhou: o insert cross-team nao devolveu 23503';
+  end if;
+  if exists (select 1 from public.lead_digital_checks
+             where lead_id = 'd0000000-0000-4000-8000-000000000101') then
+    raise exception 'Caso 13 falhou: sobrou check gravado sobre o lead da equipe A';
+  end if;
+  -- 2) Repoint: mover o check legitimo da equipe B para o lead da equipe A.
+  begin
+    update public.lead_digital_checks
+       set lead_id = 'd0000000-0000-4000-8000-000000000101'
+     where id = 'd0000000-0000-4000-8000-000000000901';
+    raise exception 'Caso 13 falhou: repoint cross-team de filho de lead foi aceito';
+  exception when foreign_key_violation then
+    v_repoint_barrado := true; -- esperado (23503)
+  end;
+  if not v_repoint_barrado then
+    raise exception 'Caso 13 falhou: o repoint nao devolveu 23503';
+  end if;
+  if (select lead_id from public.lead_digital_checks
+       where id = 'd0000000-0000-4000-8000-000000000901')
+     is distinct from 'd0000000-0000-4000-8000-000000000201'::uuid then
+    raise exception 'Caso 13 falhou: o check da equipe B trocou de lead apesar da FK';
+  end if;
+  -- 3) Controle positivo: o mesmo insert mirando lead da PROPRIA equipe tem de gravar. Se ele
+  -- falhar, a FK de 6.5.4 foi escrita errada (team_id no par errado) e a bateria precisa gritar.
+  insert into public.lead_digital_checks (lead_id, item)
+    values ('d0000000-0000-4000-8000-000000000201', 'instagram');
+  if not exists (
+    select 1 from public.lead_digital_checks
+    where lead_id = 'd0000000-0000-4000-8000-000000000201'
+      and item = 'instagram'
+      and team_id = 'd0000000-0000-4000-8000-000000000020'
+  ) then
+    raise exception 'Caso 13 falhou: o insert legitimo da propria equipe nao gravou';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t13;
+
+-- Casos 14 a 22 (renomear equipe, guards de duplicidade na UI e o resto da bateria)
 -- são anexados nas Tasks 5 e 6.
 
 reset role;
