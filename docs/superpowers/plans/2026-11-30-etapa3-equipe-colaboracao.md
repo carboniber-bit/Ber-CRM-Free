@@ -2409,7 +2409,8 @@ versão de `0009` é a vigente):
 - [ ] **Step 1: Escrever os testes RED (casos 14 a 18)**
 
 Acrescentar ao fim de `supabase/tests/etapa3_teams.sql`, antes do `rollback;` final, seguindo o
-padrão de savepoint dos casos 7-12 da Task 4.
+padrão de savepoint dos casos 7-13 da Task 4 (o `t13` já existe no arquivo e fica antes dos
+casos vermelhos `t10`/`t12`).
 
 ```sql
 -- Caso 14: membro 2 edita cliente do membro 1 (update_client é definer e filtrava por owner)
@@ -2772,12 +2773,18 @@ for diferente de zero, existe predicado de isolamento antigo vivo — corrigir a
 
 - [ ] **Step 8: Rodar o harness completo e o gate do projeto**
 
+Nenhum gate sai para o terminal sem log: redirecionar, registrar o exit e só então filtrar o log
+(com `grep -a`, porque o Vitest emite ANSI).
+
 ```bash
-psql "$SUPABASE_DB_URL" -f supabase/tests/etapa3_teams.sql
-npm test && npm run build
+psql "$SUPABASE_DB_URL" -f supabase/tests/etapa3_teams.sql > .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t5-harness-green.log 2>&1; echo "harness exit=$?"
+grep -a -n "ERROR" .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t5-harness-green.log
+npm test > .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t5-suite.log 2>&1; echo "suite exit=$?"
+npm run build > .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t5-build.log 2>&1; echo "build exit=$?"
 ```
 
-Expected: casos 1-17 sem `ERROR`; suíte JS verde (a reescrita é SQL, nenhum teste unitário muda).
+Expected: `harness exit=0` e `grep` sem `ERROR` nos casos 1-18; `suite exit=0` e `build exit=0`
+(a reescrita é SQL, nenhum teste unitário muda). Ler os logs por `Read`, não por `tail`.
 
 - [ ] **Step 9: Commit (após autorização + aplicação remota das Seções 9-10)**
 
