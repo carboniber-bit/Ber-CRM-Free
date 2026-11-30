@@ -1,7 +1,7 @@
 // src/lib/csv.test.ts
 import Papa from 'papaparse'
 import { describe, expect, it } from 'vitest'
-import { CSV_HEADERS, leadsToCsv, parseLeadsCsv } from './csv'
+import { CSV_HEADERS, leadsToCsv, parseLeadsCsv, protectCsvCell } from './csv'
 import { emptyLeadDraft, type Lead } from '../types/lead'
 
 function makeLead(overrides: Partial<Lead> = {}): Lead {
@@ -73,12 +73,33 @@ describe('leadsToCsv', () => {
     ['\ttexto', "'\ttexto"],
     ['\rtexto', "'\rtexto"],
     ['  @valor', "'  @valor"],
+    ['\n=1+1', "'\n=1+1"],
+    ["'=1+1", "''=1+1"],
+    ['texto\u0000com controle', "'texto\u0000com controle"],
     ['texto normal', 'texto normal'],
   ])('protege a célula exportada %j contra fórmulas', (value, expected) => {
     const csv = leadsToCsv([makeLead({ name: value, notes: value })])
     const parsed = Papa.parse<string[]>(csv)
     expect(parsed.data[1][0]).toBe(expected)
     expect(parsed.data[1][21]).toBe(expected)
+  })
+})
+
+describe('protectCsvCell', () => {
+  it.each([
+    ['=1+1', "'=1+1"],
+    ['  =1+1', "'  =1+1"],
+    ['\n+1', "'\n+1"],
+    ['\r\n@SOMA(A1)', "'\r\n@SOMA(A1)"],
+    ['\t-1', "'\t-1"],
+    ["'=1+1", "''=1+1"],
+    ['texto\u0000com controle', "'texto\u0000com controle"],
+    ['texto\u001fcom controle', "'texto\u001fcom controle"],
+    ['texto\u007fcom controle', "'texto\u007fcom controle"],
+    ['texto normal', 'texto normal'],
+    ['', ''],
+  ])('protege %j sem alterar células normais', (value, expected) => {
+    expect(protectCsvCell(value)).toBe(expected)
   })
 })
 

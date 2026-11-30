@@ -23,6 +23,13 @@ export const CSV_HEADERS = [
 
 const PRESENCE_EXPORT: Record<Presence, string> = { yes: 'sim', no: 'não', unverified: 'não verificado' }
 
+export function protectCsvCell(value: string): string {
+  if (value.startsWith("'") || /^\s*[=+\-@]/.test(value) || /[\u0000-\u001f\u007f]/.test(value)) {
+    return `'${value}`
+  }
+  return value
+}
+
 export function leadsToCsv(leads: Lead[]): string {
   const rows = leads.map((l) => [
     l.name, l.responsible_name ?? '', l.niche ?? '', l.phone ?? '', l.whatsapp ?? '',
@@ -36,8 +43,8 @@ export function leadsToCsv(leads: Lead[]): string {
     l.maps_url ?? '',
   ])
   return Papa.unparse(
-    { fields: [...CSV_HEADERS], data: rows },
-    { newline: '\n', escapeFormulae: /^(?:[\t\r]|\s*[=+\-@])/ },
+    { fields: [...CSV_HEADERS], data: rows.map((row) => row.map(protectCsvCell)) },
+    { newline: '\n' },
   )
 }
 

@@ -1,39 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertTriangle, CalendarClock, CheckCircle2, FolderKanban, Handshake,
   MessageSquare, Plus, RefreshCw, Target, TrendingUp, UserPlus, Users,
 } from 'lucide-react'
-import {
-  Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis,
-} from 'recharts'
 import { DASHBOARD_LEAD_WINDOW, getDashboardData, type DashboardData } from '../services/dashboardService'
 import { useAuth } from '../hooks/useAuth'
 import { computeIndicators, conversionFunnel, countBy, leadsByMonth } from '../lib/dashboard'
 import { ACTIVITY_LABELS } from '../types/activity'
-import { PRIORITY_LABELS } from '../types/lead'
 import { formatDateTime } from '../lib/format'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
 import { EmptyState } from '../components/ui/EmptyState'
 import { Skeleton } from '../components/ui/Skeleton'
 import { IndicatorCard } from '../components/dashboard/IndicatorCard'
-import { ChartCard } from '../components/dashboard/ChartCard'
 import { cn } from '../utils/cn'
 
-const AXIS = { stroke: '#a3a3a3', fontSize: 11 }
-const GRID = '#2a2a2a'
-const TOOLTIP_STYLE = {
-  backgroundColor: '#1e1e1e', border: '1px solid #2a2a2a', borderRadius: 12, color: '#fff', fontSize: 12,
-}
-// As chaves são os próprios rótulos de PRIORITY_LABELS: um literal errado deixaria a barra cinza
-// em silêncio, porque a cor é resolvida por lookup, não por posição.
-const PRIORITY_COLORS: Record<string, string> = {
-  [PRIORITY_LABELS.muito_alta]: '#ff5de7',
-  [PRIORITY_LABELS.alta]: '#fefa3d',
-  [PRIORITY_LABELS.media]: '#6db5ff',
-  [PRIORITY_LABELS.baixa]: '#a3a3a3',
-}
+const DashboardCharts = lazy(() => import('../components/dashboard/DashboardCharts').then((module) => ({ default: module.DashboardCharts })))
+
 const PENDING_LIMIT = 6
 const ACTIVITY_LIMIT = 8
 const STATUS_CHANGE_LIMIT = 5
@@ -237,65 +221,20 @@ export function DashboardPage() {
           )}
 
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            <ChartCard title="Leads cadastrados ao longo do tempo">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={byMonth}>
-                  <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
-                  <XAxis dataKey="month" {...AXIS} />
-                  <YAxis allowDecimals={false} {...AXIS} />
-                  <Tooltip contentStyle={TOOLTIP_STYLE} />
-                  <Area type="monotone" dataKey="total" name="Leads" stroke="#22c55e" fill="#22c55e" fillOpacity={0.15} />
-                </AreaChart>
-              </ResponsiveContainer>
-            </ChartCard>
-            <ChartCard title="Leads por nicho">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={charts.byNiche}>
-                  <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
-                  <XAxis dataKey="label" {...AXIS} interval={0} angle={-20} textAnchor="end" height={50} />
-                  <YAxis allowDecimals={false} {...AXIS} />
-                  <Tooltip contentStyle={TOOLTIP_STYLE} />
-                  <Bar dataKey="total" name="Leads" fill="#6db5ff" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>
-            <ChartCard title="Leads por status">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={charts.byStatus}>
-                  <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
-                  <XAxis dataKey="label" {...AXIS} interval={0} angle={-20} textAnchor="end" height={50} />
-                  <YAxis allowDecimals={false} {...AXIS} />
-                  <Tooltip contentStyle={TOOLTIP_STYLE} />
-                  <Bar dataKey="total" name="Leads" fill="#22c55e" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>
-            <ChartCard title="Oportunidades por prioridade">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={charts.byPriority}>
-                  <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
-                  <XAxis dataKey="label" {...AXIS} />
-                  <YAxis allowDecimals={false} {...AXIS} />
-                  <Tooltip contentStyle={TOOLTIP_STYLE} />
-                  <Bar dataKey="total" name="Oportunidades" radius={[6, 6, 0, 0]}>
-                    {charts.byPriority.map((entry) => (
-                      <Cell key={entry.label} fill={PRIORITY_COLORS[entry.label] ?? '#a3a3a3'} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>
-            <ChartCard title="Conversão de leads">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={charts.funnel} layout="vertical">
-                  <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
-                  <XAxis type="number" allowDecimals={false} {...AXIS} />
-                  <YAxis type="category" dataKey="label" width={90} {...AXIS} />
-                  <Tooltip contentStyle={TOOLTIP_STYLE} />
-                  <Bar dataKey="total" name="Leads" fill="#fefa3d" radius={[0, 6, 6, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>
+            <Suspense fallback={(
+              <>
+                <span role="status" className="sr-only">Carregando gráficos…</span>
+                {Array.from({ length: 5 }, (_, index) => <Skeleton key={index} className="h-72" />)}
+              </>
+            )}>
+              <DashboardCharts
+                byMonth={byMonth}
+                byNiche={charts.byNiche}
+                byStatus={charts.byStatus}
+                byPriority={charts.byPriority}
+                funnel={charts.funnel}
+              />
+            </Suspense>
 
             <Card title="Próximos follow-ups" dot="lime">
               {pendingFollowups.length === 0 ? (

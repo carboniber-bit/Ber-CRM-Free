@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from './AppRoutes'
 
 const { routeState } = vi.hoisted(() => ({ routeState: { authenticated: true } }))
+const { reportsPageLoaded } = vi.hoisted(() => ({ reportsPageLoaded: vi.fn() }))
 
 vi.mock('./ProtectedRoute', async () => {
   const { Navigate, Outlet } = await import('react-router-dom')
@@ -47,6 +48,10 @@ vi.mock('../pages/ProjectsPage', () => ({ ProjectsPage: () => <h1>Projetos</h1> 
 vi.mock('../pages/ProjectNewPage', () => ({ ProjectNewPage: () => <h1>Novo projeto</h1> }))
 vi.mock('../pages/ProjectDetailPage', () => ({ ProjectDetailPage: () => <h1>Detalhe do projeto</h1> }))
 vi.mock('../pages/FinancePage', () => ({ FinancePage: () => <h1>Página financeira</h1> }))
+vi.mock('../pages/ReportsPage', () => {
+  reportsPageLoaded()
+  return { ReportsPage: () => <h1>Página de relatórios</h1> }
+})
 vi.mock('../pages/ModulePlaceholderPage', () => ({
   ModulePlaceholderPage: ({ moduleKey }: { moduleKey: string }) => <h1>Módulo {moduleKey}</h1>,
 }))
@@ -57,6 +62,7 @@ let consoleWarn: ReturnType<typeof vi.spyOn>
 
 beforeEach(() => {
   routeState.authenticated = true
+  reportsPageLoaded.mockClear()
   consoleError = vi.spyOn(console, 'error')
   consoleWarn = vi.spyOn(console, 'warn')
 })
@@ -94,7 +100,6 @@ describe('AppRoutes', () => {
     ['/projetos', 'Projetos'],
     ['/projetos/novo', 'Novo projeto'],
     ['/projetos/project-1', 'Detalhe do projeto'],
-    ['/relatorios', 'Módulo relatorios'],
   ])('%s renderiza %s dentro do layout protegido', (path, heading) => {
     renderPath(path)
 
@@ -102,6 +107,16 @@ describe('AppRoutes', () => {
     expect(screen.getByText('Layout do aplicativo')).toBeTruthy()
     expect(screen.getByRole('heading', { name: heading })).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Módulo clientes' })).toBeNull()
+  })
+
+  it('/relatorios carrega a página real sob demanda sem substituir as rotas existentes', async () => {
+    renderPath('/relatorios')
+    expect(screen.getByRole('status').textContent).toContain('Carregando relatórios')
+    expect(await screen.findByRole('heading', { name: 'Página de relatórios' })).toBeTruthy()
+    expect(reportsPageLoaded).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Rota protegida')).toBeTruthy()
+    expect(screen.getByText('Layout do aplicativo')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Módulo relatorios' })).toBeNull()
   })
 
   it('/financeiro renderiza FinancePage dentro do layout protegido', () => {

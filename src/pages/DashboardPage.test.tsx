@@ -269,8 +269,12 @@ function mockData(overrides: Partial<DashboardData> = {}) {
 }
 
 async function settle() {
-  // A carga mockada resolve em microtarefas; sob `vi.useFakeTimers()` é assim que o `await load()`
-  // da página termina sem depender de relógio adiantado.
+  for (let i = 0; i < 8; i += 1) {
+    await act(async () => { await Promise.resolve() })
+  }
+  // O módulo é dinâmico de propósito: carregá-lo dentro de act evita depender de timers reais
+  // quando a suíte usa relógio falso, sem tornar o import estático no teste.
+  await act(async () => { await import('../components/dashboard/DashboardCharts') })
   for (let i = 0; i < 8; i += 1) {
     await act(async () => { await Promise.resolve() })
   }
@@ -313,6 +317,10 @@ async function renderLoaded(overrides: Partial<DashboardData> = {}) {
   mockData(overrides)
   const utils = renderPage()
   await settle()
+  const loaded = dashboardData(overrides)
+  const hasAnyData = loaded.convertedCount > 0 || loaded.leads.length > 0 || loaded.followups.length > 0
+    || loaded.recentActivities.length > 0 || loaded.recentStatusChanges.length > 0 || loaded.recentLeads.length > 0
+  if (hasAnyData) expect(screen.getAllByTestId('chart')).toHaveLength(5)
   return utils
 }
 

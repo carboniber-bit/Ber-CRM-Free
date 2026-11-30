@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { Route, Routes } from 'react-router-dom'
 import { AuthLayout } from '../layouts/AuthLayout'
 import { AppLayout } from '../layouts/AppLayout'
@@ -20,8 +21,9 @@ import { ProjectsPage } from '../pages/ProjectsPage'
 import { ProjectNewPage } from '../pages/ProjectNewPage'
 import { ProjectDetailPage } from '../pages/ProjectDetailPage'
 import { FinancePage } from '../pages/FinancePage'
-import { ModulePlaceholderPage } from '../pages/ModulePlaceholderPage'
 import { NotFoundPage } from '../pages/NotFoundPage'
+
+const ReportsPage = lazy(() => import('../pages/ReportsPage').then((module) => ({ default: module.ReportsPage })))
 
 export function AppRoutes() {
   return (
@@ -43,7 +45,11 @@ export function AppRoutes() {
           <Route path="/projetos/novo" element={<ProjectNewPage />} />
           <Route path="/projetos/:id" element={<ProjectDetailPage />} />
           <Route path="/financeiro" element={<FinancePage />} />
-          <Route path="/relatorios" element={<ModulePlaceholderPage moduleKey="relatorios" />} />
+          <Route path="/relatorios" element={(
+            <Suspense fallback={<div role="status" className="p-5 text-sm text-muted">Carregando relatórios…</div>}>
+              <ReportsPage />
+            </Suspense>
+          )} />
           <Route path="/configuracoes" element={<SettingsPage />} />
           <Route path="/followups" element={<FollowUpsPage />} />
           <Route path="/leads/novo" element={<LeadNewPage />} />
