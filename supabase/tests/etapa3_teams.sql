@@ -10,8 +10,10 @@
 -- as outras 29 das tabelas de negocio e as recria sobre public.is_team_member(team_id). Os
 -- unicos estados alcancaveis desta bateria sao entao (1) 0011 NAO aplicada -- os casos que citam
 -- team_id abortam com "column team_id does not exist" e inutilizam o resto da sessao -- e
--- (2) 0011 aplicada ate a Seção 8.5 -- t3, t4b, t7, t8, t9, t11 e t13 verdes; t10 e t12 ainda
--- vermelhos porque as RPCs de negocio filtram por owner_id ate a Task 5.
+-- (2) 0011 aplicada ate a Seção 8.5 -- t3, t4b, t7, t8, t9, t11 e t13 devem passar; t10 e t12
+-- continuam vermelhos porque as RPCs de negocio filtram por owner_id ate a Task 5. Os verbos
+-- acima sao expectativa estatica, nao resultado medido: nada deste arquivo foi executado aqui,
+-- e a Regra de leitura abaixo diz o que limita a leitura de qualquer resultado.
 --
 -- Caso a caso:
 --
@@ -50,13 +52,6 @@
 --                      invisivel porque e de outro owner_id, nao porque exista
 --                      criterio de equipe. A assercao anti-vacuidade (fixture gravado)
 --                      ja vale hoje.
---   t10  RED  hoje e RED ate a Task 5 - a Seção 6.5 libera o banco, mas
---                      convert_lead_to_client ainda filtra por owner_id (0006:277) e
---                      aborta com 42501 antes de tocar a FK re-keyada.
---   t12  RED  hoje e RED ate a Task 5 - mesmo motivo em resolve_expense_client_id
---                      (0009:990). Este e o caso que a regra de linhagem da spec nao
---                      deixava escrever; a Seção 6.5 e condicional para ele, nao
---                      suficiente.
 --   t13  GREEN com a Seção 6.5.4 deste arquivo - filho de lead de equipe B apontando para
 --                      lead da equipe A e barrado com 23503 pela FK composta
 --                      (team_id, lead_id) -> leads (team_id, id). A policy de insert de 7.2
@@ -64,15 +59,31 @@
 --                      chamador): quem barra e exclusivamente a constraint. Sem a Seção 6.5.4 a
 --                      assercao 1 do caso e exatamente o ataque do C1 da revisao - ela passa a
 --                      falhar com "insert aceito", porque a garantia era a policy
---                      owns_lead(lead_id) derrubada em 7.1.
+--                      owns_lead(lead_id) derrubada em 7.1. O caso e escrito **antes** de t10 e
+--                      t12 de proposito: depende so das Secoes 5 a 8.5, e num arquivo que roda em
+--                      transacao unica o que vem depois do primeiro RED pode nunca executar (ver
+--                      Regra de leitura).
+--   t10  RED  hoje e RED ate a Task 5 - a Seção 6.5 libera o banco, mas
+--                      convert_lead_to_client ainda filtra por owner_id (0006:277) e
+--                      aborta com 42501 antes de tocar a FK re-keyada.
+--   t12  RED  hoje e RED ate a Task 5 - mesmo motivo em resolve_expense_client_id
+--                      (0009:990). Este e o caso que a regra de linhagem da spec nao
+--                      deixava escrever; a Seção 6.5 e condicional para ele, nao
+--                      suficiente.
 --
 -- Regra de leitura: "todos os casos passaram" so prova isolamento de equipe quando t3 estiver
 -- verde. A Seção 7 ja esta neste arquivo: aplicada a 0011 ate a Seção 8.5, t3, t4b e t11 sao
 -- verdes pelo criterio de equipe - se voces vir t3 passar, a migration pegou, nao o contrario.
--- Sem a 0011 aplicada, t3 e RED e os casos que citam team_id dao "column team_id does not
--- exist", o que aborta a transacao e inutiliza as statements seguintes. Ate a Task 5 reescrever
--- as RPCs, t10 e t12 continuam vermelhos por filtro de codigo, nao por policy. Um ERRO aborta a
--- transacao: a ordem dos casos acima e a ordem em que a bateria consegue executar.
+-- Sem a 0011 aplicada, t3 e RED e os casos que citam team_id dao "column team_id does not exist".
+-- Como funciona a ordem: este arquivo e uma transacao unica, e um raise nao capturado poe a
+-- transacao em estado abortado -- dai ate o rollback to savepoint do proprio caso as statements
+-- seguintes falham com 25P02. Se o cliente recupera nesse ponto, vale a ordem fisica do arquivo;
+-- se o cliente interrompe no primeiro erro, nada depois do primeiro RED executa. **Qual dos dois
+-- ocorre depende do comportamento do cliente diante do primeiro erro e sera estabelecido pela
+-- sessao da Task 16** - este cabecalho nao afirma nem uma coisa nem outra, entao "t13 verde" so
+-- pode ser lido junto dessa observacao. Os casos que ainda dependem da Task 5 (t10, t12) ficam
+-- por ultimo de proposito, justamente para que o erro deles nao seja a causa de o t13 (que prova
+-- o C1 e depende so das Secoes 5 a 8.5) nunca executar.
 -- ===========================================================================
 begin;
 
@@ -537,6 +548,83 @@ end $$;
 reset role;
 rollback to savepoint t11;
 
+-- Caso 13: filho de lead cross-team e barrado pela FK composta de 6.5.4 (fechamento do C1)
+-- GREEN com a Seção 6.5.4 deste arquivo (mesmo instante das demais Seções 5-8.5). Sem 6.5.4 a
+-- assercao 1 e o proprio ataque do C1: a policy de insert de 7.2 deixa passar, porque so olha
+-- is_team_member(team_id) da linha nova -- e team_id vem do default/trigger, sempre a equipe do
+-- chamador. Barreira 23503, nao 42501: aceitar 42501 aqui seria falso verde sobre o fix.
+savepoint t13;
+-- Fixture em uuids literais (mesmo padrao dos teams de t9 e t11, criados no papel dono da
+-- migration): equipe A com o seu lead, equipe B com o seu, e um check legitimo da equipe B para
+-- a assercao 2 ter o que repointar. O item 'website' do fixture e o 'instagram' dos ataques vem
+-- do check de itens de 0002:226; unique (lead_id, item) de 0002:230 fica intacto de proposito.
+set local role postgres;
+insert into public.teams (id, name, founder_user_id)
+values ('d0000000-0000-4000-8000-000000000010', 'Equipe A do caso 13', 'a0000000-0000-4000-8000-000000000001'),
+       ('d0000000-0000-4000-8000-000000000020', 'Equipe B do caso 13', 'b0000000-0000-4000-8000-000000000001');
+insert into public.team_members (team_id, user_id, role)
+values ('d0000000-0000-4000-8000-000000000010', 'a0000000-0000-4000-8000-000000000001', 'admin'),
+       ('d0000000-0000-4000-8000-000000000020', 'b0000000-0000-4000-8000-000000000001', 'admin');
+insert into public.leads (id, owner_id, team_id, name)
+values ('d0000000-0000-4000-8000-000000000101', 'a0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000010', 'Lead da equipe A (caso 13)'),
+       ('d0000000-0000-4000-8000-000000000201', 'b0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000020', 'Lead da equipe B (caso 13)');
+insert into public.lead_digital_checks (id, owner_id, team_id, lead_id, item)
+values ('d0000000-0000-4000-8000-000000000901', 'b0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000020', 'd0000000-0000-4000-8000-000000000201', 'website');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'b0000000-0000-4000-8000-000000000001', true);
+do $$
+declare
+  v_ataque_barrado boolean := false;
+  v_repoint_barrado boolean := false;
+begin
+  -- 1) Ataque: membro da equipe B cria check sobre lead da equipe A.
+  begin
+    insert into public.lead_digital_checks (lead_id, item)
+      values ('d0000000-0000-4000-8000-000000000101', 'instagram');
+    raise exception 'Caso 13 falhou: insert cross-team de filho de lead foi aceito (C1 aberto)';
+  exception when foreign_key_violation then
+    v_ataque_barrado := true; -- esperado (23503)
+  end;
+  if not v_ataque_barrado then
+    raise exception 'Caso 13 falhou: o insert cross-team nao devolveu 23503';
+  end if;
+  if exists (select 1 from public.lead_digital_checks
+             where lead_id = 'd0000000-0000-4000-8000-000000000101') then
+    raise exception 'Caso 13 falhou: sobrou check gravado sobre o lead da equipe A';
+  end if;
+  -- 2) Repoint: mover o check legitimo da equipe B para o lead da equipe A.
+  begin
+    update public.lead_digital_checks
+       set lead_id = 'd0000000-0000-4000-8000-000000000101'
+     where id = 'd0000000-0000-4000-8000-000000000901';
+    raise exception 'Caso 13 falhou: repoint cross-team de filho de lead foi aceito';
+  exception when foreign_key_violation then
+    v_repoint_barrado := true; -- esperado (23503)
+  end;
+  if not v_repoint_barrado then
+    raise exception 'Caso 13 falhou: o repoint nao devolveu 23503';
+  end if;
+  if (select lead_id from public.lead_digital_checks
+       where id = 'd0000000-0000-4000-8000-000000000901')
+     is distinct from 'd0000000-0000-4000-8000-000000000201'::uuid then
+    raise exception 'Caso 13 falhou: o check da equipe B trocou de lead apesar da FK';
+  end if;
+  -- 3) Controle positivo: o mesmo insert mirando lead da PROPRIA equipe tem de gravar. Se ele
+  -- falhar, a FK de 6.5.4 foi escrita errada (team_id no par errado) e a bateria precisa gritar.
+  insert into public.lead_digital_checks (lead_id, item)
+    values ('d0000000-0000-4000-8000-000000000201', 'instagram');
+  if not exists (
+    select 1 from public.lead_digital_checks
+    where lead_id = 'd0000000-0000-4000-8000-000000000201'
+      and item = 'instagram'
+      and team_id = 'd0000000-0000-4000-8000-000000000020'
+  ) then
+    raise exception 'Caso 13 falhou: o insert legitimo da propria equipe nao gravou';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t13;
+
 -- Caso 10: FK composta re-keyada permite derivar registro de outro membro
 -- RED ate a Task 5: o re-key da Seção 6.5 libera o banco, mas convert_lead_to_client
 -- ainda filtra o lead por owner_id (0006:277 `where id = p_lead_id and owner_id = v_owner`)
@@ -620,83 +708,6 @@ begin
 end $$;
 reset role;
 rollback to savepoint t12;
-
--- Caso 13: filho de lead cross-team e barrado pela FK composta de 6.5.4 (fechamento do C1)
--- GREEN com a Seção 6.5.4 deste arquivo (mesmo instante das demais Seções 5-8.5). Sem 6.5.4 a
--- assercao 1 e o proprio ataque do C1: a policy de insert de 7.2 deixa passar, porque so olha
--- is_team_member(team_id) da linha nova -- e team_id vem do default/trigger, sempre a equipe do
--- chamador. Barreira 23503, nao 42501: aceitar 42501 aqui seria falso verde sobre o fix.
-savepoint t13;
--- Fixture em uuids literais (mesmo padrao dos teams de t9 e t11, criados no papel dono da
--- migration): equipe A com o seu lead, equipe B com o seu, e um check legitimo da equipe B para
--- a assercao 2 ter o que repointar. O item 'website' do fixture e o 'instagram' dos ataques vem
--- do check de itens de 0002:226; unique (lead_id, item) de 0002:230 fica intacto de proposito.
-set local role postgres;
-insert into public.teams (id, name, founder_user_id)
-values ('d0000000-0000-4000-8000-000000000010', 'Equipe A do caso 13', 'a0000000-0000-4000-8000-000000000001'),
-       ('d0000000-0000-4000-8000-000000000020', 'Equipe B do caso 13', 'b0000000-0000-4000-8000-000000000001');
-insert into public.team_members (team_id, user_id, role)
-values ('d0000000-0000-4000-8000-000000000010', 'a0000000-0000-4000-8000-000000000001', 'admin'),
-       ('d0000000-0000-4000-8000-000000000020', 'b0000000-0000-4000-8000-000000000001', 'admin');
-insert into public.leads (id, owner_id, team_id, name)
-values ('d0000000-0000-4000-8000-000000000101', 'a0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000010', 'Lead da equipe A (caso 13)'),
-       ('d0000000-0000-4000-8000-000000000201', 'b0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000020', 'Lead da equipe B (caso 13)');
-insert into public.lead_digital_checks (id, owner_id, team_id, lead_id, item)
-values ('d0000000-0000-4000-8000-000000000901', 'b0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000020', 'd0000000-0000-4000-8000-000000000201', 'website');
-set local role authenticated;
-select set_config('request.jwt.claim.sub', 'b0000000-0000-4000-8000-000000000001', true);
-do $$
-declare
-  v_ataque_barrado boolean := false;
-  v_repoint_barrado boolean := false;
-begin
-  -- 1) Ataque: membro da equipe B cria check sobre lead da equipe A.
-  begin
-    insert into public.lead_digital_checks (lead_id, item)
-      values ('d0000000-0000-4000-8000-000000000101', 'instagram');
-    raise exception 'Caso 13 falhou: insert cross-team de filho de lead foi aceito (C1 aberto)';
-  exception when foreign_key_violation then
-    v_ataque_barrado := true; -- esperado (23503)
-  end;
-  if not v_ataque_barrado then
-    raise exception 'Caso 13 falhou: o insert cross-team nao devolveu 23503';
-  end if;
-  if exists (select 1 from public.lead_digital_checks
-             where lead_id = 'd0000000-0000-4000-8000-000000000101') then
-    raise exception 'Caso 13 falhou: sobrou check gravado sobre o lead da equipe A';
-  end if;
-  -- 2) Repoint: mover o check legitimo da equipe B para o lead da equipe A.
-  begin
-    update public.lead_digital_checks
-       set lead_id = 'd0000000-0000-4000-8000-000000000101'
-     where id = 'd0000000-0000-4000-8000-000000000901';
-    raise exception 'Caso 13 falhou: repoint cross-team de filho de lead foi aceito';
-  exception when foreign_key_violation then
-    v_repoint_barrado := true; -- esperado (23503)
-  end;
-  if not v_repoint_barrado then
-    raise exception 'Caso 13 falhou: o repoint nao devolveu 23503';
-  end if;
-  if (select lead_id from public.lead_digital_checks
-       where id = 'd0000000-0000-4000-8000-000000000901')
-     is distinct from 'd0000000-0000-4000-8000-000000000201'::uuid then
-    raise exception 'Caso 13 falhou: o check da equipe B trocou de lead apesar da FK';
-  end if;
-  -- 3) Controle positivo: o mesmo insert mirando lead da PROPRIA equipe tem de gravar. Se ele
-  -- falhar, a FK de 6.5.4 foi escrita errada (team_id no par errado) e a bateria precisa gritar.
-  insert into public.lead_digital_checks (lead_id, item)
-    values ('d0000000-0000-4000-8000-000000000201', 'instagram');
-  if not exists (
-    select 1 from public.lead_digital_checks
-    where lead_id = 'd0000000-0000-4000-8000-000000000201'
-      and item = 'instagram'
-      and team_id = 'd0000000-0000-4000-8000-000000000020'
-  ) then
-    raise exception 'Caso 13 falhou: o insert legitimo da propria equipe nao gravou';
-  end if;
-end $$;
-reset role;
-rollback to savepoint t13;
 
 -- Casos 14 a 22 (renomear equipe, guards de duplicidade na UI e o resto da bateria)
 -- são anexados nas Tasks 5 e 6.
