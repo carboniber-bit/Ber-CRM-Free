@@ -537,11 +537,11 @@ git commit -m "docs: renumerar migrations para abrir espaco do pacote de equipe"
 
 **Files:**
 - Create: `supabase/migrations/0011_etapa3_teams.sql` (Seções 1 a 4)
-- Test: `supabase/tests/etapa3_teams.sql` (casos 1 a 6b)
+- Test: `supabase/tests/etapa3_teams.sql` (casos 1 a 6c)
 
 **Interfaces:**
 - Consumes: `public.set_updated_at()` (`0001:52`), `public.profiles` (`0001`), `auth.users.email`, `gen_random_uuid()` (já usado em `0002`), `sha256(bytea)` nativo do PostgreSQL ≥ 11.
-- Produces: tabelas `public.teams`, `public.team_members`, `public.team_invites`; funções `public.current_user_team_id() returns uuid`, `public.is_team_member(uuid) returns boolean`; RPCs `create_own_team(text) returns uuid`, `rename_team(text) returns void`, `list_team_snapshot() returns jsonb`, `create_team_invite(text) returns jsonb`, `revoke_team_invite(uuid) returns void`, `preview_team_invite(text) returns jsonb`, `accept_team_invite(text) returns uuid`. Tasks 4, 5, 6, 7 consomem.
+- Produces: tabelas `public.teams`, `public.team_members` (coluna interna `invited_by`), `public.team_invites` (coluna interna `accepted_user_id`); funções `public.current_user_team_id() returns uuid`, `public.is_team_member(uuid) returns boolean`; RPCs `create_own_team(text) returns uuid`, `rename_team(text) returns void`, `list_team_snapshot() returns jsonb`, `create_team_invite(text) returns jsonb`, `revoke_team_invite(uuid) returns void`, `preview_team_invite(text) returns jsonb`, `accept_team_invite(text) returns uuid`. Tasks 4, 5, 6, 7 consomem. As colunas internas `invited_by` / `accepted_user_id` são procedência e **não** entram no JSON serializado dos RPCs.
 
 - [ ] **Step 1: Pré-voo de ambiente (sem Docker, sem escrever nada)**
 
@@ -567,6 +567,39 @@ Criar `supabase/tests/etapa3_teams.sql` seguindo exatamente o harness de `supaba
 ```sql
 -- Testes do WP4 Equipe. Executar no SQL Editor do projeto alvo.
 -- Encerra com rollback: nada persiste.
+--
+-- ===========================================================================
+-- O QUE E ESPERADO PASSAR AGORA (so as Secoes 1 a 4 de 0011 existem) versus
+-- DEPOIS da Secao 7 (policies por team_id, anexadas nas Tasks 4 a 6).
+--
+-- Enquanto o isolamento de leads/clientes/financeiro for por owner_id
+-- (0002_etapa2.sql:72-77), o resultado desta bateria NAO diz nada sobre
+-- isolamento de equipe. Caso a caso:
+--
+--   t1   GREEN hoje  - conta sem equipe: current_user_team_id() null e zero leads.
+--   t2   GREEN hoje  - create_own_team e a unicidade "uma pessoa, uma equipe" sao
+--                      garantias da Secao 4 + indice da Secao 2.
+--   t3   RED  hoje   - unicos pontos que dependem de team_id: "membro 2 enxerga o
+--                      lead do membro 1" e a leitura de team_invites pelo membro 2.
+--                      Este caso SO fica verde quando as policies por team_id da
+--                      Secao 7 existirem. Falhar hoje e o comportamento esperado.
+--   t4   GREEN hoje  - exercita create_own_team + list_team_snapshot (RPCs definer
+--                      da Secao 4), nenhuma dependencia de policy de negocio.
+--   t4b  VERDE VACUO hoje - a assercao "equipe B nao ve leads da equipe A" passa
+--                      porque o lead e do membro 1 (owner_id), NAO porque exista
+--                      isolamento por equipe. So passa a significar o que o nome
+--                      diz depois da Secao 7. Manter como anti-regressao.
+--   t5   GREEN hoje  - expiracao (comparacao <=) e conferencia de e-mail vivem no
+--                      corpo de accept_team_invite (Secao 4).
+--   t6   GREEN hoje  - revogacao tambem e so a Secao 4.
+--   t6b  GREEN hoje  - aceite duplicado idem.
+--   t6c  GREEN hoje  - preview_team_invite e as grants anon/authenticated sao da
+--                      Secao 4; a funcao e definer e nao depende de policy de negocio.
+--
+-- Regra de leitura: "todos os casos passaram" so prova isolamento de equipe quando
+-- t3 estiver verde. Ate a Secao 7 aterrissar, t3 deve falhar e t4b deve ser tratado
+-- como vacuo - nao como evidencia de que a equipe B ficou de fora.
+-- ===========================================================================
 begin;
 
 -- ---------------------------------------------------------------------------
@@ -628,6 +661,13 @@ Criar `supabase/migrations/0011_etapa3_teams.sql`:
 -- WP4 — Equipe e colaboracao.
 -- Aditiva em relacao a 0010. Altera policies/RPCs das tabelas de negocio.
 -- Aplicar SOMENTE com backup logico previo e confirmacao explicita do usuario.
+--
+-- NAO APLICAR ISOLADO: este arquivo abre `begin;` (abaixo) e o `commit;` correspondente
+-- so e escrito ao final da Seção 8 (Task 6). As Seções 1 a 4, sozinhas, nunca formam uma
+-- migration aplicavel em isolamento.
+-- O harness supabase/tests/etapa3_teams.sql termina em `rollback;`. Rodar a migration e o
+-- harness na MESMA sessao/do SQL Editor faz o `rollback;` do teste descartar a migration
+-- inteira. Sao duas execucoes (duas sessoes) separadas.
 
 begin;
 
@@ -652,7 +692,7 @@ end $$;
 create table if not exists public.teams (
   id uuid primary key default gen_random_uuid(),
   name text not null check (pg_catalog.char_length(pg_catalog.btrim(name)) between 2 and 60),
-  founder_user_id uuid not null references auth.users (id) on delete cascade,
+  founder_user_id uuid not null references auth.users (id) on delete restrict,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -662,6 +702,7 @@ create table if not exists public.team_members (
   user_id uuid not null references auth.users (id) on delete cascade,
   role text not null default 'admin' check (role in ('admin')),
   joined_at timestamptz not null default now(),
+  invited_by uuid null references auth.users (id) on delete set null,
   primary key (team_id, user_id)
 );
 
@@ -679,15 +720,20 @@ create table if not exists public.team_invites (
   invited_by uuid not null references auth.users (id) on delete cascade,
   created_at timestamptz not null default now(),
   expires_at timestamptz not null,
+  accepted_user_id uuid null references auth.users (id) on delete set null,
   accepted_at timestamptz
 );
 
 create index if not exists team_invites_team_idx on public.team_invites (team_id);
 create index if not exists team_invites_email_idx on public.team_invites (email);
--- O indice unico parcial substitui um constraint: permite reenviar convite antigo.
+-- O indice unico parcial substitui um constraint. A expiracao nao pode entrar no
+-- predicado: now() e STABLE e um CREATE INDEX exige predicado IMMUTABLE, entao o
+-- indice garante "um convite pendente por (equipe, email)". O reenvio de convite
+-- antigo continua possivel porque create_team_invite (Seção 4) revoga antes o
+-- convite vencido que ainda consta como pendente.
 create unique index if not exists team_invites_pending_email_idx
   on public.team_invites (team_id, email)
-  where status = 'pending' and expires_at > now();
+  where status = 'pending';
 
 drop trigger if exists teams_set_updated_at on public.teams;
 create trigger teams_set_updated_at
@@ -724,19 +770,6 @@ $$;
 revoke all on function public.current_user_team_id() from public, anon;
 grant execute on function public.current_user_team_id() to authenticated;
 
-create or replace function public.team_owner_id()
-returns uuid
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select team.founder_user_id
-  from public.team_members as member
-  join public.teams as team on team.id = member.team_id
-  where member.user_id = (select auth.uid())
-$$;
-
 create or replace function public.is_team_member(p_team_id uuid)
 returns boolean
 language sql
@@ -752,8 +785,6 @@ as $$
   )
 $$;
 
-revoke all on function public.team_owner_id() from public, anon;
-grant execute on function public.team_owner_id() to authenticated;
 revoke all on function public.is_team_member(uuid) from public, anon;
 grant execute on function public.is_team_member(uuid) to authenticated;
 
@@ -849,14 +880,14 @@ begin
   end if;
   select m.team_id into v_team from public.team_members as m where m.user_id = v_user;
   if v_team is null then
-    return jsonb_build_object(
+    return pg_catalog.jsonb_build_object(
       'team', null, 'members', '[]'::jsonb, 'invites', '[]'::jsonb,
       'generated_at', pg_catalog.now()
     );
   end if;
-  return jsonb_build_object(
+  return pg_catalog.jsonb_build_object(
     'team', (
-      select jsonb_build_object(
+      select pg_catalog.jsonb_build_object(
         'id', t.id, 'name', t.name, 'founder_user_id', t.founder_user_id,
         'created_at', t.created_at, 'updated_at', t.updated_at
       )
@@ -864,7 +895,7 @@ begin
     ),
     'members', (
       select pg_catalog.coalesce(
-        jsonb_agg(jsonb_build_object(
+        pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
           'user_id', m.user_id,
           'email', pg_catalog.lower(u.email),
           'full_name', nullif(pg_catalog.btrim(pf.full_name), ''),
@@ -880,7 +911,7 @@ begin
     ),
     'invites', (
       select pg_catalog.coalesce(
-        jsonb_agg(jsonb_build_object(
+        pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
           'id', i.id,
           'email', i.email,
           'role', i.role,
@@ -958,9 +989,18 @@ begin
     raise exception 'Já existe um convite pendente para esse e-mail.' using errcode = '23505';
   end if;
 
-  -- Token de 128 bits de entropia, usando somente funcoes nativas.
-  v_token := pg_catalog.replace(gen_random_uuid()::text, '-', '')
-          || pg_catalog.replace(gen_random_uuid()::text, '-', '');
+  -- Convite vencido que ainda consta como pendente ocuparia a vaga do indice
+  -- parcial unico (Seção 2), que nao pode filtrar expiracao no predicado.
+  -- Revoga-o para que o reenvio de convite antigo continue funcionando.
+  update public.team_invites
+    set status = 'revoked'
+    where team_id = v_team and email = v_email
+      and status = 'pending' and expires_at <= pg_catalog.now();
+
+  -- Token de 64 caracteres hex: dois gen_random_uuid() concatenados sem tracos, ou seja,
+  -- ~244 bits aleatorios. Somente funcoes nativas (nenhum pgcrypto).
+  v_token := pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', '')
+          || pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', '');
   v_expires := pg_catalog.now() + interval '7 days';
 
   insert into public.team_invites (team_id, email, role, token_hash, invited_by, expires_at)
@@ -977,7 +1017,7 @@ begin
     )
     returning id into v_invite_id;
 
-  return jsonb_build_object(
+  return pg_catalog.jsonb_build_object(
     'invite_id', v_invite_id,
     'token', v_token,
     'email', v_email,
@@ -1038,7 +1078,7 @@ begin
     select pg_catalog.lower(u.email) into v_email from auth.users as u where u.id = v_user;
   end if;
 
-  return jsonb_build_object(
+  return pg_catalog.jsonb_build_object(
     'team_name', v_invite.team_name,
     'invited_by_name', v_invite.invited_by_name,
     'email', v_invite.email,
@@ -1070,7 +1110,7 @@ begin
     pg_catalog.hashtextextended(coalesce(p_token, 'none'), 0)
   );
 
-  select i.id, i.team_id, i.email, i.status, i.expires_at
+  select i.id, i.team_id, i.email, i.status, i.expires_at, i.invited_by
     into v_invite
     from public.team_invites as i
     where i.token_hash = pg_catalog.encode(
@@ -1093,10 +1133,10 @@ begin
     raise exception 'Esta conta já pertence a uma equipe.' using errcode = '23505';
   end if;
 
-  insert into public.team_members (team_id, user_id, role)
-    values (v_invite.team_id, v_user, 'admin');
+  insert into public.team_members (team_id, user_id, role, invited_by)
+    values (v_invite.team_id, v_user, 'admin', v_invite.invited_by);
   update public.team_invites
-    set status = 'accepted', accepted_at = pg_catalog.now()
+    set status = 'accepted', accepted_user_id = (select auth.uid()), accepted_at = pg_catalog.now()
     where id = v_invite.id;
   return v_invite.team_id;
 end;
@@ -1157,7 +1197,6 @@ declare v_snapshot jsonb;
 begin
   perform public.create_own_team('Ber Studio');
   insert into public.leads (name, phone) values ('Barbearia Teste', '55 21 99999-0000');
-  perform public.create_own_team('Outra');
   -- cria_own_team falharia se o membro já tivesse equipe; por isso a outra equipe
   -- é simulada pelo usuário B abaixo.
   select public.list_team_snapshot() into v_snapshot;
@@ -1193,9 +1232,15 @@ declare v_invite jsonb;
 begin
   perform public.create_own_team('Ber Studio');
   v_invite := public.create_team_invite('membro2@test.ber');
+  -- Envelhece o convite no papel do dono da migration: a Seção 3 deixa apenas SELECT
+  -- para authenticated, entao o proprio papel nao pode gravar em team_invites. SET LOCAL
+  -- ROLE e transacional e o reset role; + rollback to savepoint t5; abaixo devolvem o
+  -- papel ao final do caso (mesmo padrao de etapa3_reports.sql:772-778).
+  set local role postgres;
   update public.team_invites
      set expires_at = pg_catalog.now() - interval '1 minute'
      where id = (v_invite ->> 'invite_id')::uuid;
+  set local role authenticated;
   perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
   begin
     perform public.accept_team_invite(v_invite ->> 'token');
@@ -1259,6 +1304,63 @@ begin
 end $$;
 reset role;
 rollback to savepoint t6b;
+
+-- Caso 6c: preview_team_invite, a unica RPC executavel por anon (grant no fim da Secao 4).
+-- O token existe apenas em claro no JSON devolvido por create_team_invite (a tabela guarda
+-- so o hash), entao os tres papeis rodam dentro do mesmo bloco, alternando com SET LOCAL
+-- ROLE (padrao de etapa3_reports.sql:772-778). Sem as grants da Secao 4 o caso aborta com
+-- permission denied, nunca fica verde por vacuidade.
+savepoint t6c;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_prev jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+
+  -- (a) anonimato real: sem sub claim, auth.uid() e null e a pagina publica ve o convite.
+  set local role anon;
+  perform set_config('request.jwt.claim.sub', '', true);
+  v_prev := public.preview_team_invite(v_invite ->> 'token');
+  if v_prev is null then
+    raise exception 'Caso 6c falhou: preview anonimo retornou null';
+  end if;
+  if (v_prev ->> 'team_name') is distinct from 'Ber Studio' then
+    raise exception 'Caso 6c falhou: preview anonimo com team_name errado: ' || v_prev::text;
+  end if;
+  if (v_prev ->> 'email') is distinct from 'membro2@test.ber' then
+    raise exception 'Caso 6c falhou: preview anonimo com email errado: ' || v_prev::text;
+  end if;
+  if (v_prev ->> 'status') is distinct from 'pending' then
+    raise exception 'Caso 6c falhou: preview anonimo com status errado: ' || v_prev::text;
+  end if;
+  if (v_prev -> 'is_mine') is distinct from 'false'::jsonb then
+    raise exception 'Caso 6c falhou: is_mine verdadeiro para chamada anonima: ' || v_prev::text;
+  end if;
+
+  -- (b) o convidado correto ve is_mine true.
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  v_prev := public.preview_team_invite(v_invite ->> 'token');
+  if (v_prev -> 'is_mine') is distinct from 'true'::jsonb then
+    raise exception 'Caso 6c falhou: is_mine falso para o e-mail convidado: ' || v_prev::text;
+  end if;
+  if (v_prev ->> 'status') is distinct from 'pending' then
+    raise exception 'Caso 6c falhou: preview autenticado com status errado: ' || v_prev::text;
+  end if;
+
+  -- (c) token valido no formato, inexistente no banco: o corpo da funcao RAISE
+  -- 'Convite inválido.' com errcode P0001 (classe raise_exception), nao devolve null.
+  begin
+    perform public.preview_team_invite('0000000000000000000000000000000000000000');
+    raise exception 'Caso 6c falhou: preview de token desconhecido nao abortou';
+  exception when raise_exception then
+    if sqlerrm not like '%Convite inv%' then raise; end if; -- esperado
+  end;
+end $$;
+reset role;
+rollback to savepoint t6c;
 
 reset role;
 rollback;
@@ -6837,6 +6939,11 @@ linha do harness pode persistir**: confira no dashboard que `auth.users` não ga
 Se `psql` não estiver disponível, cole o arquivo no SQL Editor e confirme que o último statement
 executou sem banner de erro; registre no relatório qual dos dois caminhos foi usado (não afirme "psql"
 se foi o editor).
+
+- [ ] **Step 2b — Migration e harness em sessões separadas.** Cada arquivo é uma execução (uma sessão)
+  própria: o `0011_etapa3_teams.sql` abre `begin;` e o `commit;` correspondente só aparece no fim da
+  Seção 8, e o harness termina em `rollback;` — na mesma sessão o `rollback;` do teste descartaria a
+  migration inteira. Confira a ordem no cabeçalho do próprio `0011`.
 
 - [ ] **Step 3: Verificações estáticas do schema aplicado**
 

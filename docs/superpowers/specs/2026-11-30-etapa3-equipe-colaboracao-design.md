@@ -107,14 +107,16 @@ create table public.team_invites (
   email text not null,
   role text not null default 'admin' check (role in ('admin')),
   token_hash text not null unique,
-  status text not null default 'pending' check (status in ('pending', 'accepted', 'revoked', 'expired')),
+  status text not null default 'pending' check (status in ('pending', 'accepted', 'revoked')),
   expires_at timestamptz not null,
-  invited_by uuid not null references auth.users (id) on delete restrict,
+  invited_by uuid not null references auth.users (id) on delete cascade,
   accepted_user_id uuid null references auth.users (id) on delete set null,
   accepted_at timestamptz null,
   created_at timestamptz not null default now()
 );
 ```
+
+O estado `expired` não é um valor de `status`: convite expirado é um estado de exibição calculado (`inviteDisplayStatus` em `src/lib/teams.ts`, a partir de `expires_at`), nunca gravado na tabela. `team_invites.invited_by` usa `on delete cascade` porque o convite é efêmero e revogável: se o convidante sai da equipe, o convite pendente que ele criou perde o autor e deixa de fazer sentido, ao contrário do vínculo em `team_members`, que precisa sobreviver.
 
 O campo `role` existe como `'admin'` apenas para registrar a decisão e facilitar evolução futura. Não será criada UI de papéis diferentes nesta task.
 
@@ -209,7 +211,7 @@ create function public.current_user_team_id()
 returns uuid
 language sql
 stable
-security invoker
+security definer
 set search_path = ''
 as $$
   select member.team_id
@@ -217,6 +219,8 @@ as $$
   where member.user_id = auth.uid()
 $$;
 ```
+
+A função é `security definer` (com `set search_path = ''`) porque ela mesma é chamada dentro de policies de `leads`, `clients` e demais tabelas de negócio: se corresse como invoker, o `select` em `team_members` reavaliaria a policy de `team_members`, que por sua vez chama `current_user_team_id()`, e o PostgreSQL abortaria com recursão infinita de policy. Como definer, a leitura do vínculo ignora RLS e a cadeia de avaliação fecha num único nível.
 
 Para evitar ambiguidade com múltiplas equipes:
 
