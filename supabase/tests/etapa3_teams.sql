@@ -2,8 +2,8 @@
 -- Encerra com rollback: nada persiste.
 --
 -- ===========================================================================
--- O QUE E ESPERADO PASSAR AGORA (so as Secoes 1 a 4 de 0011 existem) versus
--- DEPOIS da Secao 7 (policies por team_id, anexadas nas Tasks 4 a 6).
+-- O QUE E ESPERADO PASSAR AGORA versus o que depende das Secoes 5 a 8.5 (Task 4)
+-- e das RPCs reescritas (Task 5).
 --
 -- Enquanto o isolamento de leads/clientes/financeiro for por owner_id
 -- (0002_etapa2.sql:72-77), o resultado desta bateria NAO diz nada sobre
@@ -28,10 +28,34 @@
 --   t6b  GREEN hoje  - aceite duplicado idem.
 --   t6c  GREEN hoje  - preview_team_invite e as grants anon/authenticated sao da
 --                      Secao 4; a funcao e definer e nao depende de policy de negocio.
+--   t6d  GREEN hoje  - cobrancas da re-visao da Task 3: status 'expired' DERIVADO
+--                      (preview + snapshot) e is_mine false para autenticado que nao
+--                      e o convidado. So depende das RPCs da Secao 4, por isso roda
+--                      antes dos casos da Task 4.
+--   t7   RED  hoje   - sem a coluna team_id nao ha o que bloquear; o insert é aceito
+--                      pela policy legacy (owner_id = auth.uid()). Verde a partir da
+--                      Secao 7 (policy de insert por equipe) + Secao 6 (not null).
+--   t8   RED  hoje   - team_id default, updated_by e a leitura compartilhada so
+--                      existem com as Secoes 6, 7 e 8.
+--   t9   RED  hoje   - o guard de imutabilidade nasce na Secao 8; hoje o update passa.
+--   t11  VERDE VACUO hoje / GREEN depois da Secao 7 - hoje o lead da equipe C e
+--                      invisivel porque e de outro owner_id, nao porque exista
+--                      criterio de equipe. A assercao anti-vacuidade (fixture gravado)
+--                      ja vale hoje.
+--   t10  RED  hoje e RED ate a Task 5 - a Seção 6.5 libera o banco, mas
+--                      convert_lead_to_client ainda filtra por owner_id (0006:277) e
+--                      aborta com 42501 antes de tocar a FK re-keyada.
+--   t12  RED  hoje e RED ate a Task 5 - mesmo motivo em resolve_expense_client_id
+--                      (0009:990). Este e o caso que a regra de linhagem da spec nao
+--                      deixava escrever; a Seção 6.5 e condicional para ele, nao
+--                      suficiente.
 --
 -- Regra de leitura: "todos os casos passaram" so prova isolamento de equipe quando
--- t3 estiver verde. Ate a Secao 7 aterrissar, t3 deve falhar e t4b deve ser tratado
--- como vacuo - nao como evidencia de que a equipe B ficou de fora.
+-- t3 estiver verde. Ate a Secao 7 aterrissar, t3 deve falhar e t4b/t11 devem ser
+-- tratados como vacuo - nao como evidencia de que a equipe B ficou de fora. Ate a
+-- Task 5 reescrever as RPCs, t10 e t12 continuam vermelhos por filtro de codigo, nao
+-- por policy. Um ERRO aborta a transacao e inutiliza as statements seguintes: a ordem
+-- dos casos acima e a ordem em que a bateria consegue executar.
 -- ===========================================================================
 begin;
 
@@ -279,8 +303,309 @@ end $$;
 reset role;
 rollback to savepoint t6c;
 
--- Casos 7 a 22 (leitura entre equipes pós-Seção 7, renomear, guards de
--- imutabilidade, conflitos de duplicidade) são anexados nas Tasks 4 a 6.
+-- Caso 6d: os dois unicos pontos que a re-visao da Task 3 cobrou e que o resto do
+-- arquivo nunca afirmou. (a) 'expired' E DERIVADO em SQL (status='pending' AND
+-- expires_at <= now()) e nunca gravado -- sem envelhecer o convite nem ler a derivacao,
+-- nenhuma assercao exercita esse case. (b) is_mine = false so estava provado para anon
+-- (t6c); um autenticado que nao e o convidado tem de receber false igualmente.
+-- Envelhecer o convite exige trocar de papel: a Seção 3 deixa so SELECT para
+-- authenticated (mesmo padrao de t5 e de etapa3_reports.sql:772-778).
+savepoint t6d;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_prev jsonb; v_snap jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+
+  -- (b) autenticado logado, e-mail diferente do convidado: is_mine false e pending.
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000003', true);
+  v_prev := public.preview_team_invite(v_invite ->> 'token');
+  if (v_prev -> 'is_mine') is distinct from 'false'::jsonb then
+    raise exception 'Caso 6d falhou: is_mine verdadeiro para autenticado nao convidado: ' || v_prev::text;
+  end if;
+  if (v_prev ->> 'status') is distinct from 'pending' then
+    raise exception 'Caso 6d falhou: preview deveria dizer pending: ' || v_prev::text;
+  end if;
+
+  -- (a) vencido no papel de dono da migration; a derivacao tem de aparecer no preview.
+  set local role postgres;
+  update public.team_invites
+     set expires_at = pg_catalog.now() - interval '1 minute'
+     where id = (v_invite ->> 'invite_id')::uuid;
+  if (select status from public.team_invites
+       where id = (v_invite ->> 'invite_id')::uuid) is distinct from 'pending' then
+    raise exception 'Caso 6d falhou: gravar expired em vez de derivar (storage mudou)';
+  end if;
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000003', true);
+  v_prev := public.preview_team_invite(v_invite ->> 'token');
+  if (v_prev ->> 'status') is distinct from 'expired' then
+    raise exception 'Caso 6d falhou: preview nao derivou expired: ' || v_prev::text;
+  end if;
+  if (v_prev -> 'is_mine') is distinct from 'false'::jsonb then
+    raise exception 'Caso 6d falhou: is_mine verdadeiro apos expiracao: ' || v_prev::text;
+  end if;
+
+  -- (c) a mesma derivacao vale para o admin no snapshot da pagina de equipe.
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+  v_snap := public.list_team_snapshot();
+  if (v_snap -> 'invites' -> 0 ->> 'status') is distinct from 'expired' then
+    raise exception 'Caso 6d falhou: snapshot nao derivou expired: ' || v_snap::text;
+  end if;
+end $$;
+reset role;
+rollback to savepoint t6d;
+
+-- ---------------------------------------------------------------------------
+-- Casos 7 a 12 (Task 4): team_id, autoria compartilhada e integridade re-keyada.
+-- Ordem de execucao deliberada: primeiro os casos que ficam VERDES com as Secoes
+-- 5 a 8.5 desta Task (7, 8, 9, 11); por ultimo os que dependem das RPCs da Task 5
+-- (10, 12). Um ERRO nao tratado dentro de uma transacao aborta o bloco e todas as
+-- statements seguintes, entao caso vermelho na frente significa o resto da bateria
+-- nao executada.
+-- ---------------------------------------------------------------------------
+
+-- Caso 7: inserção sem equipe ativa é bloqueada
+savepoint t7;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000003', true);
+do $$
+begin
+  begin
+    insert into public.leads (name) values ('Sem equipe');
+    raise exception 'Caso 7 falhou: insert sem equipe foi aceito';
+  exception
+    -- Duas portas recusam a linha e nenhuma delas grava nada: a policy de insert
+    -- (42501) e o not null de team_id (23502), que o default current_user_team_id()
+    -- devolve nulo para quem nao tem equipe. A ordem relativa das duas nao e
+    -- documentada pelo PostgreSQL, entao as duas sao aceitas aqui; a assercao de
+    -- ausencia de linha abaixo e o que realmente fecha o caso.
+    when insufficient_privilege then null; -- esperado (42501)
+    when not_null_violation then null;     -- esperado (23502)
+  end;
+end $$;
+-- Confirma na tabela, pelo papel dono e portanto imune ao RLS, que nenhuma linha entrou:
+-- como authenticated sem equipe nao enxerga nada, a mesma checagem seria verde por vacuidade.
+set local role postgres;
+do $$
+begin
+  if exists (select 1 from public.leads where name = 'Sem equipe') then
+    raise exception 'Caso 7 falhou: a linha sem equipe foi gravada';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t7;
+
+-- Caso 8: membros compartilham a linha e a autoria fica em owner_id/updated_by
+savepoint t8;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_lead uuid; v_team uuid; v_invite jsonb;
+begin
+  v_team := public.create_own_team('Ber Studio');
+  insert into public.leads (name, phone) values ('Barbearia Teste', '5521999990000')
+    returning id into v_lead;
+  if (select team_id from public.leads where id = v_lead) is distinct from v_team then
+    raise exception 'Caso 8 falhou: team_id nao preenchido pelo default';
+  end if;
+  if (select owner_id from public.leads where id = v_lead)
+     is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
+    raise exception 'Caso 8 falhou: owner_id nao e o autor da linha';
+  end if;
+  v_invite := public.create_team_invite('membro2@test.ber');
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  if (select count(*) from public.leads) <> 1 then
+    raise exception 'Caso 8 falhou: membro 2 nao enxerga o lead do membro 1';
+  end if;
+  update public.leads set notes = 'contatado' where id = v_lead;
+  if (select updated_by from public.leads where id = v_lead)
+     is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
+    raise exception 'Caso 8 falhou: updated_by nao registra quem editou';
+  end if;
+  if (select owner_id from public.leads where id = v_lead)
+     is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
+    raise exception 'Caso 8 falhou: edicao de outro membro mudou owner_id';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t8;
+
+-- Caso 9: owner_id e team_id são imutáveis após a criação
+-- As atribuicoes tem de mudar o VALOR: o guard compara new is distinct from old, entao
+-- "regravar o mesmo team_id" e um update legal e o teste seria verde por vacuidade. Para
+-- team_id usa-se uma equipe estranha (o rejeito vem do guard, 42501); para owner_id, o
+-- uuid do outro membro da fixture.
+savepoint t9;
+set local role postgres;
+insert into public.teams (id, name, founder_user_id)
+values ('c0000000-0000-4000-8000-000000000020', 'Equipe Estranha', 'b0000000-0000-4000-8000-000000000001');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_lead uuid; v_team uuid;
+begin
+  perform public.create_own_team('Ber Studio');
+  insert into public.leads (name) values ('Barbearia Teste') returning id into v_lead;
+  v_team := public.current_user_team_id();
+  begin
+    update public.leads set team_id = 'c0000000-0000-4000-8000-000000000020'::uuid
+      where id = v_lead;
+    raise exception 'Caso 9 falhou: team_id reescrito para outra equipe';
+  exception when insufficient_privilege then null; -- esperado (42501)
+  end;
+  begin
+    update public.leads set owner_id = 'a0000000-0000-4000-8000-000000000002'::uuid
+      where id = v_lead;
+    raise exception 'Caso 9 falhou: owner_id reescrito para outro autor';
+  exception when insufficient_privilege then null; -- esperado (42501)
+  end;
+  if (select team_id from public.leads where id = v_lead) is distinct from v_team then
+    raise exception 'Caso 9 falhou: o team_id gravado mudou';
+  end if;
+  if (select owner_id from public.leads where id = v_lead)
+     is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
+    raise exception 'Caso 9 falhou: o owner_id gravado mudou';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t9;
+
+-- Caso 11: leitura de outra equipe permanece vazia depois das policies de time
+savepoint t11;
+-- Lead da equipe C criado pelo papel dono da migration (bypassa o RLS). Sem esta linha o
+-- caso seria verde por vacuidade: nao haveria nada para vazar.
+set local role postgres;
+insert into public.teams (id, name, founder_user_id)
+values ('c0000000-0000-4000-8000-000000000010', 'Equipe C', 'b0000000-0000-4000-8000-000000000001');
+insert into public.team_members (team_id, user_id, role)
+values ('c0000000-0000-4000-8000-000000000010', 'b0000000-0000-4000-8000-000000000001', 'admin');
+insert into public.leads (owner_id, team_id, name)
+values ('b0000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000010', 'Lead da equipe C');
+do $$
+begin
+  -- Assercao anti-vacuidade escopada na linha do fixture (nao um count(*) da tabela
+  -- inteira): no projeto alvo ja existem leads reais e um count global falharia aqui.
+  if not exists (
+    select 1 from public.leads
+    where team_id = 'c0000000-0000-4000-8000-000000000010'
+      and name = 'Lead da equipe C'
+  ) then
+    raise exception 'Caso 11 falhou: o fixture da equipe C nao gravou o lead';
+  end if;
+end $$;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_team uuid;
+begin
+  v_team := public.create_own_team('Ber Studio');
+  insert into public.leads (name) values ('Lead da equipe A');
+  if exists (
+    select 1 from public.leads
+    where team_id = 'c0000000-0000-4000-8000-000000000010'
+  ) then
+    raise exception 'Caso 11 falhou: vazamento entre equipes';
+  end if;
+  if (select count(*) from public.leads) <> 1 then
+    raise exception 'Caso 11 falhou: membro da equipe A nao ve exatamente um lead';
+  end if;
+  if (select team_id from public.leads limit 1) is distinct from v_team then
+    raise exception 'Caso 11 falhou: o lead visivel nao pertence a equipe A';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t11;
+
+-- Caso 10: FK composta re-keyada permite derivar registro de outro membro
+-- RED ate a Task 5: o re-key da Seção 6.5 libera o banco, mas convert_lead_to_client
+-- ainda filtra o lead por owner_id (0006:277 `where id = p_lead_id and owner_id = v_owner`)
+-- e aborta com 42501 'Lead não encontrado ou acesso negado.' antes de chegar na FK.
+savepoint t10;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_result jsonb; v_client uuid;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Barbearia Teste', '5521999990000')
+    returning id into v_lead;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  -- membro 2 converte o lead do membro 1. Antes do re-key isto violava
+  -- lead_client_links(owner_id, lead_id) -> leads(owner_id, id).
+  v_result := public.convert_lead_to_client(
+    v_lead, 'Identidade visual', 1500, current_date
+  );
+  v_client := (v_result ->> 'client_id')::uuid;
+  if v_client is null then
+    raise exception 'Caso 10 falhou: conversao nao retornou client_id';
+  end if;
+  if (select owner_id from public.lead_client_links where lead_id = v_lead)
+     is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
+    raise exception 'Caso 10 falhou: o link nao registrou quem converteu como owner_id';
+  end if;
+  if (select team_id from public.lead_client_links where lead_id = v_lead)
+     is distinct from (select team_id from public.leads where id = v_lead) then
+    raise exception 'Caso 10 falhou: team_id divergente entre lead e link';
+  end if;
+  if (select count(*) from public.clients c
+        join public.contracts k on k.client_id = c.id
+       where c.id = v_client) <> 1 then
+    raise exception 'Caso 10 falhou: contrato nao foi criado junto do cliente';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t10;
+
+-- Caso 12: gasto do membro 2 sobre contrato do membro 1 com categoria do membro 2
+-- (o caso que derrubou a regra de linhagem da spec)
+-- RED ate a Task 5: resolve_expense_client_id filtra o contrato por owner_id
+-- (0009:990) e aborta com 42501 'Contrato inválido.' antes do insert. O payload usa
+-- expense_date, a coluna que create_expense le (0009:1089, 0009:1130) -- 'occurred_on'
+-- nao existe na RPC nem na tabela, e status e default 'pending' (0009:105) e nao e
+-- parameterizado pela RPC.
+savepoint t12;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_contract uuid; v_category uuid; v_expense uuid;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Barbearia Teste', '5521999990000')
+    returning id into v_lead;
+  v_contract := (public.convert_lead_to_client(v_lead, 'Site', 2000, current_date)
+                 ->> 'contract_id')::uuid;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  -- create_expense_category(text) e create_expense(jsonb) retornam to_jsonb(linha),
+  -- portanto a chave do identificador e 'id' (verificado em 0009:1007-1033 e 0009:1060-1145).
+  v_category := (public.create_expense_category('Hospedagem') ->> 'id')::uuid;
+  v_expense := (public.create_expense(jsonb_build_object(
+    'description', 'Hospedagem do site',
+    'amount', 60,
+    'expense_date', current_date,
+    'category_id', v_category,
+    'contract_id', v_contract
+  )) ->> 'id')::uuid;
+  if v_expense is null then
+    raise exception 'Caso 12 falhou: gasto com pai de dono diferente foi rejeitado';
+  end if;
+  if (select team_id from public.financial_expenses where id = v_expense)
+     is distinct from public.current_user_team_id() then
+    raise exception 'Caso 12 falhou: o gasto nao caiu na equipe compartilhada';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t12;
+
+-- Casos 13 a 22 (renomear equipe, guards de duplicidade na UI e o resto da bateria)
+-- são anexados nas Tasks 5 e 6.
 
 reset role;
 rollback;

@@ -3,8 +3,13 @@
 -- Aplicar SOMENTE com backup logico previo e confirmacao explicita do usuario.
 --
 -- NAO APLICAR ISOLADO: este arquivo abre `begin;` (abaixo) e o `commit;` correspondente
--- so e escrito ao final da Seção 8 (Task 6). As Seções 1 a 4, sozinhas, nunca formam uma
--- migration aplicavel em isolamento.
+-- so e escrito pela Task 6, no fim da ultima secao dela. Enquanto o commit; nao existir,
+-- nenhuma parte deste arquivo forma uma migration aplicavel em isolamento: as Seções 1 a 4
+-- deixam o isolamento em owner_id ativo enquanto team_id nao existe, e as Seções 5 a 8.5
+-- (Task 4) ja trocaram as policies por team_id enquanto os filtros owner_id = auth.uid()
+-- das RPCs de negocio so mudam na Task 5.
+-- O commit; e escrito por humano, numa unica sessao autorizada: nunca rodar partes soltas.
+-- As Secoes 1 a 4 sao idempotentes; os add/drop constraint da Seção 6.5 nao sao.
 -- O harness supabase/tests/etapa3_teams.sql termina em `rollback;`. Rodar a migration e o
 -- harness na MESMA sessao/do SQL Editor faz o `rollback;` do teste descartar a migration
 -- inteira. Sao duas execucoes (duas sessoes) separadas.
@@ -485,12 +490,532 @@ to authenticated;
 grant execute on function public.preview_team_invite(text) to anon, authenticated;
 
 -- ===========================================================================
--- Continuação contratual (Tasks 4, 5 e 6 anexam abaixo, na mesma transacao):
---   Seção 5 — team_id/updated_by nas tabelas de negocio
---   Seção 6 — backfill de equipes e owner_id
---   Seção 7 — policies de equipe substituindo as de dono
---   Seção 8 — triggers de imutabilidade (obrigatoriamente depois do backfill)
--- O commit; desta migration e escrito ao final da ultima secao: as Seções 1 a 4
--- ainda nao formam um arquivo aplicavel isoladamente (deixa o isolamento em
--- owner_id ativo enquanto team_id nao existe).
+-- Seção 5 — team_id e ultima alteração nas 16 tabelas de negocio
+-- ===========================================================================
+-- created_by NAO nasce aqui: owner_id ja e o autor da linha e uma coluna identica seria
+-- codigo morto. As duas tabelas que ja tinham created_by proprio (client_activities em
+-- 0006:194 e financial_payments em 0009:51) mantem a coluna e o check existentes.
+-- As colunas entram NULABLES de proposito: o not null so vale depois do backfill da
+-- Seção 6, senão as linhas históricas fariam o ALTER abortar.
+do $$
+declare
+  v_tbl text;
+begin
+  foreach v_tbl in array array[
+    'leads', 'lead_activities', 'lead_followups', 'lead_digital_checks',
+    'clients', 'lead_client_links', 'contracts', 'projects', 'client_activities',
+    'project_tasks', 'project_revisions',
+    'expense_categories', 'contract_installments',
+    'financial_payments', 'financial_payment_allocations', 'financial_expenses'
+  ] loop
+    execute format('alter table public.%I add column if not exists team_id uuid', v_tbl);
+    execute format('alter table public.%I add column if not exists updated_by uuid', v_tbl);
+  end loop;
+end $$;
+
+-- ===========================================================================
+-- Seção 6 — Migracao dos dados existentes: uma equipe por owner_id
+-- ===========================================================================
+-- O nome da equipe sai do perfil, senao do prefixo do e-mail, senao de um rotulo fixo.
+-- O left(..., 60) e obrigatorio: profiles.full_name nao tem cap de comprimento (0001:6)
+-- e teams.name exige char_length(btrim(name)) between 2 and 60 (Seção 2), entao um perfil
+-- antigo com nome longo estouraria o check e derrubaria a migration inteira.
+-- O select faz parte do insert porque os aliases pf/u precisam de uma clausula FROM:
+-- sem ela o bloco original nao compila (missing FROM-clause entry for table "pf").
+do $$
+declare
+  v_owner record;
+  v_team uuid;
+  v_name text;
+begin
+  for v_owner in
+    select distinct owner_id from (
+      select owner_id from public.leads
+      union all select owner_id from public.lead_activities
+      union all select owner_id from public.lead_followups
+      union all select owner_id from public.lead_digital_checks
+      union all select owner_id from public.clients
+      union all select owner_id from public.lead_client_links
+      union all select owner_id from public.contracts
+      union all select owner_id from public.projects
+      union all select owner_id from public.client_activities
+      union all select owner_id from public.project_tasks
+      union all select owner_id from public.project_revisions
+      union all select owner_id from public.expense_categories
+      union all select owner_id from public.contract_installments
+      union all select owner_id from public.financial_payments
+      union all select owner_id from public.financial_payment_allocations
+      union all select owner_id from public.financial_expenses
+    ) as owners
+    where owner_id is not null
+  loop
+    if exists (select 1 from public.team_members as m where m.user_id = v_owner.owner_id) then
+      continue;
+    end if;
+    select pg_catalog.left(
+             pg_catalog.coalesce(
+               pg_catalog.nullif(pg_catalog.btrim(pf.full_name), ''),
+               pg_catalog.split_part(pg_catalog.lower(u.email), '@', 1),
+               'Equipe'
+             ) || ' — Equipe',
+             60
+           )
+      into v_name
+      from auth.users as u
+      left join public.profiles as pf on pf.id = u.id
+      where u.id = v_owner.owner_id;
+
+    insert into public.teams (name, founder_user_id)
+      values (pg_catalog.coalesce(v_name, 'Equipe'), v_owner.owner_id)
+      returning id into v_team;
+    insert into public.team_members (team_id, user_id, role)
+      values (v_team, v_owner.owner_id, 'admin');
+  end loop;
+end $$;
+
+do $$
+declare
+  v_tbl text;
+begin
+  foreach v_tbl in array array[
+    'leads', 'lead_activities', 'lead_followups', 'lead_digital_checks',
+    'clients', 'lead_client_links', 'contracts', 'projects', 'client_activities',
+    'project_tasks', 'project_revisions',
+    'expense_categories', 'contract_installments',
+    'financial_payments', 'financial_payment_allocations', 'financial_expenses'
+  ] loop
+    execute format(
+      'update public.%I as row set team_id = m.team_id '
+      'from public.team_members as m where m.user_id = row.owner_id and row.team_id is null',
+      v_tbl
+    );
+    execute format('create index if not exists %I on public.%I using btree (team_id)',
+                   v_tbl || '_team_id_idx', v_tbl);
+  end loop;
+end $$;
+
+-- Nenhum registro de negocio pode ficar fora de uma equipe.
+do $$
+declare
+  v_tbl text;
+  v_orphans bigint;
+begin
+  foreach v_tbl in array array[
+    'leads', 'lead_activities', 'lead_followups', 'lead_digital_checks',
+    'clients', 'lead_client_links', 'contracts', 'projects', 'client_activities',
+    'project_tasks', 'project_revisions',
+    'expense_categories', 'contract_installments',
+    'financial_payments', 'financial_payment_allocations', 'financial_expenses'
+  ] loop
+    execute format('select count(*) from public.%I where team_id is null', v_tbl) into v_orphans;
+    if v_orphans > 0 then
+      raise exception 'Backfill incompleto: % rows sem team_id em public.%', v_orphans, v_tbl
+        using errcode = 'P0001';
+    end if;
+    execute format('alter table public.%I alter column team_id set not null', v_tbl);
+    execute format('alter table public.%I alter column team_id set default public.current_user_team_id()', v_tbl);
+  end loop;
+end $$;
+
+-- ===========================================================================
+-- Seção 6.5 — Integridade referencial composta passa a ser keyed por equipe
+-- ===========================================================================
+-- Ordem obrigatoria: primeiro as chaves unicas de pai em team_id, depois a FK da propria
+-- coluna de fronteira, depois o re-key das 19 FKs compostas, por ultimo a auditoria.
+-- As chaves (owner_id, ...) existentes PERMANECEM: os inserts das RPCs ainda listam
+-- owner_id e os indices historicos continuam validos.
+-- 6.5.1 Chaves únicas de pai em (team_id, ...) exigidas pelas 19 FKs.
+alter table public.leads
+  add constraint leads_team_id_id_key unique (team_id, id);
+alter table public.clients
+  add constraint clients_team_id_id_key unique (team_id, id);
+alter table public.lead_client_links
+  add constraint lead_client_links_team_id_id_key unique (team_id, id);
+alter table public.contracts
+  add constraint contracts_team_id_id_key unique (team_id, id),
+  add constraint contracts_team_client_id_key unique (team_id, client_id, id);
+alter table public.projects
+  add constraint projects_team_id_id_key unique (team_id, id),
+  add constraint projects_team_client_id_key unique (team_id, client_id, id);
+alter table public.expense_categories
+  add constraint expense_categories_team_id_id_key unique (team_id, id);
+alter table public.contract_installments
+  add constraint contract_installments_team_contract_id_key unique (team_id, contract_id, id);
+alter table public.financial_payments
+  add constraint financial_payments_team_contract_id_key unique (team_id, contract_id, id);
+
+-- 6.5.2 FK da própria coluna de fronteira: equipe com dado não é apagável.
+alter table public.leads
+  add constraint leads_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.lead_activities
+  add constraint lead_activities_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.lead_followups
+  add constraint lead_followups_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.lead_digital_checks
+  add constraint lead_digital_checks_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.clients
+  add constraint clients_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.lead_client_links
+  add constraint lead_client_links_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.contracts
+  add constraint contracts_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.projects
+  add constraint projects_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.client_activities
+  add constraint client_activities_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.project_tasks
+  add constraint project_tasks_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.project_revisions
+  add constraint project_revisions_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.expense_categories
+  add constraint expense_categories_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.contract_installments
+  add constraint contract_installments_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.financial_payments
+  add constraint financial_payments_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.financial_payment_allocations
+  add constraint financial_payment_allocations_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.financial_expenses
+  add constraint financial_expenses_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+
+-- 6.5.3 Drop das 19 FKs keyed por owner e recriação keyed por equipe.
+-- Casade igual à original em cada par (mantida de 0006/0008/0009):
+-- cascade = lead_client_links.lead_id (0006:98), client_activities.client_id (0006:197),
+--           project_tasks.project_id (0008:23), project_revisions.project_id (0008:46),
+--           contract_installments.contract_id (0009:34). Todo o resto é restrict.
+alter table public.lead_client_links
+  drop constraint lead_client_links_lead_owner_fk,
+  add constraint lead_client_links_lead_team_fk foreign key (team_id, lead_id)
+    references public.leads (team_id, id) on delete cascade;
+alter table public.lead_client_links
+  drop constraint lead_client_links_client_owner_fk,
+  add constraint lead_client_links_client_team_fk foreign key (team_id, client_id)
+    references public.clients (team_id, id) on delete restrict;
+alter table public.contracts
+  drop constraint contracts_client_owner_fk,
+  add constraint contracts_client_team_fk foreign key (team_id, client_id)
+    references public.clients (team_id, id) on delete restrict;
+alter table public.contracts
+  drop constraint contracts_source_link_owner_fk,
+  add constraint contracts_source_link_team_fk foreign key (team_id, source_link_id)
+    references public.lead_client_links (team_id, id) on delete restrict;
+alter table public.projects
+  drop constraint projects_contract_owner_fk,
+  add constraint projects_contract_team_fk foreign key (team_id, client_id, contract_id)
+    references public.contracts (team_id, client_id, id) on delete restrict;
+alter table public.projects
+  drop constraint projects_source_link_owner_fk,
+  add constraint projects_source_link_team_fk foreign key (team_id, source_link_id)
+    references public.lead_client_links (team_id, id) on delete restrict;
+alter table public.client_activities
+  drop constraint client_activities_client_owner_fk,
+  add constraint client_activities_client_team_fk foreign key (team_id, client_id)
+    references public.clients (team_id, id) on delete cascade;
+alter table public.client_activities
+  drop constraint client_activities_project_owner_fk,
+  add constraint client_activities_project_team_fk foreign key (team_id, client_id, project_id)
+    references public.projects (team_id, client_id, id) on delete restrict;
+alter table public.client_activities
+  drop constraint client_activities_contract_owner_fk,
+  add constraint client_activities_contract_team_fk foreign key (team_id, client_id, contract_id)
+    references public.contracts (team_id, client_id, id) on delete restrict;
+alter table public.project_tasks
+  drop constraint project_tasks_project_owner_fk,
+  add constraint project_tasks_project_team_fk foreign key (team_id, project_id)
+    references public.projects (team_id, id) on delete cascade;
+alter table public.project_revisions
+  drop constraint project_revisions_project_owner_fk,
+  add constraint project_revisions_project_team_fk foreign key (team_id, project_id)
+    references public.projects (team_id, id) on delete cascade;
+alter table public.contract_installments
+  drop constraint contract_installments_contract_owner_fk,
+  add constraint contract_installments_contract_team_fk foreign key (team_id, contract_id)
+    references public.contracts (team_id, id) on delete cascade;
+alter table public.financial_payments
+  drop constraint financial_payments_contract_owner_fk,
+  add constraint financial_payments_contract_team_fk foreign key (team_id, contract_id)
+    references public.contracts (team_id, id) on delete restrict;
+alter table public.financial_payments
+  drop constraint financial_payments_related_owner_fk,
+  add constraint financial_payments_related_team_fk foreign key (team_id, contract_id, related_payment_id)
+    references public.financial_payments (team_id, contract_id, id) on delete restrict;
+alter table public.financial_payment_allocations
+  drop constraint financial_payment_allocations_payment_owner_fk,
+  add constraint financial_payment_allocations_payment_team_fk foreign key (team_id, contract_id, payment_id)
+    references public.financial_payments (team_id, contract_id, id) on delete restrict;
+alter table public.financial_payment_allocations
+  drop constraint financial_payment_allocations_installment_owner_fk,
+  add constraint financial_payment_allocations_installment_team_fk foreign key (team_id, contract_id, installment_id)
+    references public.contract_installments (team_id, contract_id, id) on delete restrict;
+alter table public.financial_expenses
+  drop constraint financial_expenses_category_owner_fk,
+  add constraint financial_expenses_category_team_fk foreign key (team_id, category_id)
+    references public.expense_categories (team_id, id) on delete restrict;
+alter table public.financial_expenses
+  drop constraint financial_expenses_project_owner_fk,
+  add constraint financial_expenses_project_team_fk foreign key (team_id, project_id)
+    references public.projects (team_id, id) on delete restrict;
+alter table public.financial_expenses
+  drop constraint financial_expenses_contract_owner_fk,
+  add constraint financial_expenses_contract_team_fk foreign key (team_id, contract_id)
+    references public.contracts (team_id, id) on delete restrict;
+
+-- 6.5.4 Auditoria: nenhuma FK composta pode continuar keyed por owner_id.
+do $$
+declare
+  v_row record;
+begin
+  for v_row in
+    select con.conname, cls.relname as tablename,
+           pg_catalog.pg_get_constraintdef(con.oid) as def
+    from pg_catalog.pg_constraint as con
+      join pg_catalog.pg_class as cls on cls.oid = con.conrelid
+      join pg_catalog.pg_namespace as ns on ns.oid = cls.relnamespace
+    where ns.nspname = 'public' and con.contype = 'f'
+      and pg_catalog.pg_get_constraintdef(con.oid) ilike '%(owner_id,%'
+  loop
+    raise exception 'FK composta ainda keyed por owner: %.%', v_row.tablename, v_row.conname
+      using errcode = 'P0001';
+  end loop;
+end $$;
+
+-- ===========================================================================
+-- Seção 7 — Policies por equipe nas tabelas de negocio
+-- ===========================================================================
+-- 7.1 Audita antes de derrubar: nenhuma policy fora do padrao owner pode existir.
+-- O loop so faz DROP depois de checar a linha: policy desconhecida aborta a transacao
+-- inteira antes de qualquer destruicao. user_settings (4 policies) e profiles (2) ficam
+-- de fora por nao estarem na lista: preferencia e perfil continuam owner_id = auth.uid().
+do $$
+declare
+  v_row record;
+begin
+  for v_row in
+    select tablename, policyname, qual, with_check, cmd
+    from pg_catalog.pg_policies
+    where schemaname = 'public'
+      and tablename in (
+        'leads', 'lead_activities', 'lead_followups', 'lead_digital_checks',
+        'clients', 'lead_client_links', 'contracts', 'projects', 'client_activities',
+        'project_tasks', 'project_revisions',
+        'expense_categories', 'contract_installments',
+        'financial_payments', 'financial_payment_allocations', 'financial_expenses'
+      )
+  loop
+    if coalesce(v_row.qual, '') || coalesce(v_row.with_check, '')
+       not ilike '%owner_id%'
+       and coalesce(v_row.qual, '') || coalesce(v_row.with_check, '')
+           not ilike '%owns_lead%'
+       and coalesce(v_row.qual, '') || coalesce(v_row.with_check, '')
+           not ilike '%team_id%' then
+      raise exception 'Policy inesperada % on %: "%". Auditar manualmente antes de aplicar 0011.',
+        v_row.policyname, v_row.tablename, coalesce(v_row.qual, v_row.with_check, '')
+        using errcode = 'P0001';
+    end if;
+    execute format('drop policy %I on public.%I', v_row.policyname, v_row.tablename);
+  end loop;
+end $$;
+
+-- 7.2 Recria as policies pelo critério de equipe.
+-- A matriz de operacoes espelha os grants fisicos de cada tabela (leads e as tres tabelas
+-- filhas de lead + project_tasks tem select/insert/update/delete; project_revisions tem
+-- grant select, insert, update em 0008:58 e por isso nao ganha delete; as outras dez sao
+-- select-only para authenticated desde 0006:221-225 e 0009:156-160, porque a escrita delas
+-- so acontece dentro das RPCs security definer).
+do $$
+declare
+  v_row record;
+begin
+  for v_row in
+    select * from (values
+      ('leads', 'select,insert,update,delete'),
+      ('lead_activities', 'select,insert,update,delete'),
+      ('lead_followups', 'select,insert,update,delete'),
+      ('lead_digital_checks', 'select,insert,update,delete'),
+      ('clients', 'select'),
+      ('lead_client_links', 'select'),
+      ('contracts', 'select'),
+      ('projects', 'select'),
+      ('client_activities', 'select'),
+      ('project_tasks', 'select,insert,update,delete'),
+      ('project_revisions', 'select,insert,update'),
+      ('expense_categories', 'select'),
+      ('contract_installments', 'select'),
+      ('financial_payments', 'select'),
+      ('financial_payment_allocations', 'select'),
+      ('financial_expenses', 'select')
+    ) as t(tbl, ops)
+  loop
+    if pg_catalog.position('select' in v_row.ops) > 0 then
+      execute format(
+        'drop policy if exists %I on public.%I', v_row.tbl || '_team_select', v_row.tbl);
+      execute format(
+        'create policy %I on public.%I for select to authenticated '
+        'using (public.is_team_member(team_id))',
+        v_row.tbl || '_team_select', v_row.tbl);
+    end if;
+    if pg_catalog.position('insert' in v_row.ops) > 0 then
+      execute format(
+        'drop policy if exists %I on public.%I', v_row.tbl || '_team_insert', v_row.tbl);
+      execute format(
+        'create policy %I on public.%I for insert to authenticated '
+        'with check (public.is_team_member(team_id))',
+        v_row.tbl || '_team_insert', v_row.tbl);
+    end if;
+    if pg_catalog.position('update' in v_row.ops) > 0 then
+      execute format(
+        'drop policy if exists %I on public.%I', v_row.tbl || '_team_update', v_row.tbl);
+      execute format(
+        'create policy %I on public.%I for update to authenticated '
+        'using (public.is_team_member(team_id)) '
+        'with check (public.is_team_member(team_id))',
+        v_row.tbl || '_team_update', v_row.tbl);
+    end if;
+    if pg_catalog.position('delete' in v_row.ops) > 0 then
+      execute format(
+        'drop policy if exists %I on public.%I', v_row.tbl || '_team_delete', v_row.tbl);
+      execute format(
+        'create policy %I on public.%I for delete to authenticated '
+        'using (public.is_team_member(team_id))',
+        v_row.tbl || '_team_delete', v_row.tbl);
+    end if;
+  end loop;
+end $$;
+
+-- 7.3 `public.owns_lead` deixa de ser porta de entrada: revogar execução.
+-- A função nasce em 0002:85 e e chamada apenas por 15 policies das tabelas filhas de lead
+-- (0002:127-244), todas derrubadas em 7.1; nenhuma RPC e nenhum codigo em src/ a chama
+-- (grep owns_lead so casa em 0002). Sem a revogacao ela continuaria executavel por
+-- authenticated (grant em 0002:101) sem nenhuma politica dependendo dela.
+revoke all on function public.owns_lead(uuid) from public, anon, authenticated;
+
+-- ===========================================================================
+-- Seção 8 — Carimbo de equipe, última alteração e imutabilidade
+-- ===========================================================================
+-- Os nomes tem prefixo ordinal porque o PostgreSQL dispara triggers BEFORE do mesmo momento
+-- em ordem alfabetica: o carimbo precisa rodar antes de qualquer validacao que dependa de
+-- team_id (leads_enforce_next_contact_update, guard_converted_lead_financials,
+-- project_tasks_lock_mutations). "00"/"01" precedem qualquer letra.
+-- Esta secao vem DEPOIS do backfill da Seção 6 de proposito: o guard bloquearia o proprio
+-- update de team_id se ja existisse.
+create or replace function public.stamp_team_columns()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.team_id is null then
+    new.team_id := public.current_user_team_id();
+  end if;
+  new.updated_by := auth.uid();
+  return new;
+end;
+$$;
+
+create or replace function public.guard_team_immutable()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+begin
+  if new.team_id is distinct from old.team_id then
+    raise exception 'Equipe não pode ser alterada.' using errcode = '42501';
+  end if;
+  if new.owner_id is distinct from old.owner_id then
+    raise exception 'O autor da linha não pode ser alterado.' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+-- Revogadas de public e anon, depois devolvidas a authenticated de forma explicita. O
+-- grant nao abre superficie: funcao de trigger tem retorno `trigger` e o PL/pgSQL recusa
+-- chamada fora do dispatch ("trigger functions can only be called as trigger"), entao
+-- ninguém consegue invocar stamp/guard por SQL. Reforcar o grant e o unico jeito de
+-- garantir que o disparo funciona independentemente do executor checar ou nao EXECUTE no
+-- dispatch de trigger -- a bateria (casos 8, 10 e 12) abortaria com 42501 se ele checasse,
+-- e o SQL Editor remoto da Task 16 e a unica execucao real deste arquivo.
+revoke all on function public.stamp_team_columns() from public, anon;
+revoke all on function public.guard_team_immutable() from public, anon;
+grant execute on function public.stamp_team_columns() to authenticated;
+grant execute on function public.guard_team_immutable() to authenticated;
+
+do $$
+declare
+  v_tbl text;
+begin
+  foreach v_tbl in array array[
+    'leads', 'lead_activities', 'lead_followups', 'lead_digital_checks',
+    'clients', 'lead_client_links', 'contracts', 'projects', 'client_activities',
+    'project_tasks', 'project_revisions',
+    'expense_categories', 'contract_installments',
+    'financial_payments', 'financial_payment_allocations', 'financial_expenses'
+  ] loop
+    execute format('drop trigger if exists %I on public.%I', v_tbl || '_00_stamp_team', v_tbl);
+    execute format(
+      'create trigger %I before insert or update on public.%I '
+      'for each row execute function public.stamp_team_columns()',
+      v_tbl || '_00_stamp_team', v_tbl);
+    execute format('drop trigger if exists %I on public.%I', v_tbl || '_01_guard_team', v_tbl);
+    execute format(
+      'create trigger %I before update on public.%I '
+      'for each row execute function public.guard_team_immutable()',
+      v_tbl || '_01_guard_team', v_tbl);
+  end loop;
+end $$;
+
+-- ===========================================================================
+-- Seção 8.5 — Indices de consulta por equipe (espelhos dos indices de dono)
+-- ===========================================================================
+-- Colunas verificadas nas migrations de origem: financial_expenses.expense_date (0009:101),
+-- financial_payments.received_at (0009:48), expense_categories.archived_at (0009:8 e usado
+-- no filtro de 0009:1120), leads.next_contact_at (0002:69), lead_followups.due_at (0002:203),
+-- client_activities.created_at (espelho de client_activities_client_idx em 0006:205).
+create index if not exists leads_team_status_idx on public.leads (team_id, status);
+create index if not exists leads_team_created_idx on public.leads (team_id, created_at desc);
+create index if not exists leads_team_next_contact_idx on public.leads (team_id, next_contact_at);
+create index if not exists lead_activities_team_lead_idx on public.lead_activities (team_id, lead_id, created_at desc);
+create index if not exists lead_followups_team_lead_idx on public.lead_followups (team_id, lead_id);
+create index if not exists lead_followups_team_due_idx on public.lead_followups (team_id, status, due_at);
+create index if not exists clients_team_name_idx on public.clients (team_id, pg_catalog.lower(name));
+create index if not exists contracts_team_client_idx on public.contracts (team_id, client_id);
+create index if not exists contracts_team_status_idx on public.contracts (team_id, status);
+create index if not exists projects_team_client_idx on public.projects (team_id, client_id);
+create index if not exists projects_team_status_idx on public.projects (team_id, status);
+create index if not exists project_tasks_team_project_idx on public.project_tasks (team_id, project_id);
+create index if not exists client_activities_team_client_idx on public.client_activities (team_id, client_id, created_at desc);
+create index if not exists financial_expenses_team_date_idx on public.financial_expenses (team_id, expense_date);
+create index if not exists financial_payments_team_date_idx on public.financial_payments (team_id, received_at desc);
+create index if not exists expense_categories_team_active_idx on public.expense_categories (team_id, lower(name)) where archived_at is null;
+
+-- ===========================================================================
+-- Continuação contratual (Tasks 5 e 6 anexam abaixo, na mesma transacao):
+--   Seção 9 — RPCs de negocio reescritas de owner_id = auth.uid() para o criterio
+--             de equipe (Task 5). Sem ela, casos 10 e 12 do harness continuam RED:
+--             convert_lead_to_client filtra o lead por owner_id (0006:277) e
+--             resolve_expense_client_id filtra o contrato por owner_id (0009:990).
+--   Seção 10 — documentacao/gates finais e o commit; desta migration (Task 6).
+-- O commit; desta migration NAO existe ainda: sem ele o arquivo nao e aplicavel em
+-- isolamento, e as Seções 5 a 8.5 ja trocaram as policies por team_id -- aplicar agora e
+-- sair da sessao sem commit; faria o rollback desfazer tudo (comportamento esperado).
+-- As Secoes 1 a 4 sao idempotentes (if not exists / create or replace); os
+-- add constraint e drop constraint da Seção 6.5 NAO sao: a aplicacao e de uso unico.
 -- ===========================================================================
