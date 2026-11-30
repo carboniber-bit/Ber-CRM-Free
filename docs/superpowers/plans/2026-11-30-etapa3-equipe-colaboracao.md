@@ -1,0 +1,6961 @@
+# WP4 — Equipe e Colaboração: Plano de Implementação
+
+> **For agentic workers:** REQUIRED SUB-SKILL: use `superpowers:subagent-driven-development` (recommended) ou `superpowers:executing-plans` para implementar este plano task a task. Os passos usam checkboxes (`- [ ]`) para acompanhamento.
+
+**Goal:** Transformar o Ber CRM de um CRM de usuário único em um CRM compartilhado por uma equipe, mantendo isolamento total entre equipes diferentes.
+
+**Architecture:** A fronteira de acesso deixa de ser `owner_id = auth.uid()` e passa a ser `team_id` validado por `public.team_members` através de funções `security definer` (`current_user_team_id()` / `is_team_member()`). `owner_id` continua sendo o autor da linha (default `auth.uid()`), e as 19 FKs compostas `(owner_id, …)` do esquema são **re-keyadas para `(team_id, …)`** para que um membro possa derivar dados de registros criados por outro. `updated_by` registra a última alteração. `user_settings` e `profiles` continuam pessoais. Convites são por e-mail com token de uso único armazenado apenas como hash, e a duplicidade de identificadores dentro da equipe é bloqueada por trigger com índice único condicional.
+
+**Tech Stack:** React 19.3.1 + TypeScript + Vite + Tailwind v4 + React Router 7 + `@supabase/supabase-js` (somente anon key) + Vitest 5 + @testing-library/react 16 + jsdom + oxlint; PostgreSQL/RLS do Supabase Free.
+
+**Spec:** `docs/superpowers/specs/2026-11-30-etapa3-equipe-colaboracao-design.md` (aprovada em 2026-11-30)
+
+## Global Constraints
+
+Cada task exige implicitamente esta seção inteira.
+
+- **Sem Service Role Key.** Somente `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` no frontend. Nenhuma RPC deste plano pode exigir backend, Edge Function ou chave privilegiada.
+- **Sem Docker.** A máquina do usuário não suporta Docker. Testes SQL são executados no Supabase remoto (SQL Editor / `supabase db push`) mediante autorização explícita, nunca em container local.
+- **Somente planos gratuitos.** Sem billing, serviços pagos, trials ou APIs pagas. Sem envio automático de e-mail/WhatsApp: o convite gera **rascunho de e-mail manual** (`mailto:`/copiar) com link.
+- **RLS obrigatória e isolamento entre equipes.** Toda tabela nova tem `alter table ... enable row level security` + `revoke ... from anon` e policies `to authenticated`. Nenhuma query autenticada pode retornar linha de outra equipe.
+- **Não migrar para Next.js/NestJS nem substituir o Supabase.**
+- **UI em pt-BR**, identidade visual existente (primária verde + Montserrat/Roboto; acentos azul/lima/rosa).
+- **Sem dados fictícios e sem promessas falsas.** Não inventar nomes de equipe, membros ou e-mails; não afirmar que algo foi testado se não foi executado; não declarar concluído com falhas críticas abertas.
+- **Integridade financeira:** valores monetários permanecem `numeric(14,2)`; nada de valores estimados como receita.
+- **Operações destrutivas** (drop de policy/column/constraint, `set not null`, backfill) só em transação com backup lógico prévio e confirmação explícita do usuário.
+- **Commits:** trabalhar direto em `main` (sem worktree/branch). **Nenhum `git push`, publish ou deploy sem autorização explícita.** Commits locais de checkpoint só quando a task manda e o usuário autorizou.
+- **Numeração de migrations:** WP4 = `0011_etapa3_teams.sql`. Settings/backup viram `0012`, segurança/auditoria vira `0013`/`0014` (Task 2 trata dos documentos).
+- **Testes:** TDD (RED → GREEN) em todo código de produção; gate de cada task = `npm test`, `npm run build`, `npm run lint` verdes.
+
+---
+
+## Pré-condição de execução (bloqueio real)
+
+O WP3 (Relatórios) ainda está **sem commit** no workspace. O WP4 edita arquivos que o WP3 deixou modificados/não rastreados:
+
+- `src/lib/csv.ts`, `src/lib/csv.test.ts`
+- `src/lib/reports.ts`, `src/services/reportService.ts`, `src/types/report.ts`
+- `src/routes/AppRoutes.tsx`, `src/pages/DashboardPage.tsx`
+- `supabase/migrations/0010_etapa3_reports.sql`, `supabase/tests/etapa3_reports.sql`
+
+- [ ] Antes da **Task 1**, confirmar com o usuário o commit do WP3 (`git status --short` limpo ou apenas docs pendentes) e que o `0010` já foi aplicado no remoto (`select count(*) from pg_proc where proname like 'get_report_%'`). Sem isso, o diff do WP4 fica inseparável do WP3 e o gate de revisão perde valor.
+
+---
+
+## Amendment de escopo declarado (não implementado neste plano)
+
+A spec lista "filtro opcional por responsável/autor nas visões de relatório". **Filtro de autor nos relatórios agregados fica fora deste WP**, com motivo verificado:
+
+- As 6 RPCs de `0010_etapa3_reports.sql` agregam na server-side sem parâmetro de autor, e o `report_*` `security_invoker` não lê GUC de sessão.
+- Adicionar `p_author uuid` obrigaria **recriar 8 functions (~1.450 linhas de corpo: `0010:393-1836`)** — `create or replace` não muda lista de argumentos. Isso incharia o WP4 e colocaria em risco um pacote já aprovado.
+
+Entregues aqui, que cobrem a intenção no plano gratuito:
+
+1. Rótulo **"Cadastrado por"** (autor) e **"Última alteração por"** nas listas e fichas de Leads
+   (Task 12), Clientes (Task 13) e Projetos/Despesas (Task 14).
+2. Filtro por autor na lista de Leads (Task 12 — `.eq('owner_id', …)` no frontend — RLS-safe). Nas demais
+   listas o autor é exibido sem filtro próprio: os módulos ainda não têm barra de filtros por autor e
+   adicionar quatro seria escopo sem pedido.
+3. Coluna `criado_por` no CSV de exportação de leads (Task 15).
+
+- [ ] Comunicar essa decisão ao usuário no relatório final da Task 16, para re-planejamento no WP de Configurações/Relatórios.
+
+---
+
+## Regra central: `team_id` é a fronteira e as FKs compostas mudam para `team_id`
+
+O esquema atual amarra cada linha filha ao pai pelo par `(owner_id, …)`. Inventário completo (19
+constraints, obtido por `grep -A2 "foreign key (owner_id" supabase/migrations/*.sql`):
+
+| # | Constraint | Origem | Alvo |
+| --- | --- | --- | --- |
+| 1 | `lead_client_links_lead_owner_fk` | `0006:97` | `leads (owner_id, id)` cascade |
+| 2 | `lead_client_links_client_owner_fk` | `0006:99` | `clients (owner_id, id)` restrict |
+| 3 | `contracts_client_owner_fk` | `0006:130` | `clients (owner_id, id)` restrict |
+| 4 | `contracts_source_link_owner_fk` | `0006:132` | `lead_client_links (owner_id, id)` restrict |
+| 5 | `projects_contract_owner_fk` | `0006:171` | `contracts (owner_id, client_id, id)` restrict |
+| 6 | `projects_source_link_owner_fk` | `0006:173` | `lead_client_links (owner_id, id)` restrict |
+| 7 | `client_activities_client_owner_fk` | `0006:196` | `clients (owner_id, id)` cascade |
+| 8 | `client_activities_project_owner_fk` | `0006:198` | `projects (owner_id, client_id, id)` restrict |
+| 9 | `client_activities_contract_owner_fk` | `0006:200` | `contracts (owner_id, client_id, id)` restrict |
+| 10 | `project_tasks_project_owner_fk` | `0008:22` | `projects (owner_id, id)` cascade |
+| 11 | `project_revisions_project_owner_fk` | `0008:45` | `projects (owner_id, id)` cascade |
+| 12 | `contract_installments_contract_owner_fk` | `0009:33` | `contracts (owner_id, id)` cascade |
+| 13 | `financial_payments_contract_owner_fk` | `0009:54` | `contracts (owner_id, id)` restrict |
+| 14 | `financial_payments_related_owner_fk` | `0009:56` | `financial_payments (owner_id, contract_id, id)` restrict |
+| 15 | `financial_payment_allocations_payment_owner_fk` | `0009:84` | `financial_payments (owner_id, contract_id, id)` restrict |
+| 16 | `financial_payment_allocations_installment_owner_fk` | `0009:86` | `contract_installments (owner_id, contract_id, id)` restrict |
+| 17 | `financial_expenses_category_owner_fk` | `0009:112` | `expense_categories (owner_id, id)` restrict |
+| 18 | `financial_expenses_project_owner_fk` | `0009:114` | `projects (owner_id, id)` restrict |
+| 19 | `financial_expenses_contract_owner_fk` | `0009:116` | `contracts (owner_id, id)` restrict |
+
+**Por que a "regra de linhagem" da spec é impossível.** `public.financial_expenses` referencia
+**três** pais ao mesmo tempo (`expense_categories`, `projects`, `contracts`) por `(owner_id, …)`.
+Se o irmão cria uma categoria (dono = ele) e lança um gasto no meu contrato (dono = eu), não existe
+valor de `owner_id` que satisfaça as três FKs simultaneamente. Qualquer regra do tipo "o filho
+herda o dono do pai" se rompe no instante em que a equipe tem dois autores. A correção adotada, e
+que este plano implementa, é **mover a integridade referencial composta para `team_id`**.
+
+| Campo | Regra | Motivo |
+| --- | --- | --- |
+| `team_id` | Fronteira de acesso **e** chave das FKs compostas. Default `public.current_user_team_id()`; em RPC definer, `v_team := public.current_user_team_id()`. Imutável. | Único critério das policies e da integridade entre membros. |
+| `owner_id` | Continua o autor da linha (`default auth.uid()`), sem reescrita de dados. | Preserva histórico, índices `(owner_id,…)` e a semântica das telas existentes. |
+| `updated_by` | Autor da última alteração, carimbado por trigger. | Responde "quem mexeu por último". |
+| `created_by` | **Não criado** — seria cópia exata de `owner_id`. `client_activities.created_by` e `financial_payments.created_by` já existem e permanecem. | Evita coluna morta. |
+
+Consequências operacionais (todas verificáveis):
+
+1. Em cada RPC, `v_owner uuid := auth.uid()` **permanece** para os `insert`s; o que muda são os
+   103 predicados `owner_id = v_owner` → `team_id = v_team`, o guard de equipe ativa e a chave do
+   advisory lock (`v_owner` → `v_team`), para não serializar a equipe inteira por autor.
+2. A UI mostra **`owner_id`** como "Cadastrado por" e **`updated_by`** como "Última alteração por",
+   ambos resolvidos pelo mapa de membros (`teamMemberName`). O rótulo "Responsável" já existe e aponta
+   para `responsible_name` (a pessoa de contato no estabelecimento), por isso a autoria usa outro nome.
+3. `team_id` tem FK `references public.teams (id) on delete restrict`: uma equipe com dados não é
+   apagável, o que elimina o risco de exclusão em cascata pelo founder.
+4. Consequência documental do item 3 + do `on delete cascade` de `owner_id`: **não existe rotina de
+   exclusão de conta de membro no MVP**. Remover alguém do time é item do WP de Segurança, nunca
+   feito pelo painel.
+
+---
+
+## Estrutura de arquivos
+
+| Arquivo | Ação | Responsabilidade |
+| --- | --- | --- |
+| `supabase/migrations/0011_etapa3_teams.sql` | Criar | Núcleo de equipe, `team_id`/autoria nas 16 tabelas, policies, RPCs de equipe/convite, reescrita das RPCs de negócio, normalização e bloqueio de duplicidade. |
+| `supabase/tests/etapa3_teams.sql` | Criar | Harness SQL de RLS multiusuário (2 membros + 1 forasteiro + 1 dono de outra equipe). |
+| `src/types/team.ts` | Criar | Tipos `Team`, `TeamMember`, `TeamInvite`, `TeamSnapshot`, `CreatedTeamInvite`, `InvitePreview`, `LeadConflict` e constantes. |
+| `src/lib/teams.ts` | Criar | Helpers puros: URL do convite, rótulos, expiração, mapeamento autor→nome, rascunho de e-mail. |
+| `src/lib/teams.test.ts` | Criar | Testes unitários dos helpers. |
+| `src/lib/duplicate-checks.ts` | Criar | Tradução do erro estruturado do trigger em mensagem pt-BR + classificação. |
+| `src/lib/duplicate-checks.test.ts` | Criar | Testes unitários do parser/mensagens. |
+| `src/services/teamService.ts` | Criar | Chamadas RPC de equipe/convites + `findLeadConflict`. |
+| `src/services/teamService.test.ts` | Criar | Testes com `vi.hoisted` de `requireSupabase`/`rpc`. |
+| `src/components/teams/TeamProvider.tsx` | Criar | Carrega snapshot por sessão, expõe o `TeamContextValue` (`snapshot`, `team`, `members`, `invites`, `loading`, `error`, `refresh`). |
+| `src/components/teams/teamContext.ts` | Criar | Contexto React (mesmo padrão de `components/auth/authContext.ts`). |
+| `src/hooks/useTeamContext.ts` | Criar | Hook que lança fora do provider (padrão `useAuth.ts`). |
+| `src/components/teams/TeamNotice.tsx` | Criar | Banner global quando a conta autenticada ainda não tem equipe. |
+| `src/pages/TeamPage.tsx` | Criar | Rota `/equipe`: estado da equipe, membros, convites, criação de equipe. |
+| `src/pages/TeamInvitationPage.tsx` | Criar | Rota pública `/convite/:token`: preview + aceite. |
+| `src/pages/SignupPage.tsx` | Criar | Rota `/criar-conta` (hoje não existe cadastro) com `?email=&invite=`. |
+| `src/services/authService.ts` | Modificar | `signUp(email, password, fullName)` e tradução dos erros de e-mail/senha já usados pelo convite. |
+| `src/pages/LoginPage.tsx` | Modificar | Suporte a `?next=` validado para voltar ao convite após entrar. |
+| `src/routes/AppRoutes.tsx` | Modificar | Rotas `/equipe`, `/convite/:token`, `/criar-conta`. |
+| `src/main.tsx` | Modificar | `TeamProvider` entre `AuthProvider` e `ToastProvider`. |
+| `src/layouts/AppLayout.tsx` | Modificar | Item de navegação **Equipe** + `TeamNotice` abaixo do header. |
+| `src/types/lead.ts` | Modificar | `team_id`/`updated_by` **opcionais** em `Lead` e `ownerId` em `LeadFilters`; `owner_id` passa a ser exibido como "Cadastrado por". |
+| `src/services/leadService.ts` | Modificar | Tradução do erro de duplicidade (`throwLeadError`) e filtro `ownerId` em `listLeads`. |
+| `src/components/leads/*` | Modificar | Aviso de duplicidade de equipe no formulário e select "Cadastrado por" na barra de filtros. |
+| `src/pages/LeadDetailPage.tsx` | Modificar | Linhas "Cadastrado por" / "Última alteração por" na ficha (Task 12). |
+| `src/types/client.ts`, `src/types/project.ts`, `src/types/finance.ts` | Modificar | `team_id`/`updated_by` **opcionais** nos tipos de leitura (Tasks 13-14). |
+| `src/pages/ClientsPage.tsx`, `src/pages/ClientDetailPage.tsx` | Modificar | Autor no card da lista e na ficha de clientes (Task 13). |
+| `src/pages/ProjectsPage.tsx`, `src/pages/ProjectDetailPage.tsx` | Modificar | Coluna "Cadastrado por" na Lista e par de linhas na ficha (Task 14). Vista em cards/Kanban fica sem autor — decisão registrada na Task 14. |
+| `src/pages/FinancePage.tsx`, `src/components/clients/ClientFinancePanel.tsx`, `src/components/finance/ExpensePanel.tsx` | Modificar | "· por <autor>" em cada despesa (Task 14). |
+| `src/pages/DashboardPage.tsx` | **Sem alteração** | Coberto pela migration: o dashboard lê pelas mesmas tabelas sob RLS e, com `0011`, passa a agregar a equipe inteira sozinho. Nenhum widget novo de "atividade do time" entra neste WP (a spec cita a intenção, mas sem pedido concreto). |
+| `src/lib/reports.ts`, `src/services/reportService.ts` | **Sem alteração** | Filtro de autor nos relatórios agregados fica fora do WP — ver *Amendment de escopo declarado*. |
+| `src/test/teamFixtures.ts` | Criar | Fixture compartilhado de `TeamContextValue` para os testes de UI das Tasks 12-14. |
+| `src/lib/csv.ts` | Modificar | Coluna final `criado_por` (export) mantendo import tolerante. |
+| `src/pages/SettingsPage.tsx` | Modificar | Card-resumo de equipe com link para `/equipe`. |
+| `README.md` | Modificar | Nova seção **Equipe e colaboração** + ajustes em `### Segurança`, `## Estrutura do projeto` e `## Roadmap por etapas`. Verificado: o repositório **não** tem `docs/supabase-schema.md` nem `docs/TEST-PLAN.md` (em `docs/` só existem `superpowers/plans` e `superpowers/specs`); o documento de schema continua sendo a própria migration comentada, e o plano de teste manual vive no README. |
+| `docs/superpowers/plans/2026-11-26-etapa3-configuracoes-backup.md` | Modificar | Renumerar `0011/0012/0013` → `0012/0013/0014`. |
+| `docs/superpowers/plans/2026-11-26-etapa3-seguranca-finalizacao.md` | Modificar | Renumerar + nota de impacto do WP4. |
+| `docs/superpowers/specs/2026-11-26-etapa3-finalizacao-design.md` | Modificar | Nota de impacto do WP4. |
+
+---
+
+### Task 1: Fundação de contratos de equipe (tipos + helpers puros)
+
+**Files:**
+- Create: `src/types/team.ts`
+- Create: `src/lib/teams.ts`
+- Test: `src/lib/teams.test.ts`
+
+**Interfaces:**
+- Consumes: nada (folha).
+- Produces: `Team`, `TeamMember`, `TeamInvite`, `TeamInviteStatus`, `TeamSnapshot`, `CreatedTeamInvite`, `InvitePreview`, `LeadConflict`, `TeamRole`, `TEAM_INVITE_STATUS_LABELS`, `TEAM_INVITE_TTL_DAYS`, `UNKNOWN_AUTHOR_LABEL`, `teamInviteUrl`, `isTeamSnapshotReady`, `teamMemberName`, `isInviteExpired`, `inviteDisplayStatus`, `buildInviteEmailDraft`, `formatInviteExpiry`. As Tasks 7, 8, 9, 10, 11 consomem estes nomes exatos.
+
+- [ ] **Step 1: Escrever o teste que falha**
+
+Criar `src/lib/teams.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest'
+import {
+  buildInviteEmailDraft,
+  isInviteExpired,
+  isTeamSnapshotReady,
+  teamInviteUrl,
+  teamMemberName,
+  UNKNOWN_AUTHOR_LABEL,
+} from './teams'
+import type { TeamMember, TeamSnapshot } from '../types/team'
+
+const member: TeamMember = {
+  user_id: '11111111-1111-4111-8111-111111111111',
+  email: 'eu@ber.dev',
+  full_name: 'Bernardo',
+  role: 'admin',
+  joined_at: '2026-11-30T12:00:00Z',
+}
+
+const snapshot: TeamSnapshot = {
+  team: {
+    id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    name: 'Ber Studio',
+    founder_user_id: member.user_id,
+    created_at: '2026-11-30T12:00:00Z',
+    updated_at: '2026-11-30T12:00:00Z',
+  },
+  members: [member],
+  invites: [],
+  generated_at: '2026-11-30T12:00:00Z',
+}
+
+describe('teams helpers', () => {
+  it('monta a URL do convite a partir da origem e do token', () => {
+    expect(teamInviteUrl('https://ber-crm.vercel.app/', 'ab12')).toBe(
+      'https://ber-crm.vercel.app/convite/ab12',
+    )
+  })
+
+  it('considera o snapshot pronto apenas com equipe carregada', () => {
+    expect(isTeamSnapshotReady(snapshot)).toBe(true)
+    expect(isTeamSnapshotReady(null)).toBe(false)
+    expect(isTeamSnapshotReady({ ...snapshot, team: null })).toBe(false)
+  })
+
+  it('resolve o nome do responsável e usa rótulo honesto para autor desconhecido', () => {
+    expect(teamMemberName([member], member.user_id)).toBe('Bernardo')
+    expect(teamMemberName([member], null)).toBe(UNKNOWN_AUTHOR_LABEL)
+    expect(teamMemberName([member], '99999999-9999-4999-8999-999999999999')).toBe(
+      UNKNOWN_AUTHOR_LABEL,
+    )
+  })
+
+  it('trata convite expirado pela data, não pelo status', () => {
+    const invite = {
+      id: 'i1',
+      email: 'irmao@ber.dev',
+      role: 'admin' as const,
+      status: 'pending' as const,
+      created_at: '2026-11-20T12:00:00Z',
+      accepted_at: null,
+      invited_by_name: 'Bernardo',
+      expires_at: '2026-11-27T12:00:00Z',
+    }
+    expect(isInviteExpired(invite, '2026-11-30T00:00:00Z')).toBe(true)
+    expect(isInviteExpired({ ...invite, expires_at: '2026-12-05T12:00:00Z' }, '2026-11-30T00:00:00Z')).toBe(false)
+  })
+
+  it('gera rascunho de convite com link e sem prometer envio automático', () => {
+    const draft = buildInviteEmailDraft({
+      teamName: 'Ber Studio',
+      inviterName: 'Bernardo',
+      inviteeEmail: 'irmao@ber.dev',
+      url: 'https://ber-crm.vercel.app/convite/ab12',
+    })
+    expect(draft.subject).toContain('Ber Studio')
+    expect(draft.body).toContain('https://ber-crm.vercel.app/convite/ab12')
+    expect(draft.body).toContain('irmao@ber.dev')
+    expect(draft.body).not.toMatch(/envi(a|ado) automaticamente/)
+  })
+})
+```
+
+- [ ] **Step 2: Rodar o teste e confirmar a falha correta**
+
+Run: `npm test src/lib/teams.test.ts`
+Expected: FAIL — `Failed to resolve import "./teams"` (nem `src/lib/teams.ts` nem `src/types/team.ts`
+existem nesta iteração; a mensagem pode nomear `../types/team` em vez de `./teams`, o importante é que a
+falha seja de módulo ausente e não de asserção).
+
+- [ ] **Step 3: Criar os tipos**
+
+Criar `src/types/team.ts`:
+
+```ts
+export type TeamRole = 'admin'
+
+export type TeamInviteStatus = 'pending' | 'accepted' | 'revoked' | 'expired'
+
+export interface Team {
+  id: string
+  name: string
+  founder_user_id: string
+  created_at: string
+  updated_at: string
+}
+
+export interface TeamMember {
+  user_id: string
+  email: string | null
+  full_name: string | null
+  role: TeamRole
+  joined_at: string
+}
+
+export interface TeamInvite {
+  id: string
+  email: string
+  role: TeamRole
+  status: TeamInviteStatus
+  created_at: string
+  accepted_at: string | null
+  invited_by_name: string | null
+  expires_at: string
+}
+
+export interface TeamSnapshot {
+  team: Team | null
+  members: TeamMember[]
+  invites: TeamInvite[]
+  generated_at: string
+}
+
+export interface CreatedTeamInvite {
+  invite_id: string
+  token: string
+  email: string
+  expires_at: string
+}
+
+export interface InvitePreview {
+  team_name: string
+  invited_by_name: string | null
+  email: string
+  status: TeamInviteStatus
+  expires_at: string
+  is_mine: boolean
+}
+
+export interface LeadConflict {
+  field: 'phone' | 'email' | 'instagram'
+  lead_id: string
+  lead_name: string
+  status: string
+  owner_id: string | null
+  owner_name: string | null
+}
+
+export const TEAM_INVITE_STATUS_LABELS: Record<TeamInviteStatus, string> = {
+  pending: 'Pendente',
+  accepted: 'Aceito',
+  revoked: 'Revogado',
+  expired: 'Expirado',
+}
+
+export const TEAM_INVITE_TTL_DAYS = 7
+```
+
+- [ ] **Step 4: Implementar os helpers**
+
+Criar `src/lib/teams.ts`:
+
+```ts
+import {
+  TEAM_INVITE_TTL_DAYS,
+  type InvitePreview,
+  type TeamInvite,
+  type TeamMember,
+  type TeamSnapshot,
+} from '../types/team'
+
+export const UNKNOWN_AUTHOR_LABEL = 'Autor anterior'
+
+export function teamInviteUrl(baseUrl: string, token: string): string {
+  return `${baseUrl.replace(/\/+$/, '')}/convite/${encodeURIComponent(token)}`
+}
+
+export function isTeamSnapshotReady(snapshot: TeamSnapshot | null): boolean {
+  return Boolean(snapshot?.team)
+}
+
+export function teamMemberName(members: TeamMember[], userId: string | null | undefined): string {
+  if (!userId) return UNKNOWN_AUTHOR_LABEL
+  const match = members.find((member) => member.user_id === userId)
+  return match?.full_name ?? match?.email ?? UNKNOWN_AUTHOR_LABEL
+}
+
+export function isInviteExpired(invite: Pick<TeamInvite, 'expires_at'>, nowIso: string): boolean {
+  return new Date(invite.expires_at).getTime() <= new Date(nowIso).getTime()
+}
+
+export function inviteDisplayStatus(
+  invite: Pick<TeamInvite, 'status' | 'expires_at'>,
+  nowIso: string,
+): InvitePreview['status'] {
+  if (invite.status === 'pending' && isInviteExpired(invite, nowIso)) return 'expired'
+  return invite.status
+}
+
+export function formatInviteExpiry(iso: string): string {
+  return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(
+    new Date(iso),
+  )
+}
+
+export function buildInviteEmailDraft(input: {
+  teamName: string
+  inviterName: string | null
+  inviteeEmail: string
+  url: string
+}): { subject: string; body: string } {
+  const who = input.inviterName?.trim() || 'Um administrador'
+  return {
+    subject: `Convite para a equipe ${input.teamName} no Ber CRM`,
+    body: [
+      `Olá!`,
+      ``,
+      `${who} convidou ${input.inviteeEmail} para participar da equipe "${input.teamName}" no Ber CRM.`,
+      `Abra o link abaixo, crie sua conta (ou entre) e aceite o convite:`,
+      ``,
+      input.url,
+      ``,
+      `O convite expira em ${TEAM_INVITE_TTL_DAYS} dias e só pode ser usado uma vez.`,
+      `O convite é enviado manualmente por quem administra a equipe — o sistema não envia e-mails.`,
+    ].join('\n'),
+  }
+}
+```
+
+- [ ] **Step 5: Rodar o teste e o gate da task**
+
+Run: `npm test src/lib/teams.test.ts` → Expected: PASS (5 testes).
+Run: `npm test` → Expected: suíte completa verde (inclusive WP3).
+Run: `npm run build && npm run lint` → Expected: exit 0, zero erros.
+
+- [ ] **Step 6: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
+
+```bash
+git add src/types/team.ts src/lib/teams.ts src/lib/teams.test.ts
+git commit -m "feat: adicionar tipos e helpers de equipe"
+```
+
+---
+
+### Task 2: Re-numeração das migrations nos planos e specs posteriores
+
+**Files:**
+- Modify: `docs/superpowers/plans/2026-11-26-etapa3-configuracoes-backup.md`
+- Modify: `docs/superpowers/plans/2026-11-26-etapa3-seguranca-finalizacao.md`
+- Modify: `docs/superpowers/specs/2026-11-26-etapa3-finalizacao-design.md`
+
+**Interfaces:**
+- Consumes: numeração decidida na spec (`0011` = equipe, `0012` = settings/backup, `0013` = auditoria, `0014` = hardening final).
+- Produces: nenhum contrato de código; desbloqueia a Task 3 ao reservar `0011_etapa3_teams.sql` sem colisão documental.
+
+- [ ] **Step 1: Medir a superfície antes de editar**
+
+```bash
+grep -rno "001[123][^\` )]*" docs/superpowers/plans docs/superpowers/specs | sort | uniq -c | sort -rn | head -30
+```
+Expected: as três listas de `0011`, `0012`, `0013` aparecem apenas nos dois planos + spec de finalização. Se aparecer em outro lugar, incluir o arquivo na renumeração e anotar no relatório.
+
+- [ ] **Step 2: Aplicar a renumeração (incrementar em 1, do maior para o menor)**
+
+```bash
+cd docs/superpowers
+sed -i 's/0013_etapa3/0014_etapa3/g; s/0012_etapa3/0013_etapa3/g; s/0011_etapa3/0012_etapa3/g' \
+  plans/2026-11-26-etapa3-configuracoes-backup.md \
+  plans/2026-11-26-etapa3-seguranca-finalizacao.md \
+  specs/2026-11-26-etapa3-finalizacao-design.md
+cd ../..
+```
+Ordem obrigatória (0013→0014 antes de 0012→0013 antes de 0011→0012) para não colapsar numerações.
+
+- [ ] **Step 3: Verificar a ausência de resíduos**
+
+```bash
+grep -rn "0011_etapa3_settings\|0011_etapa3_backup\|0012_etapa3_security\|0013_etapa3_security" docs | wc -l
+```
+Expected: `0`.
+
+- [ ] **Step 4: Registrar o impacto do WP4 nos dois planos**
+
+Acrescentar no fim do bloco de preâmbulo de cada plano (depois da linha `**Spec:**`):
+
+```markdown
+> **Impacto do WP4 (Equipe):** a partir de `0011_etapa3_teams.sql` o isolamento passou de `owner_id = auth.uid()` para `team_id` validado por `public.team_members`, e as FKs compostas `(owner_id, …)` das 16 tabelas de negócio passaram a ser `(team_id, …)`. `owner_id` continua o autor da linha. Toda policy, RPC e backup criado por este plano deve escopar por `team_id` (+ `updated_by`) e nunca assumir que `owner_id` é o usuário logado. `user_settings` permanece escopado por `owner_id` (preferência pessoal).
+```
+
+- [ ] **Step 5: Verificar que nada além de docs mudou**
+
+Run: `git status --short`
+Expected: somente os 3 arquivos `docs/superpowers/**`.
+Run: `npm test` → Expected: verde (invariante de regressão documental).
+
+- [ ] **Step 6: Commit local de checkpoint (após autorização)**
+
+```bash
+git add docs/superpowers
+git commit -m "docs: renumerar migrations para abrir espaco do pacote de equipe"
+```
+
+---
+
+### Task 3: Migration 0011 — núcleo de equipe (tabelas, helpers, policies, RPCs de equipe e convites)
+
+**Files:**
+- Create: `supabase/migrations/0011_etapa3_teams.sql` (Seções 1 a 4)
+- Test: `supabase/tests/etapa3_teams.sql` (casos 1 a 6b)
+
+**Interfaces:**
+- Consumes: `public.set_updated_at()` (`0001:52`), `public.profiles` (`0001`), `auth.users.email`, `gen_random_uuid()` (já usado em `0002`), `sha256(bytea)` nativo do PostgreSQL ≥ 11.
+- Produces: tabelas `public.teams`, `public.team_members`, `public.team_invites`; funções `public.current_user_team_id() returns uuid`, `public.is_team_member(uuid) returns boolean`; RPCs `create_own_team(text) returns uuid`, `rename_team(text) returns void`, `list_team_snapshot() returns jsonb`, `create_team_invite(text) returns jsonb`, `revoke_team_invite(uuid) returns void`, `preview_team_invite(text) returns jsonb`, `accept_team_invite(text) returns uuid`. Tasks 4, 5, 6, 7 consomem.
+
+- [ ] **Step 1: Pré-voo de ambiente (sem Docker, sem escrever nada)**
+
+```bash
+ls supabase/migrations/
+```
+Expected: `0001`…`0010` presentes, **sem** `0011`.
+Confirmar no SQL Editor do projeto `nuzjlizqdldhygsliwwc` (com autorização do usuário):
+
+```sql
+select pg_catalog.version();
+select pg_catalog.proname
+from pg_catalog.pg_proc p
+join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'pg_catalog' and p.proname in ('sha256', 'gen_random_uuid');
+```
+Expected: versão ≥ 13 e as duas funções listadas. Se `sha256` faltar, **parar** e reportar — não introduzir pgcrypto sem autorização.
+
+- [ ] **Step 2: Escrever o teste SQL (RED)**
+
+Criar `supabase/tests/etapa3_teams.sql` seguindo exatamente o harness de `supabase/tests/etapa3_reports.sql` (`begin;` + savepoints + donos sintéticos em `auth.users` + `set local role authenticated` + `set_config('request.jwt.claim.sub', …)` + `reset role; rollback;`):
+
+```sql
+-- Testes do WP4 Equipe. Executar no SQL Editor do projeto alvo.
+-- Encerra com rollback: nada persiste.
+begin;
+
+-- ---------------------------------------------------------------------------
+-- Fixture: 2 membros da equipe A, 1 forasteiro e 1 dono da equipe B
+-- ---------------------------------------------------------------------------
+insert into auth.users (id, email, instance_id, aud, role)
+values
+  ('a0000000-0000-4000-8000-000000000001', 'membro1@test.ber', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated'),
+  ('a0000000-0000-4000-8000-000000000002', 'membro2@test.ber', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated'),
+  ('a0000000-0000-4000-8000-000000000003', 'forasteiro@test.ber', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated'),
+  ('b0000000-0000-4000-8000-000000000001', 'outraequipe@test.ber', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated');
+
+-- Caso 1: conta nova não tem equipe nem dados
+savepoint t1;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000003', true);
+do $$
+begin
+  if public.current_user_team_id() is not null then
+    raise exception 'Caso 1 falhou: usuario sem equipe retornou team_id';
+  end if;
+  if (select count(*) from public.leads) <> 0 then
+    raise exception 'Caso 1 falhou: usuario sem equipe enxerga leads';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t1;
+
+-- Caso 2: criar equipe é idempotente e única por usuário
+savepoint t2;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_team uuid;
+begin
+  v_team := public.create_own_team('Ber Studio');
+  if v_team is null then raise exception 'Caso 2 falhou: create_own_team retornou null'; end if;
+  if public.current_user_team_id() is distinct from v_team then
+    raise exception 'Caso 2 falhou: current_user_team_id nao bate com a equipe criada';
+  end if;
+  begin
+    perform public.create_own_team('Ber Studio 2');
+    raise exception 'Caso 2 falhou: permitiu segunda equipe para o mesmo usuario';
+  exception when unique_violation then null; -- esperado
+  end;
+end $$;
+reset role;
+rollback to savepoint t2;
+
+-- Casos 3 a 6 (membro 2 via convite, bloqueio de leitura entre equipes,
+-- convite expirado/usado, revogação) são adicionados nos Steps 4 a 7.
+```
+
+- [ ] **Step 3: Implementar as Seções 1 a 3 da migration**
+
+Criar `supabase/migrations/0011_etapa3_teams.sql`:
+
+```sql
+-- WP4 — Equipe e colaboracao.
+-- Aditiva em relacao a 0010. Altera policies/RPCs das tabelas de negocio.
+-- Aplicar SOMENTE com backup logico previo e confirmacao explicita do usuario.
+
+begin;
+
+-- ===========================================================================
+-- Seção 1 — Pre-voos de ambiente
+-- ===========================================================================
+do $$
+begin
+  if not exists (
+    select 1 from pg_catalog.pg_proc p
+    join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'pg_catalog' and p.proname = 'sha256'
+  ) then
+    raise exception 'Funcao nativa sha256(bytea) indisponivel (requer PostgreSQL 11+). Abortando 0011.'
+      using errcode = 'P0001';
+  end if;
+end $$;
+
+-- ===========================================================================
+-- Seção 2 — Tabelas de equipe
+-- ===========================================================================
+create table if not exists public.teams (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (pg_catalog.char_length(pg_catalog.btrim(name)) between 2 and 60),
+  founder_user_id uuid not null references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.team_members (
+  team_id uuid not null references public.teams (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  role text not null default 'admin' check (role in ('admin')),
+  joined_at timestamptz not null default now(),
+  primary key (team_id, user_id)
+);
+
+-- Uma pessoa, uma equipe: a PK composta impede duplicata do par e este indice
+-- unico impede que o mesmo usuario entre em uma segunda equipe.
+create unique index if not exists team_members_one_team_idx on public.team_members (user_id);
+
+create table if not exists public.team_invites (
+  id uuid primary key default gen_random_uuid(),
+  team_id uuid not null references public.teams (id) on delete cascade,
+  email text not null,
+  role text not null default 'admin' check (role in ('admin')),
+  token_hash text not null unique,
+  status text not null default 'pending' check (status in ('pending', 'accepted', 'revoked')),
+  invited_by uuid not null references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  accepted_at timestamptz
+);
+
+create index if not exists team_invites_team_idx on public.team_invites (team_id);
+create index if not exists team_invites_email_idx on public.team_invites (email);
+-- O indice unico parcial substitui um constraint: permite reenviar convite antigo.
+create unique index if not exists team_invites_pending_email_idx
+  on public.team_invites (team_id, email)
+  where status = 'pending' and expires_at > now();
+
+drop trigger if exists teams_set_updated_at on public.teams;
+create trigger teams_set_updated_at
+  before update on public.teams
+  for each row execute function public.set_updated_at();
+
+-- ===========================================================================
+-- Seção 3 — RLS, grants e helpers de membership
+-- ===========================================================================
+alter table public.teams enable row level security;
+alter table public.team_members enable row level security;
+alter table public.team_invites enable row level security;
+
+revoke all on public.teams from anon, authenticated;
+revoke all on public.team_members from anon, authenticated;
+revoke all on public.team_invites from anon, authenticated;
+grant select on public.teams to authenticated;
+grant select on public.team_members to authenticated;
+grant select on public.team_invites to authenticated;
+-- Escrita exclusivamente via RPCs security definer (Seção 4).
+
+create or replace function public.current_user_team_id()
+returns uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select member.team_id
+  from public.team_members as member
+  where member.user_id = (select auth.uid())
+$$;
+
+revoke all on function public.current_user_team_id() from public, anon;
+grant execute on function public.current_user_team_id() to authenticated;
+
+create or replace function public.team_owner_id()
+returns uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select team.founder_user_id
+  from public.team_members as member
+  join public.teams as team on team.id = member.team_id
+  where member.user_id = (select auth.uid())
+$$;
+
+create or replace function public.is_team_member(p_team_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select p_team_id is not null and exists (
+    select 1
+    from public.team_members as member
+    where member.team_id = p_team_id
+      and member.user_id = (select auth.uid())
+  )
+$$;
+
+revoke all on function public.team_owner_id() from public, anon;
+grant execute on function public.team_owner_id() to authenticated;
+revoke all on function public.is_team_member(uuid) from public, anon;
+grant execute on function public.is_team_member(uuid) to authenticated;
+
+drop policy if exists teams_team_select on public.teams;
+create policy teams_team_select on public.teams
+  for select to authenticated using (public.is_team_member(id));
+
+drop policy if exists team_members_team_select on public.team_members;
+create policy team_members_team_select on public.team_members
+  for select to authenticated using (public.is_team_member(team_id));
+
+drop policy if exists team_invites_team_select on public.team_invites;
+create policy team_invites_team_select on public.team_invites
+  for select to authenticated using (public.is_team_member(team_id));
+```
+
+Não existem policies de escrita para `teams`, `team_members` e `team_invites`: a escrita é
+exclusiva das RPCs `security definer` da Seção 4, e `authenticated` só tem `select`.
+`team_members_one_team_idx` é a invariante "uma pessoa, uma equipe" no banco — as RPCs dão
+mensagem amigável, mas o índice é a garantia real contra corrida.
+
+- [ ] **Step 4: Implementar a Seção 4 — RPCs de equipe e convites**
+
+Anexar ao mesmo arquivo:
+
+```sql
+-- ===========================================================================
+-- Seção 4 — RPCs de equipe e convites
+-- ===========================================================================
+create or replace function public.create_own_team(p_name text)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := auth.uid();
+  v_team uuid;
+begin
+  if v_user is null then
+    raise exception 'Sessão autenticada necessária.' using errcode = '42501';
+  end if;
+  if p_name is null or pg_catalog.char_length(pg_catalog.btrim(p_name)) < 2 then
+    raise exception 'Informe um nome de equipe com pelo menos 2 caracteres.' using errcode = '22023';
+  end if;
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(v_user::text || ':create_team', 0)
+  );
+  if exists (select 1 from public.team_members as m where m.user_id = v_user) then
+    raise exception 'Esta conta já pertence a uma equipe.' using errcode = '23505';
+  end if;
+  insert into public.teams (name, founder_user_id)
+    values (pg_catalog.btrim(p_name), v_user)
+    returning id into v_team;
+  insert into public.team_members (team_id, user_id, role)
+    values (v_team, v_user, 'admin');
+  return v_team;
+end;
+$$;
+
+create or replace function public.rename_team(p_name text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_team uuid := public.current_user_team_id();
+begin
+  if v_team is null then
+    raise exception 'Nenhuma equipe ativa para esta conta.' using errcode = 'P0001';
+  end if;
+  if p_name is null or pg_catalog.char_length(pg_catalog.btrim(p_name)) < 2 then
+    raise exception 'Informe um nome de equipe com pelo menos 2 caracteres.' using errcode = '22023';
+  end if;
+  update public.teams set name = pg_catalog.btrim(p_name) where id = v_team;
+end;
+$$;
+
+create or replace function public.list_team_snapshot()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := auth.uid();
+  v_team uuid;
+begin
+  if v_user is null then
+    raise exception 'Sessão autenticada necessária.' using errcode = '42501';
+  end if;
+  select m.team_id into v_team from public.team_members as m where m.user_id = v_user;
+  if v_team is null then
+    return jsonb_build_object(
+      'team', null, 'members', '[]'::jsonb, 'invites', '[]'::jsonb,
+      'generated_at', pg_catalog.now()
+    );
+  end if;
+  return jsonb_build_object(
+    'team', (
+      select jsonb_build_object(
+        'id', t.id, 'name', t.name, 'founder_user_id', t.founder_user_id,
+        'created_at', t.created_at, 'updated_at', t.updated_at
+      )
+      from public.teams as t where t.id = v_team
+    ),
+    'members', (
+      select pg_catalog.coalesce(
+        jsonb_agg(jsonb_build_object(
+          'user_id', m.user_id,
+          'email', pg_catalog.lower(u.email),
+          'full_name', nullif(pg_catalog.btrim(pf.full_name), ''),
+          'role', m.role,
+          'joined_at', m.joined_at
+        ) order by m.joined_at),
+        '[]'::jsonb
+      )
+      from public.team_members as m
+      left join auth.users as u on u.id = m.user_id
+      left join public.profiles as pf on pf.id = m.user_id
+      where m.team_id = v_team
+    ),
+    'invites', (
+      select pg_catalog.coalesce(
+        jsonb_agg(jsonb_build_object(
+          'id', i.id,
+          'email', i.email,
+          'role', i.role,
+          'status', case
+            when i.status = 'pending' and i.expires_at <= pg_catalog.now() then 'expired'
+            else i.status
+          end,
+          'created_at', i.created_at,
+          'accepted_at', i.accepted_at,
+          'invited_by_name', nullif(pg_catalog.btrim(pf.full_name), ''),
+          'expires_at', i.expires_at
+        ) order by i.created_at desc),
+        '[]'::jsonb
+      )
+      from public.team_invites as i
+      left join public.profiles as pf on pf.id = i.invited_by
+      where i.team_id = v_team
+    ),
+    'generated_at', pg_catalog.now()
+  );
+end;
+$$;
+
+create or replace function public.create_team_invite(p_email text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := auth.uid();
+  v_team uuid;
+  v_email text;
+  v_token text;
+  v_expires timestamptz;
+  v_invite_id uuid;
+begin
+  if v_user is null then
+    raise exception 'Sessão autenticada necessária.' using errcode = '42501';
+  end if;
+  v_team := public.current_user_team_id();
+  if v_team is null then
+    raise exception 'Ative sua equipe antes de convidar pessoas.' using errcode = 'P0001';
+  end if;
+
+  v_email := pg_catalog.lower(pg_catalog.btrim(coalesce(p_email, '')));
+  if v_email = ''
+     or v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then
+    raise exception 'Informe um e-mail válido para o convite.' using errcode = '22023';
+  end if;
+
+  if exists (
+    select 1
+    from public.team_members as m
+    join auth.users as u on u.id = m.user_id
+    where m.team_id = v_team and pg_catalog.lower(u.email) = v_email
+  ) then
+    raise exception 'Essa pessoa já é membro da equipe.' using errcode = '23505';
+  end if;
+
+  if exists (
+    select 1
+    from public.team_members as m
+    join auth.users as u on u.id = m.user_id
+    where pg_catalog.lower(u.email) = v_email
+  ) then
+    raise exception 'Esta conta já pertence a outra equipe.' using errcode = '23505';
+  end if;
+
+  if exists (
+    select 1 from public.team_invites as i
+    where i.team_id = v_team and i.email = v_email
+      and i.status = 'pending' and i.expires_at > pg_catalog.now()
+  ) then
+    raise exception 'Já existe um convite pendente para esse e-mail.' using errcode = '23505';
+  end if;
+
+  -- Token de 128 bits de entropia, usando somente funcoes nativas.
+  v_token := pg_catalog.replace(gen_random_uuid()::text, '-', '')
+          || pg_catalog.replace(gen_random_uuid()::text, '-', '');
+  v_expires := pg_catalog.now() + interval '7 days';
+
+  insert into public.team_invites (team_id, email, role, token_hash, invited_by, expires_at)
+    values (
+      v_team,
+      v_email,
+      'admin',
+      pg_catalog.encode(
+        pg_catalog.sha256(pg_catalog.convert_to(v_token, 'utf8')),
+        'hex'
+      ),
+      v_user,
+      v_expires
+    )
+    returning id into v_invite_id;
+
+  return jsonb_build_object(
+    'invite_id', v_invite_id,
+    'token', v_token,
+    'email', v_email,
+    'expires_at', v_expires
+  );
+end;
+$$;
+
+create or replace function public.revoke_team_invite(p_invite_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_team uuid := public.current_user_team_id();
+begin
+  if v_team is null then
+    raise exception 'Nenhuma equipe ativa para esta conta.' using errcode = 'P0001';
+  end if;
+  update public.team_invites
+    set status = 'revoked'
+    where id = p_invite_id and team_id = v_team and status = 'pending';
+  if not found then
+    raise exception 'Convite não encontrado ou não está mais pendente.' using errcode = 'P0001';
+  end if;
+end;
+$$;
+
+create or replace function public.preview_team_invite(p_token text)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := auth.uid();
+  v_email text;
+  v_invite record;
+begin
+  if p_token is null or pg_catalog.char_length(p_token) < 32 then
+    raise exception 'Convite inválido.' using errcode = '22023';
+  end if;
+  select i.team_id, i.email, i.status, i.expires_at, i.invited_by, t.name as team_name,
+         nullif(pg_catalog.btrim(pf.full_name), '') as invited_by_name
+    into v_invite
+    from public.team_invites as i
+    join public.teams as t on t.id = i.team_id
+    left join public.profiles as pf on pf.id = i.invited_by
+    where i.token_hash = pg_catalog.encode(
+            pg_catalog.sha256(pg_catalog.convert_to(p_token, 'utf8')), 'hex');
+  if not found then
+    raise exception 'Convite inválido.' using errcode = 'P0001';
+  end if;
+
+  if v_user is not null then
+    select pg_catalog.lower(u.email) into v_email from auth.users as u where u.id = v_user;
+  end if;
+
+  return jsonb_build_object(
+    'team_name', v_invite.team_name,
+    'invited_by_name', v_invite.invited_by_name,
+    'email', v_invite.email,
+    'status', case
+      when v_invite.status = 'pending' and v_invite.expires_at <= pg_catalog.now() then 'expired'
+      else v_invite.status
+    end,
+    'expires_at', v_invite.expires_at,
+    'is_mine', v_email is not null and v_email = v_invite.email
+  );
+end;
+$$;
+
+create or replace function public.accept_team_invite(p_token text)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := auth.uid();
+  v_email text;
+  v_invite record;
+begin
+  if v_user is null then
+    raise exception 'Sessão autenticada necessária.' using errcode = '42501';
+  end if;
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(coalesce(p_token, 'none'), 0)
+  );
+
+  select i.id, i.team_id, i.email, i.status, i.expires_at
+    into v_invite
+    from public.team_invites as i
+    where i.token_hash = pg_catalog.encode(
+            pg_catalog.sha256(pg_catalog.convert_to(coalesce(p_token, ''), 'utf8')), 'hex');
+  if not found then
+    raise exception 'Convite inválido.' using errcode = 'P0001';
+  end if;
+  if v_invite.status <> 'pending' then
+    raise exception 'Este convite já foi utilizado ou revogado.' using errcode = '23505';
+  end if;
+  if v_invite.expires_at <= pg_catalog.now() then
+    raise exception 'Este convite expirou. Peça um novo ao administrador.' using errcode = 'P0001';
+  end if;
+
+  select pg_catalog.lower(u.email) into v_email from auth.users as u where u.id = v_user;
+  if v_email is distinct from v_invite.email then
+    raise exception 'Este convite foi emitido para outro e-mail.' using errcode = '42501';
+  end if;
+  if exists (select 1 from public.team_members as m where m.user_id = v_user) then
+    raise exception 'Esta conta já pertence a uma equipe.' using errcode = '23505';
+  end if;
+
+  insert into public.team_members (team_id, user_id, role)
+    values (v_invite.team_id, v_user, 'admin');
+  update public.team_invites
+    set status = 'accepted', accepted_at = pg_catalog.now()
+    where id = v_invite.id;
+  return v_invite.team_id;
+end;
+$$;
+
+revoke all on function
+  public.create_own_team(text), public.rename_team(text), public.list_team_snapshot(),
+  public.create_team_invite(text), public.revoke_team_invite(uuid),
+  public.preview_team_invite(text), public.accept_team_invite(text)
+from public, anon;
+grant execute on function
+  public.create_own_team(text), public.rename_team(text), public.list_team_snapshot(),
+  public.create_team_invite(text), public.revoke_team_invite(uuid),
+  public.accept_team_invite(text)
+to authenticated;
+-- preview_team_invite permanece EXECUTABLE por anon: a página de convite é pública.
+grant execute on function public.preview_team_invite(text) to anon, authenticated;
+```
+
+Ordem das seções é contratual: o backfill (Seção 6) precisa rodar **antes** dos triggers de
+imutabilidade (Seção 8), porque a normalização de `owner_id` para o dono da equipe reescreve a
+coluna. As policies da Seção 7 substituem as de dono na mesma transação.
+
+- [ ] **Step 5: Completar os casos 3 a 6b do teste SQL**
+
+Anexar a `supabase/tests/etapa3_teams.sql`:
+
+```sql
+-- Caso 3: membro 2 entra pelo convite e passa a enxergar os leads do membro 1
+savepoint t3;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_team uuid; v_invite jsonb;
+begin
+  v_team := public.create_own_team('Ber Studio');
+  insert into public.leads (name, phone) values ('Barbearia Teste', '55 21 99999-0000');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  -- membro 2 aceita
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  if (select count(*) from public.leads) <> 1 then
+    raise exception 'Caso 3 falhou: membro 2 não enxerga o lead do membro 1';
+  end if;
+  if exists (select 1 from public.team_invites where status = 'pending') then
+    raise exception 'Caso 3 falhou: convite aceito permaneceu pendente';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t3;
+
+-- Caso 4: forasteiro e outra equipe não enxergam nada da equipe A
+savepoint t4;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_snapshot jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  insert into public.leads (name, phone) values ('Barbearia Teste', '55 21 99999-0000');
+  perform public.create_own_team('Outra');
+  -- cria_own_team falharia se o membro já tivesse equipe; por isso a outra equipe
+  -- é simulada pelo usuário B abaixo.
+  select public.list_team_snapshot() into v_snapshot;
+  if (v_snapshot ->> 'team') is null then
+    raise exception 'Caso 4 falhou: snapshot vazio para membro ativo';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t4;
+
+savepoint t4b;
+insert into public.teams (id, name, founder_user_id)
+values ('b0000000-0000-4000-8000-000000000010', 'Equipe B', 'b0000000-0000-4000-8000-000000000001');
+insert into public.team_members (team_id, user_id, role)
+values ('b0000000-0000-4000-8000-000000000010', 'b0000000-0000-4000-8000-000000000001', 'admin');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'b0000000-0000-4000-8000-000000000001', true);
+do $$
+begin
+  if (select count(*) from public.leads) <> 0 then
+    raise exception 'Caso 4b falhou: equipe B enxerga leads da equipe A';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t4b;
+
+-- Caso 5: convite expirado e convite para outro e-mail são rejeitados
+savepoint t5;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  update public.team_invites
+     set expires_at = pg_catalog.now() - interval '1 minute'
+     where id = (v_invite ->> 'invite_id')::uuid;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  begin
+    perform public.accept_team_invite(v_invite ->> 'token');
+    raise exception 'Caso 5 falhou: convite expirado foi aceito';
+  exception when raise_exception then
+    if sqlerrm not like '%expirou%' then raise; end if;
+  end;
+  -- convite válido, mas aceito por outro e-mail
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+  v_invite := public.create_team_invite('forasteiro@test.ber');
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  begin
+    perform public.accept_team_invite(v_invite ->> 'token');
+    raise exception 'Caso 5 falhou: convite aceito por e-mail errado';
+  exception when insufficient_privilege then null; -- esperado (42501)
+  end;
+end $$;
+reset role;
+rollback to savepoint t5;
+
+-- Caso 6: revogação impede uso posterior
+savepoint t6;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  perform public.revoke_team_invite((v_invite ->> 'invite_id')::uuid);
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  begin
+    perform public.accept_team_invite(v_invite ->> 'token');
+    raise exception 'Caso 6 falhou: convite revogado foi aceito';
+  exception when unique_violation then null; -- esperado (23505)
+  end;
+end $$;
+reset role;
+rollback to savepoint t6;
+
+-- Caso 6b: token ja aceito nao autoriza uma segunda entrada (spec 11.2 "token duplicado")
+savepoint t6b;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  begin
+    perform public.accept_team_invite(v_invite ->> 'token');
+    raise exception 'Caso 6b falhou: convite aceito duas vezes';
+  exception when unique_violation then
+    if sqlerrm not like '%já foi utilizado%' then raise; end if;
+  end;
+  if (select count(*) from public.team_members) <> 2 then
+    raise exception 'Caso 6b falhou: aceite duplicado criou segundo vinculo';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t6b;
+
+reset role;
+rollback;
+```
+
+- [ ] **Step 6: Verificação estática da migration**
+
+```bash
+grep -n "security definer" supabase/migrations/0011_etapa3_teams.sql | wc -l
+grep -n "set search_path = ''" supabase/migrations/0011_etapa3_teams.sql | wc -l
+grep -n "placeholder" supabase/migrations/0011_etapa3_teams.sql
+```
+Expected: as duas primeiras contagens coincidem para toda função `security definer`; a terceira não retorna nada.
+
+- [ ] **Step 7: Aplicação no remoto (somente com autorização explícita, sem Docker)**
+
+Antes de aplicar, pedir ao usuário um dump lógico do schema atual (`pg_dump --schema-only`) e confirmar backup de dados. Aplicar pelo SQL Editor na ordem das seções, rodando em seguida `supabase/tests/etapa3_teams.sql`. Nenhuma linha pode persistir (o teste termina em `rollback`).
+
+Expected: cada `do $$ ... $$` conclui sem `raise exception`. Anotar no relatório quais casos foram efetivamente executados — não marcar como testado o que não rodou.
+
+- [ ] **Step 8: Gate de task e commit (após autorização)**
+
+```bash
+npm test && npm run build && npm run lint
+git add supabase/migrations/0011_etapa3_teams.sql supabase/tests/etapa3_teams.sql
+git commit -m "feat: adicionar nucleo de equipe, membros e convites"
+```
+
+---
+
+### Task 4: Migration 0011 — `team_id`, autoria, backfill e policies de negócio
+
+**Files:**
+- Modify: `supabase/migrations/0011_etapa3_teams.sql` (Seções 5 a 9)
+- Test: `supabase/tests/etapa3_teams.sql` (casos 7 a 12)
+
+**Interfaces:**
+- Consumes: `public.current_user_team_id()`, `public.is_team_member(uuid)` (Task 3); as 16 tabelas de negócio existentes, suas 37 policies `*_own` e as 19 FKs compostas da tabela da "Regra central".
+- Produces: colunas `team_id uuid not null default public.current_user_team_id() references public.teams(id) on delete restrict` e `updated_by uuid` em todas as 16 tabelas; as 10 chaves `unique (team_id, …)` espelhando as de `owner_id` (`(team_id, id)` em leads/clients/lead_client_links/contracts/projects/expense_categories, `(team_id, client_id, id)` em contracts/projects, `(team_id, contract_id, id)` em contract_installments/financial_payments); as 19 FKs re-keyadas para `team_id`; policies `<tabela>_team_select/insert/update/delete`; triggers `<tabela>_00_stamp_team` e `<tabela>_01_guard_team`; índices `*_team_*`. Task 5 depende de `team_id` existir em todas elas.
+
+**Matriz de operações (fechada — vem do inventário real de policies):**
+
+| Tabela | Prefixo da policy legada | Operações com `team_id` |
+| --- | --- | --- |
+| `leads` | `leads` | select, insert, update, delete |
+| `lead_activities` | `activities` | select, insert, update, delete |
+| `lead_followups` | `followups` | select, insert, update, delete |
+| `lead_digital_checks` | `checks` | select, insert, update, delete |
+| `clients` | `clients` | select |
+| `lead_client_links` | `lead_client_links` | select |
+| `contracts` | `contracts` | select |
+| `projects` | `projects` | select |
+| `client_activities` | `client_activities` | select |
+| `project_tasks` | `project_tasks` | select, insert, update, delete |
+| `project_revisions` | `project_revisions` | select, insert, update |
+| `expense_categories` | `expense_categories` | select |
+| `contract_installments` | `contract_installments` | select |
+| `financial_payments` | `financial_payments` | select |
+| `financial_payment_allocations` | `financial_payment_allocations` | select |
+| `financial_expenses` | `financial_expenses` | select |
+
+`user_settings` (prefixo `settings`, 4 policies) **não entra**: preferência pessoal continua `owner_id = auth.uid()`.
+
+- [ ] **Step 1: Escrever os casos 7 a 11 do teste SQL (RED)**
+
+Anexar a `supabase/tests/etapa3_teams.sql`, antes do `reset role; rollback;` final:
+
+```sql
+-- Caso 7: inserção sem equipe ativa é bloqueada
+savepoint t7;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000003', true);
+do $$
+begin
+  begin
+    insert into public.leads (name) values ('Sem equipe');
+    raise exception 'Caso 7 falhou: insert sem equipe foi aceito';
+  exception when insufficient_privilege then null; -- esperado (42501)
+  end;
+end $$;
+reset role;
+rollback to savepoint t7;
+
+-- Caso 8: membros compartilham a linha e a autoria fica em owner_id/updated_by
+savepoint t8;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_lead uuid; v_team uuid; v_invite jsonb;
+begin
+  v_team := public.create_own_team('Ber Studio');
+  insert into public.leads (name, phone) values ('Barbearia Teste', '5521999990000')
+    returning id into v_lead;
+  if (select team_id from public.leads where id = v_lead) is distinct from v_team then
+    raise exception 'Caso 8 falhou: team_id nao preenchido pelo default';
+  end if;
+  if (select owner_id from public.leads where id = v_lead)
+     is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
+    raise exception 'Caso 8 falhou: owner_id nao e o autor da linha';
+  end if;
+  v_invite := public.create_team_invite('membro2@test.ber');
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  if (select count(*) from public.leads) <> 1 then
+    raise exception 'Caso 8 falhou: membro 2 nao enxerga o lead do membro 1';
+  end if;
+  update public.leads set notes = 'contatado' where id = v_lead;
+  if (select updated_by from public.leads where id = v_lead)
+     is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
+    raise exception 'Caso 8 falhou: updated_by nao registra quem editou';
+  end if;
+  if (select owner_id from public.leads where id = v_lead)
+     is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
+    raise exception 'Caso 8 falhou: edicao de outro membro mudou owner_id';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t8;
+
+-- Caso 9: owner_id e team_id são imutáveis após a criação
+savepoint t9;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_lead uuid; v_owner uuid; v_team uuid;
+begin
+  perform public.create_own_team('Ber Studio');
+  insert into public.leads (name) values ('Barbearia Teste') returning id into v_lead;
+  select owner_id, team_id into v_owner, v_team from public.leads where id = v_lead;
+  begin
+    update public.leads set team_id = v_team where id = v_lead;
+    raise exception 'Caso 9 falhou: team_id reescrito';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    update public.leads set owner_id = v_owner where id = v_lead;
+    raise exception 'Caso 9 falhou: owner_id reescrito';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+rollback to savepoint t9;
+
+-- Caso 10: FK composta re-keyada permite derivar registro de outro membro
+savepoint t10;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_result jsonb; v_client uuid;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Barbearia Teste', '5521999990000')
+    returning id into v_lead;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  -- membro 2 converte o lead do membro 1. Antes do re-key isto violava
+  -- lead_client_links(owner_id, lead_id) -> leads(owner_id, id).
+  v_result := public.convert_lead_to_client(
+    v_lead, 'Identidade visual', 1500, current_date
+  );
+  v_client := (v_result ->> 'client_id')::uuid;
+  if v_client is null then
+    raise exception 'Caso 10 falhou: conversao nao retornou client_id';
+  end if;
+  if (select owner_id from public.lead_client_links where lead_id = v_lead)
+     is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
+    raise exception 'Caso 10 falhou: o link nao registrou quem converteu como owner_id';
+  end if;
+  if (select team_id from public.lead_client_links where lead_id = v_lead)
+     is distinct from (select team_id from public.leads where id = v_lead) then
+    raise exception 'Caso 10 falhou: team_id divergente entre lead e link';
+  end if;
+  if (select count(*) from public.clients c
+        join public.contracts k on k.client_id = c.id
+       where c.id = v_client) <> 1 then
+    raise exception 'Caso 10 falhou: contrato nao foi criado junto do cliente';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t10;
+
+-- Caso 12: gasto do membro 2 sobre contrato do membro 1 com categoria do membro 2
+-- (o caso que derrubou a regra de linhagem da spec)
+savepoint t12;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_contract uuid; v_category uuid; v_expense uuid;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Barbearia Teste', '5521999990000')
+    returning id into v_lead;
+  v_contract := (public.convert_lead_to_client(v_lead, 'Site', 2000, current_date)
+                 ->> 'contract_id')::uuid;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  -- create_expense_category(text) e create_expense(jsonb) retornam to_jsonb(linha),
+  -- portanto a chave do identificador e 'id' (verificado em 0009:1007-1033 e 0009:1060-1145).
+  v_category := (public.create_expense_category('Hospedagem') ->> 'id')::uuid;
+  v_expense := (public.create_expense(jsonb_build_object(
+    'description', 'Hospedagem do site',
+    'amount', 60,
+    'occurred_on', current_date,
+    'category_id', v_category,
+    'contract_id', v_contract,
+    'status', 'pending'
+  )) ->> 'id')::uuid;
+  if v_expense is null then
+    raise exception 'Caso 12 falhou: gasto com pai de dono diferente foi rejeitado';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t12;
+
+-- Caso 11: leitura de outra equipe permanece vazia depois das policies de time
+savepoint t11;
+insert into public.teams (id, name, founder_user_id)
+values ('c0000000-0000-4000-8000-000000000010', 'Equipe C', 'b0000000-0000-4000-8000-000000000001');
+insert into public.team_members (team_id, user_id, role)
+values ('c0000000-0000-4000-8000-000000000010', 'b0000000-0000-4000-8000-000000000001', 'admin');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+begin
+  if exists (
+    select 1 from public.leads
+    where team_id = 'c0000000-0000-4000-8000-000000000010'
+  ) then
+    raise exception 'Caso 11 falhou: vazamento entre equipes';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t11;
+```
+
+- [ ] **Step 2: Seção 5 — colunas de equipe e autoria**
+
+`created_by` **não** é criado aqui: `owner_id` já é o autor da linha e uma coluna idêntica seria
+código morto. As duas tabelas que já tinham `created_by` próprio (`client_activities`,
+`financial_payments`) mantêm a coluna e o check existentes.
+
+```sql
+-- ===========================================================================
+-- Seção 5 — team_id e ultima alteração nas 16 tabelas de negocio
+-- ===========================================================================
+do $$
+declare
+  v_tbl text;
+begin
+  foreach v_tbl in array array[
+    'leads', 'lead_activities', 'lead_followups', 'lead_digital_checks',
+    'clients', 'lead_client_links', 'contracts', 'projects', 'client_activities',
+    'project_tasks', 'project_revisions',
+    'expense_categories', 'contract_installments',
+    'financial_payments', 'financial_payment_allocations', 'financial_expenses'
+  ] loop
+    execute format('alter table public.%I add column if not exists team_id uuid', v_tbl);
+    execute format('alter table public.%I add column if not exists updated_by uuid', v_tbl);
+  end loop;
+end $$;
+```
+
+- [ ] **Step 3: Seção 6 — criação da equipe de cada dono existente e backfill**
+
+```sql
+-- ===========================================================================
+-- Seção 6 — Migracao dos dados existentes: uma equipe por owner_id
+-- ===========================================================================
+do $$
+declare
+  v_owner record;
+  v_team uuid;
+begin
+  for v_owner in
+    select distinct owner_id from (
+      select owner_id from public.leads
+      union all select owner_id from public.lead_activities
+      union all select owner_id from public.lead_followups
+      union all select owner_id from public.lead_digital_checks
+      union all select owner_id from public.clients
+      union all select owner_id from public.lead_client_links
+      union all select owner_id from public.contracts
+      union all select owner_id from public.projects
+      union all select owner_id from public.client_activities
+      union all select owner_id from public.project_tasks
+      union all select owner_id from public.project_revisions
+      union all select owner_id from public.expense_categories
+      union all select owner_id from public.contract_installments
+      union all select owner_id from public.financial_payments
+      union all select owner_id from public.financial_payment_allocations
+      union all select owner_id from public.financial_expenses
+    ) as owners
+    where owner_id is not null
+  loop
+    if exists (select 1 from public.team_members as m where m.user_id = v_owner.owner_id) then
+      continue;
+    end if;
+    insert into public.teams (name, founder_user_id)
+    values (
+      pg_catalog.coalesce(
+        nullif(pg_catalog.btrim(pf.full_name), ''),
+        pg_catalog.split_part(pg_catalog.lower(u.email), '@', 1),
+        'Equipe'
+      ) || ' — Equipe',
+      v_owner.owner_id
+    )
+    returning id into v_team;
+    insert into public.team_members (team_id, user_id, role)
+      values (v_team, v_owner.owner_id, 'admin');
+  end loop;
+end $$;
+
+do $$
+declare
+  v_tbl text;
+begin
+  foreach v_tbl in array array[
+    'leads', 'lead_activities', 'lead_followups', 'lead_digital_checks',
+    'clients', 'lead_client_links', 'contracts', 'projects', 'client_activities',
+    'project_tasks', 'project_revisions',
+    'expense_categories', 'contract_installments',
+    'financial_payments', 'financial_payment_allocations', 'financial_expenses'
+  ] loop
+    execute format(
+      'update public.%I as row set team_id = m.team_id '
+      'from public.team_members as m where m.user_id = row.owner_id and row.team_id is null',
+      v_tbl
+    );
+    execute format('create index if not exists %I on public.%I using btree (team_id)',
+                   v_tbl || '_team_id_idx', v_tbl);
+  end loop;
+end $$;
+
+-- Nenhum registro de negocio pode ficar fora de uma equipe.
+do $$
+declare
+  v_tbl text;
+  v_orphans bigint;
+begin
+  foreach v_tbl in array array[
+    'leads', 'lead_activities', 'lead_followups', 'lead_digital_checks',
+    'clients', 'lead_client_links', 'contracts', 'projects', 'client_activities',
+    'project_tasks', 'project_revisions',
+    'expense_categories', 'contract_installments',
+    'financial_payments', 'financial_payment_allocations', 'financial_expenses'
+  ] loop
+    execute format('select count(*) from public.%I where team_id is null', v_tbl) into v_orphans;
+    if v_orphans > 0 then
+      raise exception 'Backfill incompleto: % rows sem team_id em public.%', v_orphans, v_tbl
+        using errcode = 'P0001';
+    end if;
+    execute format('alter table public.%I alter column team_id set not null', v_tbl);
+    execute format('alter table public.%I alter column team_id set default public.current_user_team_id()', v_tbl);
+  end loop;
+end $$;
+```
+
+`updated_by` fica **nulo** em todo dado anterior à equipe e não é backfillado: a UI resolve nulo
+como "Autor anterior" (`UNKNOWN_AUTHOR_LABEL`, Task 1). Preencher com `owner_id` afirmaria uma
+alteração que nunca aconteceu.
+
+- [ ] **Step 3b: Seção 6.5 — re-keying das 19 FKs compostas para `team_id`**
+
+Esta é a seção que a "regra de linhagem" da spec não permitia escrever e que o caso 12 do teste
+comprova ser necessária. Ordem obrigatória: primeiro as chaves únicas de pai em `team_id`, depois
+trocar as FKs. As chaves `(owner_id, …)` existentes **permanecem** — os `insert`s das RPCs ainda
+listam `owner_id` e os índices históricos continuam válidos.
+
+```sql
+-- ===========================================================================
+-- Seção 6.5 — Integridade referencial composta passa a ser keyed por equipe
+-- ===========================================================================
+-- 6.5.1 Chaves únicas de pai em (team_id, ...) exigidas pelas 19 FKs.
+alter table public.leads
+  add constraint leads_team_id_id_key unique (team_id, id);
+alter table public.clients
+  add constraint clients_team_id_id_key unique (team_id, id);
+alter table public.lead_client_links
+  add constraint lead_client_links_team_id_id_key unique (team_id, id);
+alter table public.contracts
+  add constraint contracts_team_id_id_key unique (team_id, id),
+  add constraint contracts_team_client_id_key unique (team_id, client_id, id);
+alter table public.projects
+  add constraint projects_team_id_id_key unique (team_id, id),
+  add constraint projects_team_client_id_key unique (team_id, client_id, id);
+alter table public.expense_categories
+  add constraint expense_categories_team_id_id_key unique (team_id, id);
+alter table public.contract_installments
+  add constraint contract_installments_team_contract_id_key unique (team_id, contract_id, id);
+alter table public.financial_payments
+  add constraint financial_payments_team_contract_id_key unique (team_id, contract_id, id);
+
+-- 6.5.2 FK da própria coluna de fronteira: equipe com dado não é apagável.
+alter table public.leads
+  add constraint leads_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.lead_activities
+  add constraint lead_activities_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.lead_followups
+  add constraint lead_followups_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.lead_digital_checks
+  add constraint lead_digital_checks_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.clients
+  add constraint clients_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.lead_client_links
+  add constraint lead_client_links_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.contracts
+  add constraint contracts_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.projects
+  add constraint projects_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.client_activities
+  add constraint client_activities_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.project_tasks
+  add constraint project_tasks_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.project_revisions
+  add constraint project_revisions_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.expense_categories
+  add constraint expense_categories_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.contract_installments
+  add constraint contract_installments_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.financial_payments
+  add constraint financial_payments_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.financial_payment_allocations
+  add constraint financial_payment_allocations_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+alter table public.financial_expenses
+  add constraint financial_expenses_team_id_fk foreign key (team_id)
+  references public.teams (id) on delete restrict;
+
+-- 6.5.3 Drop das 19 FKs keyed por owner e recriação keyed por equipe.
+-- Casade igual à original em cada par (mantida de 0006/0008/0009):
+-- cascade = lead_client_links.lead_id, client_activities.client_id,
+--           project_tasks.project_id, project_revisions.project_id,
+--           contract_installments.contract_id. Todo o resto é restrict.
+alter table public.lead_client_links
+  drop constraint lead_client_links_lead_owner_fk,
+  add constraint lead_client_links_lead_team_fk foreign key (team_id, lead_id)
+    references public.leads (team_id, id) on delete cascade;
+alter table public.lead_client_links
+  drop constraint lead_client_links_client_owner_fk,
+  add constraint lead_client_links_client_team_fk foreign key (team_id, client_id)
+    references public.clients (team_id, id) on delete restrict;
+alter table public.contracts
+  drop constraint contracts_client_owner_fk,
+  add constraint contracts_client_team_fk foreign key (team_id, client_id)
+    references public.clients (team_id, id) on delete restrict;
+alter table public.contracts
+  drop constraint contracts_source_link_owner_fk,
+  add constraint contracts_source_link_team_fk foreign key (team_id, source_link_id)
+    references public.lead_client_links (team_id, id) on delete restrict;
+alter table public.projects
+  drop constraint projects_contract_owner_fk,
+  add constraint projects_contract_team_fk foreign key (team_id, client_id, contract_id)
+    references public.contracts (team_id, client_id, id) on delete restrict;
+alter table public.projects
+  drop constraint projects_source_link_owner_fk,
+  add constraint projects_source_link_team_fk foreign key (team_id, source_link_id)
+    references public.lead_client_links (team_id, id) on delete restrict;
+alter table public.client_activities
+  drop constraint client_activities_client_owner_fk,
+  add constraint client_activities_client_team_fk foreign key (team_id, client_id)
+    references public.clients (team_id, id) on delete cascade;
+alter table public.client_activities
+  drop constraint client_activities_project_owner_fk,
+  add constraint client_activities_project_team_fk foreign key (team_id, client_id, project_id)
+    references public.projects (team_id, client_id, id) on delete restrict;
+alter table public.client_activities
+  drop constraint client_activities_contract_owner_fk,
+  add constraint client_activities_contract_team_fk foreign key (team_id, client_id, contract_id)
+    references public.contracts (team_id, client_id, id) on delete restrict;
+alter table public.project_tasks
+  drop constraint project_tasks_project_owner_fk,
+  add constraint project_tasks_project_team_fk foreign key (team_id, project_id)
+    references public.projects (team_id, id) on delete cascade;
+alter table public.project_revisions
+  drop constraint project_revisions_project_owner_fk,
+  add constraint project_revisions_project_team_fk foreign key (team_id, project_id)
+    references public.projects (team_id, id) on delete cascade;
+alter table public.contract_installments
+  drop constraint contract_installments_contract_owner_fk,
+  add constraint contract_installments_contract_team_fk foreign key (team_id, contract_id)
+    references public.contracts (team_id, id) on delete cascade;
+alter table public.financial_payments
+  drop constraint financial_payments_contract_owner_fk,
+  add constraint financial_payments_contract_team_fk foreign key (team_id, contract_id)
+    references public.contracts (team_id, id) on delete restrict;
+alter table public.financial_payments
+  drop constraint financial_payments_related_owner_fk,
+  add constraint financial_payments_related_team_fk foreign key (team_id, contract_id, related_payment_id)
+    references public.financial_payments (team_id, contract_id, id) on delete restrict;
+alter table public.financial_payment_allocations
+  drop constraint financial_payment_allocations_payment_owner_fk,
+  add constraint financial_payment_allocations_payment_team_fk foreign key (team_id, contract_id, payment_id)
+    references public.financial_payments (team_id, contract_id, id) on delete restrict;
+alter table public.financial_payment_allocations
+  drop constraint financial_payment_allocations_installment_owner_fk,
+  add constraint financial_payment_allocations_installment_team_fk foreign key (team_id, contract_id, installment_id)
+    references public.contract_installments (team_id, contract_id, id) on delete restrict;
+alter table public.financial_expenses
+  drop constraint financial_expenses_category_owner_fk,
+  add constraint financial_expenses_category_team_fk foreign key (team_id, category_id)
+    references public.expense_categories (team_id, id) on delete restrict;
+alter table public.financial_expenses
+  drop constraint financial_expenses_project_owner_fk,
+  add constraint financial_expenses_project_team_fk foreign key (team_id, project_id)
+    references public.projects (team_id, id) on delete restrict;
+alter table public.financial_expenses
+  drop constraint financial_expenses_contract_owner_fk,
+  add constraint financial_expenses_contract_team_fk foreign key (team_id, contract_id)
+    references public.contracts (team_id, id) on delete restrict;
+
+-- 6.5.4 Auditoria: nenhuma FK composta pode continuar keyed por owner_id.
+do $$
+declare
+  v_row record;
+begin
+  for v_row in
+    select con.conname, cls.relname as tablename,
+           pg_catalog.pg_get_constraintdef(con.oid) as def
+    from pg_catalog.pg_constraint as con
+      join pg_catalog.pg_class as cls on cls.oid = con.conrelid
+      join pg_catalog.pg_namespace as ns on ns.oid = cls.relnamespace
+    where ns.nspname = 'public' and con.contype = 'f'
+      and pg_catalog.pg_get_constraintdef(con.oid) ilike '%(owner_id,%'
+  loop
+    raise exception 'FK composta ainda keyed por owner: %.%', v_row.tablename, v_row.conname
+      using errcode = 'P0001';
+  end loop;
+end $$;
+```
+
+Por que o re-key nunca quebra os dados existentes: cada `owner_id` legado recebe uma equipe
+própria na Seção 6, e toda FK composta `(owner_id, …)` já garantia pai e filho com o mesmo
+`owner_id`. Logo pai e filho caem sempre na mesma `team_id`, e o `add constraint` de 6.5.3 valida
+sem exceções. Se a asserção de 6.5.4 falhar em produção, a causa é dado órfão anterior — a
+migration aborta e nada fica meio migrado (toda a Seção 5–8 roda na mesma transação da
+aplicação).
+
+- [ ] **Step 4: Seção 7 — swap de policies (owner → equipe) com auditoria de segurança**
+
+```sql
+-- ===========================================================================
+-- Seção 7 — Policies por equipe nas tabelas de negocio
+-- ===========================================================================
+-- 7.1 Audita antes de derrubar: nenhuma policy fora do padrao owner pode existir.
+do $$
+declare
+  v_row record;
+begin
+  for v_row in
+    select tablename, policyname, qual, with_check, cmd
+    from pg_catalog.pg_policies
+    where schemaname = 'public'
+      and tablename in (
+        'leads', 'lead_activities', 'lead_followups', 'lead_digital_checks',
+        'clients', 'lead_client_links', 'contracts', 'projects', 'client_activities',
+        'project_tasks', 'project_revisions',
+        'expense_categories', 'contract_installments',
+        'financial_payments', 'financial_payment_allocations', 'financial_expenses'
+      )
+  loop
+    if coalesce(v_row.qual, '') || coalesce(v_row.with_check, '')
+       not ilike '%owner_id%'
+       and coalesce(v_row.qual, '') || coalesce(v_row.with_check, '')
+           not ilike '%owns_lead%'
+       and coalesce(v_row.qual, '') || coalesce(v_row.with_check, '')
+           not ilike '%team_id%' then
+      raise exception 'Policy inesperada % on %: "%". Auditar manualmente antes de aplicar 0011.',
+        v_row.policyname, v_row.tablename, coalesce(v_row.qual, v_row.with_check, '')
+        using errcode = 'P0001';
+    end if;
+    execute format('drop policy %I on public.%I', v_row.policyname, v_row.tablename);
+  end loop;
+end $$;
+
+-- 7.2 Recria as policies pelo critério de equipe.
+do $$
+declare
+  v_row record;
+begin
+  for v_row in
+    select * from (values
+      ('leads', 'select,insert,update,delete'),
+      ('lead_activities', 'select,insert,update,delete'),
+      ('lead_followups', 'select,insert,update,delete'),
+      ('lead_digital_checks', 'select,insert,update,delete'),
+      ('clients', 'select'),
+      ('lead_client_links', 'select'),
+      ('contracts', 'select'),
+      ('projects', 'select'),
+      ('client_activities', 'select'),
+      ('project_tasks', 'select,insert,update,delete'),
+      ('project_revisions', 'select,insert,update'),
+      ('expense_categories', 'select'),
+      ('contract_installments', 'select'),
+      ('financial_payments', 'select'),
+      ('financial_payment_allocations', 'select'),
+      ('financial_expenses', 'select')
+    ) as t(tbl, ops)
+  loop
+    if pg_catalog.position('select' in v_row.ops) > 0 then
+      execute format(
+        'drop policy if exists %I on public.%I', v_row.tbl || '_team_select', v_row.tbl);
+      execute format(
+        'create policy %I on public.%I for select to authenticated '
+        'using (public.is_team_member(team_id))',
+        v_row.tbl || '_team_select', v_row.tbl);
+    end if;
+    if pg_catalog.position('insert' in v_row.ops) > 0 then
+      execute format(
+        'drop policy if exists %I on public.%I', v_row.tbl || '_team_insert', v_row.tbl);
+      execute format(
+        'create policy %I on public.%I for insert to authenticated '
+        'with check (public.is_team_member(team_id))',
+        v_row.tbl || '_team_insert', v_row.tbl);
+    end if;
+    if pg_catalog.position('update' in v_row.ops) > 0 then
+      execute format(
+        'drop policy if exists %I on public.%I', v_row.tbl || '_team_update', v_row.tbl);
+      execute format(
+        'create policy %I on public.%I for update to authenticated '
+        'using (public.is_team_member(team_id)) '
+        'with check (public.is_team_member(team_id))',
+        v_row.tbl || '_team_update', v_row.tbl);
+    end if;
+    if pg_catalog.position('delete' in v_row.ops) > 0 then
+      execute format(
+        'drop policy if exists %I on public.%I', v_row.tbl || '_team_delete', v_row.tbl);
+      execute format(
+        'create policy %I on public.%I for delete to authenticated '
+        'using (public.is_team_member(team_id))',
+        v_row.tbl || '_team_delete', v_row.tbl);
+    end if;
+  end loop;
+end $$;
+
+-- 7.3 `public.owns_lead` deixa de ser porta de entrada: revogar execução.
+revoke all on function public.owns_lead(uuid) from public, anon, authenticated;
+```
+
+- [ ] **Step 5: Seção 8 — triggers de carimbo e imutabilidade**
+
+Nomes com prefixo ordinal porque o PostgreSQL dispara triggers `BEFORE` do mesmo momento em **ordem alfabética**; o carimbo precisa rodar antes de qualquer validação que dependa de `team_id`.
+
+```sql
+-- ===========================================================================
+-- Seção 8 — Carimbo de equipe, última alteração e imutabilidade
+-- ===========================================================================
+create or replace function public.stamp_team_columns()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.team_id is null then
+    new.team_id := public.current_user_team_id();
+  end if;
+  new.updated_by := auth.uid();
+  return new;
+end;
+$$;
+
+create or replace function public.guard_team_immutable()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+begin
+  if new.team_id is distinct from old.team_id then
+    raise exception 'Equipe não pode ser alterada.' using errcode = '42501';
+  end if;
+  if new.owner_id is distinct from old.owner_id then
+    raise exception 'O autor da linha não pode ser alterado.' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.stamp_team_columns() from public, anon;
+revoke all on function public.guard_team_immutable() from public, anon;
+
+do $$
+declare
+  v_tbl text;
+begin
+  foreach v_tbl in array array[
+    'leads', 'lead_activities', 'lead_followups', 'lead_digital_checks',
+    'clients', 'lead_client_links', 'contracts', 'projects', 'client_activities',
+    'project_tasks', 'project_revisions',
+    'expense_categories', 'contract_installments',
+    'financial_payments', 'financial_payment_allocations', 'financial_expenses'
+  ] loop
+    execute format('drop trigger if exists %I on public.%I', v_tbl || '_00_stamp_team', v_tbl);
+    execute format(
+      'create trigger %I before insert or update on public.%I '
+      'for each row execute function public.stamp_team_columns()',
+      v_tbl || '_00_stamp_team', v_tbl);
+    execute format('drop trigger if exists %I on public.%I', v_tbl || '_01_guard_team', v_tbl);
+    execute format(
+      'create trigger %I before update on public.%I '
+      'for each row execute function public.guard_team_immutable()',
+      v_tbl || '_01_guard_team', v_tbl);
+  end loop;
+end $$;
+```
+
+- [ ] **Step 6: Índices de consulta por equipe (espelhos dos índices de dono)**
+
+```sql
+create index if not exists leads_team_status_idx on public.leads (team_id, status);
+create index if not exists leads_team_created_idx on public.leads (team_id, created_at desc);
+create index if not exists leads_team_next_contact_idx on public.leads (team_id, next_contact_at);
+create index if not exists lead_activities_team_lead_idx on public.lead_activities (team_id, lead_id, created_at desc);
+create index if not exists lead_followups_team_lead_idx on public.lead_followups (team_id, lead_id);
+create index if not exists lead_followups_team_due_idx on public.lead_followups (team_id, status, due_at);
+create index if not exists clients_team_name_idx on public.clients (team_id, pg_catalog.lower(name));
+create index if not exists contracts_team_client_idx on public.contracts (team_id, client_id);
+create index if not exists contracts_team_status_idx on public.contracts (team_id, status);
+create index if not exists projects_team_client_idx on public.projects (team_id, client_id);
+create index if not exists projects_team_status_idx on public.projects (team_id, status);
+create index if not exists project_tasks_team_project_idx on public.project_tasks (team_id, project_id);
+create index if not exists client_activities_team_client_idx on public.client_activities (team_id, client_id, created_at desc);
+create index if not exists financial_expenses_team_date_idx on public.financial_expenses (team_id, expense_date);
+create index if not exists financial_payments_team_date_idx on public.financial_payments (team_id, received_at desc);
+create index if not exists expense_categories_team_active_idx on public.expense_categories (team_id, lower(name)) where archived_at is null;
+```
+
+Nomes de coluna verificados nas migrations de origem: `financial_expenses.expense_date`
+(0009:101), `financial_payments.received_at` (0009:48) e `expense_categories.archived_at`
+(usado em 0009:1120) — os índices acima espelham `financial_expenses_owner_due_idx`,
+`financial_payments_owner_*` e `expense_categories_owner_name_key` no critério de equipe.
+
+- [ ] **Step 7: Rodar o gate documental e commit (após autorização + aplicação remota da Seção 5-8)**
+
+```bash
+grep -c "_team_select\|_team_insert\|_team_update\|_team_delete" supabase/migrations/0011_etapa3_teams.sql
+npm test && npm run build && npm run lint
+git add supabase/migrations/0011_etapa3_teams.sql supabase/tests/etapa3_teams.sql
+git commit -m "feat: migrar isolamento de dados para equipe no schema"
+```
+Expected: contagem ≥ 39 (select em 16 + insert em 6 + update em 6 + delete em 5, contando drop e create).
+
+---
+
+---
+
+### Task 5: Seção 9 e 10 — reescrita das 26 RPCs de negócio e dos joins de relatório
+
+**Files:**
+- Modify: `supabase/migrations/0011_etapa3_teams.sql` (acrescentar Seção 9 e Seção 10)
+- Modify: `supabase/tests/etapa3_teams.sql` (acrescentar casos 13 a 17)
+
+**Interfaces:**
+- Consumes: `team_id uuid not null default public.current_user_team_id()` nas 16 tabelas (Task 4).
+- Produces: as 26 RPCs de `0006`/`0008`/`0009` com fronteira de equipe, com **assinatura inalterada**
+  (exceto `resolve_expense_client_id`), e as 5 views + os joins de `0010` re-keyados. A UI não muda
+  nenhum nome de RPC. Mensagem de erro nova: `Equipe não ativa: crie sua equipe ou aceite um convite.`
+  (SQLSTATE `42501`) — a Task 7 a traduz.
+
+**Por que essa task existe.** As RPCs são `security definer`, então a RLS não as protege: cada uma
+filtra com `owner_id = v_owner`. Sem a reescrita, o membro 2 vê `0 registros` em todas as telas e a
+conversão de um lead do irmão falha com "Lead não encontrado".
+
+**Inventário verificado (obtido por `grep -c` em 2026-11-30):**
+
+| Forma no SQL | Ocorrências em 0006+0008+0009 | Regra |
+| --- | --- | --- |
+| `owner_id = v_owner` | 103 | → `team_id = v_team` |
+| `v_owner::text` (todos dentro de `hashtextextended(`) | 24 | → `v_team::text` |
+| `<a>.owner_id = <b>.owner_id` (join entre tabelas) | 3 | → `<a>.team_id = <b>.team_id` |
+| `owner_id = old.owner_id` / `owner_id = new.owner_id` | 2 / 3 | → `team_id = old.team_id` / `new.team_id` |
+| `p_owner` em `resolve_expense_client_id` | 2 usos + assinatura | → `p_team` (exige `drop function`) |
+| `on conflict (owner_id, …)` | **0** | nada a fazer — os únicos conflitos são `(creation_key)`, `(idempotency_key)` |
+
+Fonte autorizada por RPC (26 funções; `update_client` é redefinido 3× ao longo das migrations e a
+versão de `0009` é a vigente):
+
+| Arquivo | Funções |
+| --- | --- |
+| `0006_etapa3_clients.sql` | `guard_converted_lead_financials`, `convert_lead_to_client`, `create_client`, `archive_client` |
+| `0008_etapa3_projects.sql` | `create_project`, `update_project`, `set_project_status`, `deliver_project`, `lock_project_task_mutations`, `reorder_project_tasks` |
+| `0009_etapa3_finance.sql` | `update_client`, `create_contract`, `replace_contract_installments`, `adjust_contract`, `cancel_contract`, `record_payment`, `resolve_expense_client_id`, `create_expense_category`, `archive_expense_category`, `create_expense`, `update_expense`, `pay_expense`, `cancel_expense`, `get_financial_summary`, `get_cash_flow`, `get_expense_category_totals` |
+
+- [ ] **Step 1: Escrever os testes RED (casos 13 a 17)**
+
+Acrescentar ao fim de `supabase/tests/etapa3_teams.sql`, antes do `rollback;` final, seguindo o
+padrão de savepoint dos casos 7-12 da Task 4.
+
+```sql
+-- Caso 13: membro 2 edita cliente do membro 1 (update_client é definer e filtrava por owner)
+savepoint t13;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_res jsonb; v_client uuid;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Barbearia Norte', '5521988880000')
+    returning id into v_lead;
+  v_res := public.convert_lead_to_client(v_lead, 'Site institucional', 1800, current_date);
+  v_client := (v_res ->> 'client_id')::uuid;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  v_res := public.update_client(v_client, jsonb_build_object('notes', 'Negociado pelo irmão'));
+  -- update_client devolve jsonb_build_object('client', …, 'contract', …) (0009:698)
+  if (v_res -> 'client' ->> 'notes') is distinct from 'Negociado pelo irmão' then
+    raise exception 'Caso 13 falhou: update_client do membro 2 não persistiu';
+  end if;
+  if (select owner_id from public.clients where id = v_client)
+     is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
+    raise exception 'Caso 13 falhou: update_client reatribuiu o autor da linha';
+  end if;
+  if (select updated_by from public.clients where id = v_client)
+     is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
+    raise exception 'Caso 13 falhou: updated_by não registrou o membro 2';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t13;
+
+-- Caso 14: membro 2 grava recebimento no contrato do membro 1 e a view financeira vê o dinheiro.
+-- Antes do re-key, report_financial_entries fazia
+--   join contracts ct on ct.id = p.contract_id and ct.owner_id = p.owner_id
+-- com INNER JOIN: o recibo do membro 2 simplesmente desaparecia do relatório.
+savepoint t14;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_res jsonb; v_client uuid; v_contract uuid; v_payment jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone, niche, city)
+    values ('Barbearia Sul', '5521977770000', 'barbearia', 'Rio de Janeiro')
+    returning id into v_lead;
+  v_res := public.convert_lead_to_client(v_lead, 'Landing page', 900, current_date);
+  v_client := (v_res ->> 'client_id')::uuid;
+  v_contract := (v_res ->> 'contract_id')::uuid;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  v_payment := public.record_payment(jsonb_build_object(
+    'contract_id', v_contract, 'type', 'receipt', 'amount', '900.00',
+    'received_at', to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'idempotency_key', gen_random_uuid()
+  ));
+  if not exists (
+    select 1 from public.report_financial_entries f
+    where f.kind = 'receipt' and f.entry_id = (v_payment ->> 'id')::uuid and f.amount = 900
+  ) then
+    raise exception 'Caso 14 falhou: recibo de outro autor sumiu do relatório por join em owner_id';
+  end if;
+  if (select cd.niche from public.report_client_dimensions cd where cd.client_id = v_client)
+     is distinct from 'barbearia' then
+    raise exception 'Caso 14 falhou: dimensions do cliente de autor diferente se perdeu';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t14;
+
+-- Caso 15: RPC financeira do membro 2 sobre pai do membro 1 (o cenário que derrubou a linhagem)
+savepoint t15;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_res jsonb; v_contract uuid; v_category uuid; v_expense jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Petshop Leste', '5521966660000')
+    returning id into v_lead;
+  v_contract := (public.convert_lead_to_client(v_lead, 'Sistema', 3000, current_date)
+                 ->> 'contract_id')::uuid;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  v_category := (public.create_expense_category('Hospedagem') ->> 'id')::uuid;
+  v_expense := public.create_expense(jsonb_build_object(
+    'description', 'Hospedagem do site do petshop', 'amount', '60.00',
+    'expense_date', current_date, 'category_id', v_category, 'contract_id', v_contract
+  ));
+  if not exists (
+    select 1 from public.report_financial_entries f
+    where f.kind = 'expense' and f.entry_id = (v_expense ->> 'id')::uuid
+      and f.contract_id = v_contract and f.category_name = 'Hospedagem'
+  ) then
+    raise exception 'Caso 15 falhou: despesa de outro autor não chegou ao consolidado';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t15;
+
+-- Caso 16: membro 2 cria tarefa no projeto do membro 1. Tasks não têm RPC: o caminho
+-- é INSERT direto pela RLS + o trigger de statement lock_project_task_mutations (0008:722).
+savepoint t16;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_res jsonb; v_project uuid; v_task uuid;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Clinica Oeste', '5521955550000')
+    returning id into v_lead;
+  v_res := public.convert_lead_to_client(v_lead, 'Site + SEO', 4200, current_date);
+  v_project := (v_res ->> 'project_id')::uuid;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  insert into public.project_tasks (project_id, title)
+    values (v_project, 'Entregar cores finais')
+    returning id into v_task;
+  if (select team_id from public.project_tasks where id = v_task)
+     is distinct from (select team_id from public.projects where id = v_project) then
+    raise exception 'Caso 16 falhou: tarefa nasceu em outra equipe';
+  end if;
+  if (select owner_id from public.project_tasks where id = v_task)
+     is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
+    raise exception 'Caso 16 falhou: o autor da tarefa não é quem inseriu';
+  end if;
+  perform public.reorder_project_tasks(v_project, array[v_task]);
+end $$;
+reset role;
+rollback to savepoint t16;
+
+-- Caso 17: usuário autenticado sem equipe recebe a mensagem de equipe inativa, não um erro opaco
+savepoint t17;
+insert into public.auth_users_seed_probe (id) values ('a0000000-0000-4000-8000-000000000009');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000009', true);
+do $$
+begin
+  begin
+    perform public.create_client(jsonb_build_object('name', 'Cliente sem equipe'));
+    raise exception 'Caso 17 falhou: create_client deveria ter bloqueado sem equipe';
+  exception when insufficient_privilege then
+    if sqlerrm not like 'Equipe não ativa%' then
+      raise exception 'Caso 17 falhou: mensagem inesperada "%"', sqlerrm;
+    end if;
+  end;
+end $$;
+reset role;
+rollback to savepoint t17;
+```
+
+O `insert into public.auth_users_seed_probe` reutiliza o mesmo truque dos casos 1-6: o harness da
+Task 3 já cria um `auth_users` sintético para os três UUIDs; reutilize essa helper para o nono
+UUID em vez de inserir em `auth.users` diretamente. Se a Task 3 nomeou a helper de outra forma,
+ajuste este caso para o nome real — o requisito é só existir um usuário sem `team_members`.
+
+- [ ] **Step 2: Rodar o harness e confirmar que os casos 13-17 falham**
+
+```bash
+psql "$SUPABASE_DB_URL" -f supabase/tests/etapa3_teams.sql 2>&1 | tail -30
+```
+
+Expected: `ERROR: Caso 13 falhou: update_client do membro 2 não persistiu` (e 14/15/16/17
+fallham na mesma razão). Se o ambiente local não tem PostgreSQL sem Docker, registre a
+execução como pendente do gate remoto autorizado — como nas Tasks 3 e 4 — mas **não**
+marque a task como verificada.
+
+- [ ] **Step 3: Gerar o esqueleto da Seção 9 por derivação mecânica**
+
+Não reescrever 1.450 linhas à mão. Extrair cada função do arquivo autorizado, aplicar as 6
+transformações e revisar o resultado. O script é descartável (`/tmp`), o que entra na migration é
+a saída revisada.
+
+```bash
+: > /tmp/wp4_rpcs_raw.sql
+extract() { sed -n "/^create or replace function public\.$2(/,/^\$\$;$/p" "supabase/migrations/$1.sql" >> /tmp/wp4_rpcs_raw.sql; }
+for fn in guard_converted_lead_financials convert_lead_to_client create_client archive_client; do
+  extract 0006_etapa3_clients.sql "$fn"; done
+for fn in create_project update_project set_project_status deliver_project lock_project_task_mutations reorder_project_tasks; do
+  extract 0008_etapa3_projects.sql "$fn"; done
+for fn in update_client create_contract replace_contract_installments adjust_contract cancel_contract \
+          record_payment resolve_expense_client_id create_expense_category archive_expense_category \
+          create_expense update_expense pay_expense cancel_expense \
+          get_financial_summary get_cash_flow get_expense_category_totals; do
+  extract 0009_etapa3_finance.sql "$fn"; done
+grep -c '^create or replace function public\.' /tmp/wp4_rpcs_raw.sql
+```
+
+Expected: `26`. Qualquer outro número significa que um nome de função está errado — corrigir a
+lista antes de continuar.
+
+```bash
+sed -E \
+  -e 's/\b([a-z_]+)\.owner_id = ([a-z_]+)\.owner_id\b/\1.team_id = \2.team_id/g' \
+  -e 's/\bowner_id = (old|new)\.owner_id\b/team_id = \1.team_id/g' \
+  -e 's/\bowner_id = v_owner\b/team_id = v_team/g' \
+  -e 's/\bv_owner::text\b/v_team::text/g' \
+  -e 's/(  v_owner uuid := auth\.uid\(\);)/\1\n  v_team uuid := public.current_user_team_id();/' \
+  -e "s/(  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;)/\1\n  if v_team is null then raise exception 'Equipe não ativa: crie sua equipe ou aceite um convite.' using errcode = '42501'; end if;/" \
+  /tmp/wp4_rpcs_raw.sql > /tmp/wp4_rpcs_team.sql
+
+grep -c 'team_id = v_team' /tmp/wp4_rpcs_team.sql
+grep -c 'v_team::text' /tmp/wp4_rpcs_team.sql
+grep -c 'Equipe não ativa' /tmp/wp4_rpcs_team.sql
+grep -n 'owner_id = v_owner\|v_owner::text' /tmp/wp4_rpcs_team.sql
+```
+
+Expected: `103`, `24`, `18`, e a última busca **vazia**. As regras têm essa ordem porque
+`p.owner_id = old.owner_id` precisa casar na regra de join (com alias dos dois lados) antes da
+regra de trigger; invertê-las produziria `p.owner_id = old.team_id`.
+
+- [ ] **Step 4: Corrigir à mão as 5 exceções que o sed não cobre**
+
+1. **`guard_converted_lead_financials`** não declara `v_owner` (é trigger `security definer`), então o
+   sed só trocou os joins. Conferir linha a linha: `where lead_id = old.id and owner_id = old.owner_id`
+   deve virar `where lead_id = old.id and team_id = old.team_id`, e o mesmo para cada `clients`,
+   `contracts`, `projects` consultado. É a guarda que impede desfazer a conversão de um lead já
+   convertido por outro membro.
+2. **`resolve_expense_client_id`** muda de assinatura (`p_owner uuid` → `p_team uuid`), e
+   `create or replace function` não permite mudar argumentos. Acrescentar **antes** da definição:
+
+```sql
+drop function if exists public.resolve_expense_client_id(uuid, uuid, uuid);
+create function public.resolve_expense_client_id(p_team uuid, p_project_id uuid, p_contract_id uuid)
+```
+
+   e no corpo, `where ... owner_id = p_owner` → `where ... team_id = p_team`. Os dois chamadores
+   dentro da Seção 9 passam `v_team` (o sed já fez isso em `create_expense`/`update_expense` se a
+   chamada for `resolve_expense_client_id(v_owner, …)` — verificar com
+   `grep -n "resolve_expense_client_id(" /tmp/wp4_rpcs_team.sql` e trocar `v_owner` por `v_team`).
+   Reaplicar o controle de acesso com o par de novos argumentos:
+
+```sql
+revoke all on function public.resolve_expense_client_id(uuid, uuid, uuid) from public, anon, authenticated;
+grant execute on function public.resolve_expense_client_id(uuid, uuid, uuid) to authenticated;
+```
+
+   (é função auxiliar chamada por outras `security definer`; não deve ser executável do cliente.)
+3. **Os 7 guards multi-linha** e o **1 `return null`** não são tocados pelo sed. São exatamente:
+   `0006:268`, `0006:428`, `0006:543`, `0006:651`, `0008:316`, `0009:558`, `0009:1638` e
+   `0008:713`. Inserir manualmente o `if v_team is null …` logo após o `end if;` do guard de
+   sessão nos sete primeiros; no último (`lock_project_task_mutations`, que retorna `null` sem
+   equipe), trocar por `if v_owner is null or public.current_user_team_id() is null then return null; end if;`
+   — sem equipe não há lock a tomar, e o `null` já é o sinal de "nada travável" para o chamador.
+4. **`hashtextextended`**: os 24 `v_owner::text` são todos chaves de advisory lock, então a
+   substituição por `v_team::text` está correta, mas a semântica muda de "serialize por autor" para
+   "serialize por equipe". Isso é **intencional** e desejável: parcelas de um contrato da equipe
+   precisam de serialização independente de quem clicou. Registrar no comentário do cabeçalho da
+   Seção 9.
+5. **`client_activities.created_by`** e **`financial_payments.created_by`** não aparecem como
+   predicado `owner_id = v_owner`; permanecem `default auth.uid()` e o check continua válido. Se
+   alguma RPC do inventário inserir `created_by` explicitamente com `v_owner`, deixar como está —
+   é o autor, não a fronteira.
+
+Depois das correções:
+
+```bash
+grep -n 'owner_id' /tmp/wp4_rpcs_team.sql | grep -v 'owner_id,$\|owner_id =\s*v_owner\|(owner_id\|owner_id text\|owner_id uuid' | head -40
+```
+
+Expected: as sobras são inserções de autoria (`insert … (owner_id, …) values (v_owner, …)`) e
+seleções de exibição. Nenhuma delas pode ser predicado de isolamento.
+
+- [ ] **Step 5: Colar a Seção 9 na migration com cabeçalho e grants**
+
+```sql
+-- ===========================================================================
+-- Seção 9 — Reescrita das 26 RPCs de negocio: fronteira passa a ser a equipe
+-- ---------------------------------------------------------------------------
+-- Derivada mecanicamente de 0006/0008/0009 (sed, Task 5) com as 5 exceções
+-- corrigidas a mao. Regras aplicadas:
+--   owner_id = v_owner        -> team_id = v_team          (103x)
+--   v_owner::text (locks)     -> v_team::text              (24x, serializa por equipe)
+--   a.owner_id = b.owner_id   -> a.team_id = b.team_id     (3x)
+--   owner_id = old/new.owner  -> team_id = old/new.team_id (5x)
+-- As 400 linhas de INSERT continuam usando v_owner := auth.uid() como autor da
+-- linha; o que mudou e apenas o criterio de alcance.
+-- ===========================================================================
+```
+
+Em seguida o conteúdo de `/tmp/wp4_rpcs_team.sql`. **Não** reexecutar `grant`/`revoke` para as 25
+funções cuja assinatura não mudou — os grants de `0006`/`0008`/`0009` já valem para `create or
+replace`. Só `resolve_expense_client_id` precisa do par novo (item 2 acima).
+
+- [ ] **Step 6: Seção 10 — re-key dos joins de `0010` (Relatórios)**
+
+`0010` não tem nenhuma função `security definer` (0 ocorrências) e 5 views
+`with (security_invoker = true)`. O isolamento dos relatórios sempre veio da RLS, então as
+policies da Task 4 já bastam para a fronteira. O que **quebra** são os 13 joins `x.owner_id =
+y.owner_id` (0010:189, 190, 197, 247, 269, 292, 293, 294, 437, 449, 461, 472, 1109): com dois
+autores na equipe, um `INNER JOIN` desses **descarta dinheiro** (caso 14) e um `LEFT JOIN`
+silencia o cliente (caso 15).
+
+```sql
+-- ===========================================================================
+-- Seção 10 — Views e RPCs de relatorio: joins de integridade passam a ser de equipe
+-- ===========================================================================
+-- Reexecuta, ja re-keyed, as cinco views e as seis RPCs de 0010 que possuem
+-- predicado "<alias>.owner_id = <alias>.owner_id". Todas as definicoes de 0010
+-- usam "create or replace", entao reexecutar aqui e idempotente.
+-- Isolamento nao muda: as funcoes continuam security invoker e dependem das
+-- policies _team_* da Secao 7.
+```
+
+Gerar o corpo com o mesmo processo mecânico:
+
+```bash
+: > /tmp/wp4_reports_raw.sql
+for fn in report_client_dimensions report_project_dimensions report_financial_entries \
+          report_consolidated_facts report_export_detail; do
+  sed -n "/^create or replace view public\.$fn$/,/^;$/p" supabase/migrations/0010_etapa3_reports.sql >> /tmp/wp4_reports_raw.sql
+done
+for fn in get_report_prospecting get_report_opportunities get_report_clients get_report_projects \
+          get_report_financial get_report_consolidated get_report_export get_report_filter_options \
+          report_export_scope; do
+  sed -n "/^create or replace function public\.$fn(/,/^\$\$;$/p" supabase/migrations/0010_etapa3_reports.sql >> /tmp/wp4_reports_raw.sql
+done
+grep -c '\.owner_id = .*\.owner_id' /tmp/wp4_reports_raw.sql
+
+sed -E \
+  -e 's/\b([a-z_]+)\.owner_id = ([a-z_]+)\.owner_id\b/\1.team_id = \2.team_id/g' \
+  -e 's/\bjoin public\.leads l on l\.id = a\.lead_id and l\.owner_id = a\.owner_id\b/join public.leads l on l.id = a.lead_id and l.team_id = a.team_id/g' \
+  /tmp/wp4_reports_raw.sql > /tmp/wp4_reports_team.sql
+
+grep -c '\.team_id = .*\.team_id' /tmp/wp4_reports_team.sql
+grep -n '\.owner_id = .*\.owner_id' /tmp/wp4_reports_team.sql
+```
+
+Expected: a primeira contagem do bruto é `13` e a do transformado é `0`. A segunda regra é
+redundante de propósito (protege contra alias com `as`); se ela aparecer no diff final, remover.
+
+Cole o resultado na Seção 10. **Atenção a um caso que o sed não pode cobrir**: `0010:472` é
+`join public.lead_client_links lc on lc.lead_id = l.id and lc.owner_id = l.owner_id` dentro de uma
+contagem de conversões — conferir se a query também seleciona `owner_id` para agrupar; se sim, o
+agrupamento por autor vira agrupamento por equipe e a Task 12 precisa registrar isso.
+
+- [ ] **Step 7: Gate estático da reescrita**
+
+```bash
+grep -c 'team_id = v_team' supabase/migrations/0011_etapa3_teams.sql
+grep -c 'owner_id = v_owner' supabase/migrations/0011_etapa3_teams.sql
+grep -c 'Equipe não ativa' supabase/migrations/0011_etapa3_teams.sql
+grep -c 'v_team::text' supabase/migrations/0011_etapa3_teams.sql
+grep -c '^create or replace function public\.' supabase/migrations/0011_etapa3_teams.sql
+```
+
+Expected: `≥ 103`, **`0`**, `≥ 18`, `≥ 24`, e a contagem total de funções `= 26 (Task 5) + 7
+(Task 3) + 2 helpers (Task 3) + as views/RPCs de relatório como funções`. Se `owner_id = v_owner`
+for diferente de zero, existe predicado de isolamento antigo vivo — corrigir antes de aplicar.
+
+- [ ] **Step 8: Rodar o harness completo e o gate do projeto**
+
+```bash
+psql "$SUPABASE_DB_URL" -f supabase/tests/etapa3_teams.sql
+npm test && npm run build
+```
+
+Expected: casos 1-17 sem `ERROR`; suíte JS verde (a reescrita é SQL, nenhum teste unitário muda).
+
+- [ ] **Step 9: Commit (após autorização + aplicação remota das Seções 9-10)**
+
+```bash
+git add supabase/migrations/0011_etapa3_teams.sql supabase/tests/etapa3_teams.sql
+git commit -m "feat: reescrever RPCs e relatórios para a fronteira de equipe"
+```
+
+---
+
+### Task 6: Seção 11 — normalização e bloqueio de duplicidade dentro da equipe
+
+**Files:**
+- Modify: `supabase/migrations/0011_etapa3_teams.sql` (acrescentar Seção 11)
+- Create: `supabase/tests/etapa3_teams.sql` (casos 18 a 22 — acrescentar ao arquivo existente)
+- Create: `src/lib/duplicate-checks.ts`, `src/lib/duplicate-checks.test.ts`
+
+**Interfaces:**
+- Consumes: `public.canonical_phone(text)` (`0003:6`, immutable, `security invoker`,
+  `set search_path = ''`), as colunas geradas `leads.phone_canonical`, `leads.whatsapp_canonical`,
+  `leads.cnpj_digits` (`0003:32-38`), `team_id` das 16 tabelas (Task 4).
+- Produces: `public.canonical_email(text)`, `public.canonical_instagram(text)`, as colunas geradas
+  `leads.email_canonical` e `leads.instagram_canonical`, o trigger
+  `leads_10_block_duplicate`, a função `public.team_author_label(uuid) returns text`, o RPC
+  `public.find_lead_conflict(p_phone text, p_email text, p_instagram text) returns jsonb` e os
+  índices únicos por equipe `clients_team_cnpj_idx` e `expense_categories_team_name_key`. O formato
+  do erro do trigger é literal e a Task 7 faz o parse:
+
+```
+Lead duplicado na equipe: phone já cadastrado como "Barbearia Norte" por Carlos.
+```
+
+- [ ] **Step 1: Escrever o teste RED de normalização e duplicidade**
+
+```ts
+// src/lib/duplicate-checks.test.ts
+import { describe, expect, it } from 'vitest'
+import { DUPLICATE_FIELD_LABELS, duplicateErrorMessage, parseDuplicateError } from './duplicate-checks'
+
+describe('parseDuplicateError', () => {
+  it('extrai campo, nome e autor da mensagem estruturada do trigger', () => {
+    const parsed = parseDuplicateError(
+      'Lead duplicado na equipe: phone já cadastrado como "Barbearia Norte" por Carlos.'
+    )
+    expect(parsed).toEqual({ field: 'phone', leadName: 'Barbearia Norte', ownerName: 'Carlos' })
+  })
+
+  it('traduz instagram e email para rótulos pt-BR', () => {
+    expect(DUPLICATE_FIELD_LABELS.instagram).toBe('Instagram')
+    expect(DUPLICATE_FIELD_LABELS.email).toBe('E-mail')
+    expect(DUPLICATE_FIELD_LABELS.phone).toBe('Telefone ou WhatsApp')
+  })
+
+  it('retorna null quando a mensagem não é de duplicidade (não engole outros erros)', () => {
+    expect(parseDuplicateError('Equipe não ativa: crie sua equipe ou aceite um convite.')).toBeNull()
+    expect(parseDuplicateError(null)).toBeNull()
+  })
+
+  it('mantém (desconhecido) no parse e troca pelo rótulo amigável na mensagem', () => {
+    const parsed = parseDuplicateError(
+      'Lead duplicado na equipe: email já cadastrado como "clínica" por (desconhecido).'
+    )
+    expect(parsed?.ownerName).toBe('(desconhecido)')
+    expect(duplicateErrorMessage(parsed!)).toContain('Autor anterior')
+  })
+
+  it('monta a mensagem final com campo, nome do lead e autor', () => {
+    expect(duplicateErrorMessage({ field: 'instagram', leadName: 'Studio Pilates', ownerName: 'Ana' })).toBe(
+      'Já existe um lead com este Instagram: "Studio Pilates" (cadastrado por Ana). ' +
+        'Edite o registro existente em vez de criar um novo.'
+    )
+  })
+})
+```
+
+- [ ] **Step 2: Rodar e confirmar o RED**
+
+```bash
+npm test src/lib/duplicate-checks.test.ts
+```
+
+Expected: `Failed to load '/duplicate-checks'` (módulo ainda não existe).
+
+- [ ] **Step 3: Implementar `src/lib/duplicate-checks.ts`**
+
+```ts
+import { UNKNOWN_AUTHOR_LABEL } from './teams'
+
+export type DuplicateField = 'phone' | 'email' | 'instagram'
+
+export interface ParsedDuplicate {
+  field: DuplicateField
+  leadName: string
+  ownerName: string
+}
+
+export const DUPLICATE_FIELD_LABELS: Record<DuplicateField, string> = {
+  phone: 'Telefone ou WhatsApp',
+  email: 'E-mail',
+  instagram: 'Instagram',
+}
+
+const UNKNOWN_OWNER_SENTINEL = '(desconhecido)'
+
+const DUPLICATE_PATTERN = /^Lead duplicado na equipe: (phone|email|instagram) já cadastrado como "(.*)" por (.*)\.$/
+
+export function parseDuplicateError(message: string | null | undefined): ParsedDuplicate | null {
+  if (!message) return null
+  const match = DUPLICATE_PATTERN.exec(message)
+  if (!match) return null
+  return { field: match[1] as DuplicateField, leadName: match[2], ownerName: match[3] }
+}
+
+export function duplicateErrorMessage(parsed: ParsedDuplicate): string {
+  const owner = parsed.ownerName === UNKNOWN_OWNER_SENTINEL ? UNKNOWN_AUTHOR_LABEL : parsed.ownerName
+  return `Já existe um lead com este ${DUPLICATE_FIELD_LABELS[parsed.field]}: ` +
+    `"${parsed.leadName}" (cadastrado por ${owner}). Edite o registro existente em vez de criar um novo.`
+}
+```
+
+- [ ] **Step 4: Rodar e confirmar o GREEN**
+
+```bash
+npm test src/lib/duplicate-checks.test.ts
+```
+
+Expected: 5 testes passando.
+
+- [ ] **Step 5: Seção 11.1 — funções de normalização**
+
+`canonical_phone` já existe, é `immutable` e `security invoker` com `set search_path = ''` — as
+novas precisam das mesmas propriedades porque serão usadas em colunas `generated always as …
+stored`, que o PostgreSQL só aceita com função `immutable`.
+
+```sql
+-- ===========================================================================
+-- Seção 11 — Duplicidade dentro da equipe
+-- ===========================================================================
+-- 11.1 Normalização de e-mail e Instagram no mesmo padrao de canonical_phone (0003).
+create or replace function public.canonical_email(raw_email text)
+returns text
+language sql
+immutable
+security invoker
+set search_path = ''
+as $$
+  select case
+    when raw_email is null or pg_catalog.btrim(raw_email) = '' then null
+    else pg_catalog.lower(pg_catalog.btrim(raw_email))
+  end;
+$$;
+
+create or replace function public.canonical_instagram(raw_handle text)
+returns text
+language sql
+immutable
+security invoker
+set search_path = ''
+as $$
+  with trimmed as (
+    select pg_catalog.lower(pg_catalog.btrim(pg_catalog.coalesce(raw_handle, ''))) as value
+  ),
+  stripped as (
+    select pg_catalog.regexp_replace(
+      pg_catalog.regexp_replace(value, '^https?://(www\.)?instagram\.com/', '', 'i'),
+      '/.*$', '', 'g'
+    ) as value
+    from trimmed
+  ),
+  nulled as (
+    select pg_catalog.ltrim(pg_catalog.btrim(value), '@') as value from stripped
+  )
+  select case
+    when value = '' or value = 'direct' then null
+    when value ~ '^[a-z0-9._]{1,30}$' then value
+    else null
+  end
+  from nulled
+$$;
+
+revoke all on function public.canonical_email(text) from public;
+revoke all on function public.canonical_instagram(text) from public;
+grant execute on function public.canonical_email(text) to authenticated;
+grant execute on function public.canonical_instagram(text) to authenticated;
+```
+
+Não deixar a versão quebrada no arquivo. O motivo de `canonical_instagram` devolver `null` para
+formato inválido (em vez do texto cru, como faz `canonical_phone`) é que um handle inválido não
+serve como chave de unicidade: ele produziria colisões falsas e travaria o cadastro de leads reais.
+
+- [ ] **Step 6: Seção 11.2 — colunas geradas e a verificação de segurança da volatidade**
+
+```sql
+-- 11.2 Colunas geradas espelhando o padrao de 0003:32-38.
+alter table public.leads
+  add column if not exists email_canonical text
+    generated always as (public.canonical_email(email)) stored,
+  add column if not exists instagram_canonical text
+    generated always as (public.canonical_instagram(instagram)) stored;
+
+-- Guard de volatidade: se a funcao nao estiver IMMUTABLE o ALTER acima falha com
+-- mensagem opaca. Este bloco falha cedo com mensagem em pt-BR.
+do $$
+declare
+  v_proname text;
+begin
+  select p.proname into v_proname
+  from pg_catalog.pg_proc as p
+    join pg_catalog.pg_namespace as n on n.oid = p.pronamespace
+  where n.nspname = 'public'
+    and p.proname in ('canonical_email', 'canonical_instagram', 'canonical_phone')
+    and p.provolatile <> 'i';
+  if found then
+    raise exception 'Funcao de normalizacao "%" nao e immutable; coluna gerada nao pode usá-la.', v_proname
+      using errcode = 'P0001';
+  end if;
+end $$;
+```
+
+- [ ] **Step 7: Seção 11.3 — índice único condicional com auditoria de colisões**
+
+Antes de criar a uniqueness, é preciso saber se os dados atuais já colidem: um
+`create unique index` que falha no meio da migration aborta a transação inteira da Seção 5-11 e o
+usuário perde o resto do dia. O DO abaixo reporta os pares em conflito e **não** cria o índice
+se existirem — nesse caso a migration falha com dados acionáveis, e a duplicidade continua
+bloqueada pelo trigger (11.4), que é a linha de defesa primária.
+
+```sql
+-- 11.3 Unicidade por equipe. O indice e condicional: NULL nunca colide, entao
+-- lead sem telefone fica livre. phone_canonical e whatsapp_canonical formam um
+-- par unico separado para nao impedir que o mesmo numero apareca nos dois campos.
+do $$
+declare
+  v_conflicts bigint;
+begin
+  select count(*) into v_conflicts from (
+    select phone_canonical from public.leads
+    where phone_canonical is not null
+    group by team_id, phone_canonical having count(*) > 1
+  ) as dup;
+  if v_conflicts > 0 then
+    raise exception
+      '% telefone(s) repetido(s) dentro da mesma equipe. Resolver com '
+      || '''select team_id, phone_canonical, count(*), array_agg(name) from public.leads '
+      || 'where phone_canonical is not null group by 1,2 having count(*) > 1;'' antes de aplicar 0011.',
+      v_conflicts
+      using errcode = 'P0001';
+  end if;
+end $$;
+
+create unique index if not exists leads_team_phone_key
+  on public.leads (team_id, phone_canonical) where phone_canonical is not null;
+create unique index if not exists leads_team_email_key
+  on public.leads (team_id, email_canonical) where email_canonical is not null;
+create unique index if not exists leads_team_instagram_key
+  on public.leads (team_id, instagram_canonical) where instagram_canonical is not null;
+create index if not exists leads_team_whatsapp_idx on public.leads (team_id, whatsapp_canonical);
+
+-- Cliente e categoria de gasto passam a ser unicos por equipe, nao por autor:
+-- dois irmaos cadastrando o mesmo CNPJ e a mesma categoria e o bug que a equipe cria.
+create unique index if not exists clients_team_cnpj_idx
+  on public.clients (team_id, cnpj_digits) where cnpj_digits is not null;
+create unique index if not exists expense_categories_team_name_key
+  on public.expense_categories (team_id, lower(pg_catalog.btrim(name)));
+```
+
+Os índices antigos `clients_owner_cnpj_idx` (0006:78) e `expense_categories_owner_name_key`
+(0009:14) **permanecem**: são mais restritivos que os de equipe? Não — são mais fracos (escopo por
+autor dentro de uma equipe), e por isso não conflitam com os novos. Não dropar: os `ON CONFLICT`
+dos testes da WP3 e os índices históricos dependem deles.
+
+- [ ] **Step 8: Seção 11.4 — trigger de bloqueio com mensagem estruturada**
+
+Por que trigger se já existe índice único? O índice devolve `23505` com o nome do índice e as
+chaves brutas — impossível de transformar em "já existe o lead X, do Carlos". O trigger roda
+`BEFORE INSERT OR UPDATE`, resolve o nome e o autor, e produz a frase que a UI mostra. O ordinal
+`10` vem depois do `00_stamp_team`/`01_guard_team` (PostgreSQL dispara em ordem alfabética) para
+encontrar `team_id` já preenchido.
+
+O trigger é `security invoker` e `profiles` só tem a policy `profiles_select_own`
+(`0001_profiles.sql:20-24`), então um `join` direto em `profiles` dentro do trigger devolve `null`
+para o autor que é outra pessoa — a mensagem sairia sempre "(desconhecido)". Em vez de abrir a
+leitura de `profiles` para a equipe (a spec decide que `profiles` continua pessoal), uma função
+`security definer` devolve **somente o rótulo de exibição** de um usuário da mesma equipe: nada de
+e-mail completo, nada de linha de outra equipe.
+
+```sql
+-- 11.3.1 Rotulo de exibicao do autor, restrito a membros da mesma equipe.
+-- Devolve no maximo um texto (nome ou a parte local do e-mail). Nunca devolve
+-- dados de quem nao comparte a equipe com auth.uid().
+create or replace function public.team_author_label(p_user_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(
+    nullif(pg_catalog.btrim(pf.full_name), ''),
+    nullif(split_part(pf.email, '@', 1), '')
+  )
+  from public.profiles as pf
+  where pf.id = p_user_id
+    and exists (
+      select 1
+      from public.team_members as mine
+      join public.team_members as theirs on theirs.team_id = mine.team_id
+      where mine.user_id = auth.uid()
+        and theirs.user_id = pf.id
+    )
+$$;
+
+revoke all on function public.team_author_label(uuid) from public, anon;
+grant execute on function public.team_author_label(uuid) to authenticated;
+```
+
+```sql
+-- 11.4 Trigger de bloqueio (escopo: equipe). Nao usa owner_id como filtro: o irmao precisa
+-- ser avisado do lead que o usuario ja cadastrou. A projeção do `for` e o `raise`
+-- usam os mesmos aliases (other_id/other_name/other_author), e o nome do autor vem
+-- de public.team_author_label, nao de um join em profiles.
+create or replace function public.block_lead_duplicate()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  v_found record;
+begin
+  for v_found in
+    select cand.field, other.id as other_id, other.name as other_name,
+           other.author as other_author
+    from (
+      values
+        ('phone', new.phone_canonical),
+        ('email', new.email_canonical),
+        ('instagram', new.instagram_canonical)
+    ) as cand(field, value)
+    cross join lateral (
+      select l.id, l.name, public.team_author_label(l.owner_id) as author
+      from public.leads as l
+      where cand.value is not null
+        and l.team_id = new.team_id
+        and l.id is distinct from new.id
+        and (
+          (cand.field = 'phone'
+             and (l.phone_canonical = cand.value or l.whatsapp_canonical = cand.value))
+          or (cand.field = 'email' and l.email_canonical = cand.value)
+          or (cand.field = 'instagram' and l.instagram_canonical = cand.value)
+        )
+      order by l.created_at
+      limit 1
+    ) as other
+  loop
+    raise exception 'Lead duplicado na equipe: % já cadastrado como "%" por %.',
+      v_found.field, v_found.other_name,
+      coalesce(nullif(pg_catalog.btrim(v_found.other_author), ''), '(desconhecido)')
+      using errcode = '23505';
+  end loop;
+  return new;
+end;
+$$;
+
+revoke all on function public.block_lead_duplicate() from public, anon;
+
+drop trigger if exists leads_10_block_duplicate on public.leads;
+create trigger leads_10_block_duplicate
+  before insert or update on public.leads
+  for each row execute function public.block_lead_duplicate();
+```
+
+`security invoker` é obrigatório: dentro de uma RPC `security definer` o trigger veria `leads` com
+os privilégios do dono da função, mas a RLS continua sendo a do usuário chamador — como o trigger
+só consulta `leads` já visíveis pela policy `_team_select` da Task 4, ele enxerga exatamente a
+equipe. Um `security definer` aqui leria leads de outras equipes pelo `pg_dump` do autor.
+
+- [ ] **Step 9: Seção 11.5 — pré-checagem para a UI (`find_lead_conflict`)**
+
+A UI precisa avisar **enquanto** o usuário digita, antes de estourar o trigger. Um único RPC
+devolve os três campos de uma vez para o formulário fazer uma chamada por debounce.
+
+```sql
+-- 11.5 Consulta de conflito para a UI. security invoker: a RLS de equipe ja limita
+-- o resultado; nao ha motivo para expor autor de outra equipe.
+create or replace function public.find_lead_conflict(
+  p_phone text, p_email text, p_instagram text
+)
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = ''
+as $$
+  select pg_catalog.coalesce(
+    pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+      'field', c.field,
+      'lead_id', l.id,
+      'lead_name', l.name,
+      'status', l.status,
+      'owner_id', l.owner_id,
+      'owner_name', public.team_author_label(l.owner_id)
+    )),
+    '[]'::jsonb
+  )
+  from (
+    values
+      ('phone', public.canonical_phone(p_phone)),
+      ('email', public.canonical_email(p_email)),
+      ('instagram', public.canonical_instagram(p_instagram))
+  ) as c(field, value)
+  join public.leads as l
+    on (
+      c.value is not null
+      and l.id is not null
+      and (
+        (c.field = 'phone' and (l.phone_canonical = c.value or l.whatsapp_canonical = c.value))
+        or (c.field = 'email' and l.email_canonical = c.value)
+        or (c.field = 'instagram' and l.instagram_canonical = c.value)
+      )
+    )
+  where l.team_id = public.current_user_team_id()
+$$;
+
+revoke all on function public.find_lead_conflict(text, text, text) from public, anon;
+grant execute on function public.find_lead_conflict(text, text, text) to authenticated;
+```
+
+O retorno bate com o tipo `LeadConflict` da Task 1 (`field`, `lead_id`, `lead_name`, `status`,
+`owner_id: string | null`, `owner_name: string | null`).
+
+Diferença deliberada em relação ao trigger: o RPC **não** recebe o id do lead em edição, porque o
+formulário chama uma única vez com três campos e o `id is distinct from new.id` do trigger não tem
+equivalente sem um quarto parâmetro. Quem consome descarta `lead_id === leadId` na Task 11 — assim
+editar o próprio telefone continua permitido, exatamente como o trigger permite.
+
+- [ ] **Step 10: Testes SQL (casos 18 a 22)**
+
+```sql
+-- Caso 18: membro 2 cadastra o mesmo telefone (com formatacao diferente) do membro 1
+savepoint t18;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Barbearia Norte', '5521988880000');
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  begin
+    insert into public.leads (name, phone) values ('Barbearia Norte Nova', '+55 (21) 98888-0000');
+    raise exception 'Caso 18 falhou: duplicidade de telefone nao foi bloqueada';
+  exception when unique_violation then
+    if sqlerrm not like 'Lead duplicado na equipe: phone%' then
+      raise exception 'Caso 18 falhou: mensagem de conflito inesperada "%"', sqlerrm;
+    end if;
+  end;
+end $$;
+reset role;
+rollback to savepoint t18;
+
+-- Caso 19: mesmo telefone em EQUIPES diferentes continua permitido (isolamento nao virou global)
+savepoint t19;
+insert into public.teams (id, name, founder_user_id)
+values ('c0000000-0000-4000-8000-000000000010', 'Equipe C', 'b0000000-0000-4000-8000-000000000001');
+insert into public.team_members (team_id, user_id, role)
+values ('c0000000-0000-4000-8000-000000000010', 'b0000000-0000-4000-8000-000000000001', 'admin');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'b0000000-0000-4000-8000-000000000001', true);
+do $$
+begin
+  insert into public.leads (name, phone) values ('Outra Barbearia Norte', '+55 21 98888-0000');
+end $$;
+reset role;
+rollback to savepoint t19;
+
+-- Caso 20: canonical_instagram normaliza @, URL e maiusculas; find_lead_conflict enxerga
+savepoint t20;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_found jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  insert into public.leads (name, instagram) values ('Studio Pilates', 'https://instagram.com/StudioPilates/');
+  if (select instagram_canonical from public.leads
+      where name = 'Studio Pilates') is distinct from 'studiopilates' then
+    raise exception 'Caso 20 falhou: canonical_instagram nao normalizou a URL';
+  end if;
+  v_found := public.find_lead_conflict(null, null, '@studiopilates');
+  if jsonb_array_length(v_found) <> 1 then
+    raise exception 'Caso 20 falhou: find_lead_conflict nao encontrou o handle (got %)', v_found;
+  end if;
+  if v_found -> 0 ->> 'field' <> 'instagram' then
+    raise exception 'Caso 20 falhou: campo reportado errado';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t20;
+
+-- Caso 21: CNPJ e categoria de gasto agora colidem por equipe
+savepoint t21;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_cnpj text := '12345678000199';
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  perform public.create_client(jsonb_build_object('name', 'Cliente A', 'cnpj', v_cnpj));
+  perform public.create_expense_category('Hospedagem');
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  -- O segundo cadastro deve falhar (23505 do indice de equipe ou validacao da RPC). O erro e
+  -- engolido de proposito: a assercao abaixo e que prova a ausencia da linha, e nao o sqlerrm.
+  begin
+    perform public.create_client(jsonb_build_object('name', 'Cliente A duplicado', 'cnpj', v_cnpj));
+  exception when others then null;
+  end;
+  if (select count(*) from public.clients where cnpj_digits = v_cnpj) <> 1 then
+    raise exception 'Caso 21 falhou: CNPJ repetido na equipe criou % clientes',
+      (select count(*) from public.clients where cnpj_digits = v_cnpj);
+  end if;
+  begin
+    perform public.create_expense_category('  hospedagem ');
+  exception when others then null;
+  end;
+  if (select count(*) from public.expense_categories
+        where lower(btrim(name)) = 'hospedagem') <> 1 then
+    raise exception 'Caso 21 falhou: categoria repetida na equipe foi aceita';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t21;
+
+-- Caso 22: editar o proprio lead nao gera falso positivo (spec 11.1)
+savepoint t22;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_lead uuid; v_invite jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone, email)
+    values ('Barbearia Norte', '5521988880000', 'ber@exemplo.com')
+    returning id into v_lead;
+  -- Os canonicos continuam os mesmos: sem `l.id is distinct from new.id` no trigger,
+  -- o proprio update se denuncia e a edicao e abortada.
+  update public.leads set name = 'Barbearia Norte Ltda' where id = v_lead;
+  if (select name from public.leads where id = v_lead) <> 'Barbearia Norte Ltda' then
+    raise exception 'Caso 22 falhou: edicao do proprio lead foi bloqueada';
+  end if;
+  -- A guarda e por linha, nao por autor: outro membro tambem edita o mesmo registro
+  -- sem se denunciar (e nao por isso o conflito deixa de existir para uma outra linha).
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  update public.leads set name = 'Barbearia Norte Ltda ME' where id = v_lead;
+  if (select name from public.leads where id = v_lead) <> 'Barbearia Norte Ltda ME' then
+    raise exception 'Caso 22 falhou: membro 2 nao conseguiu editar o lead do membro 1';
+  end if;
+  begin
+    insert into public.leads (name, phone) values ('Clone', '5521988880000');
+    raise exception 'Caso 22 falhou: a guarda por linha abriu espaco para duplicidade real';
+  exception when unique_violation then
+    if sqlerrm not like 'Lead duplicado na equipe: phone%' then
+      raise exception 'Caso 22 falhou: mensagem de conflito inesperada "%"', sqlerrm;
+    end if;
+  end;
+end $$;
+reset role;
+rollback to savepoint t22;
+```
+
+Os dois `exception when others then null` são deliberados e não deixam o teste mudo: a asserção que
+importa vem **depois** deles, contando as linhas. Levantar a exceção dentro do bloco interno a faria
+ser capturada pelo próprio handler — por isso nenhum `raise exception 'Caso 21 falhou'` vive dentro
+dos `begin ... exception` acima.
+
+- [ ] **Step 11: Gate e commit (após autorização)**
+
+```bash
+grep -c 'leads_team_phone_key\|leads_team_email_key\|leads_team_instagram_key' supabase/migrations/0011_etapa3_teams.sql
+grep -n 'create trigger leads_10_block_duplicate' supabase/migrations/0011_etapa3_teams.sql
+npm test && npm run build && npm run lint
+git add supabase/migrations/0011_etapa3_teams.sql supabase/tests/etapa3_teams.sql src/lib/duplicate-checks.ts src/lib/duplicate-checks.test.ts
+git commit -m "feat: bloquear leads duplicados por equipe com mensagem contextualizada"
+```
+
+Expected: contagem `3`, trigger presente, suíte verde.
+
+---
+
+### Task 7: Camada de dados de equipe (`teamService` + `TeamProvider`)
+
+**Files:**
+- Create: `src/services/teamService.ts`
+- Test: `src/services/teamService.test.ts`
+- Create: `src/components/teams/teamContext.ts`
+- Create: `src/components/teams/TeamProvider.tsx`
+- Test: `src/components/teams/TeamProvider.test.tsx`
+- Create: `src/hooks/useTeamContext.ts`
+- Modify: `src/main.tsx:10-21`
+
+**Interfaces:**
+- Consumes: `TeamSnapshot`, `CreatedTeamInvite`, `InvitePreview`, `LeadConflict` (`src/types/team.ts`, Task 1); `requireSupabase`/`throwDbError` (`src/lib/db.ts:7-22`); `useAuth` (`src/hooks/useAuth.ts`).
+- Produces: `getTeamSnapshot(): Promise<TeamSnapshot>`, `createOwnTeam(name: string): Promise<string>`, `renameTeam(name: string): Promise<void>`, `createTeamInvite(email: string): Promise<CreatedTeamInvite>`, `revokeTeamInvite(inviteId: string): Promise<void>`, `previewTeamInvite(token: string): Promise<InvitePreview>`, `acceptTeamInvite(token: string): Promise<string>`, `findLeadConflict(input): Promise<LeadConflict[]>`; `TeamContext`, `TeamProvider`, `TeamContextValue`, `useTeamContext()`. As Tasks 8, 9, 10, 11, 12 consomem estes nomes exatos.
+
+Padrão adotado (já usado em `src/services/clientService.ts:235-259`): as RPCs de equipe devolvem frases pt-BR próprias; o serviço reconhece essas frases e as repassa **íntegras**, e delega tudo o mais a `throwDbError`. Sem essa lista, `translateDbError` reduziria "Esta conta já pertence a uma equipe." a "Registro duplicado.".
+
+- [ ] **Step 1: Escrever o teste do serviço (RED)**
+
+Criar `src/services/teamService.test.ts`:
+
+```ts
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const db = vi.hoisted(() => ({ rpc: vi.fn() }))
+vi.mock('../lib/db', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/db')>()
+  return { ...actual, requireSupabase: vi.fn(() => ({ rpc: db.rpc })) }
+})
+
+import {
+  acceptTeamInvite, createOwnTeam, createTeamInvite, findLeadConflict,
+  getTeamSnapshot, previewTeamInvite, renameTeam, revokeTeamInvite,
+} from './teamService'
+import type { TeamSnapshot } from '../types/team'
+
+const snapshot: TeamSnapshot = {
+  team: {
+    id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    name: 'Ber Studio',
+    founder_user_id: 'uu1',
+    created_at: '2026-11-30T12:00:00Z',
+    updated_at: '2026-11-30T12:00:00Z',
+  },
+  members: [{ user_id: 'uu1', email: 'eu@ber.dev', full_name: 'Bernardo', role: 'admin', joined_at: '2026-11-30T12:00:00Z' }],
+  invites: [],
+  generated_at: '2026-11-30T12:00:00Z',
+}
+
+describe('teamService', () => {
+  beforeEach(() => {
+    db.rpc.mockReset()
+  })
+
+  it('carrega o snapshot pela RPC sem filtrar no cliente', async () => {
+    db.rpc.mockResolvedValue({ data: snapshot, error: null })
+    await expect(getTeamSnapshot()).resolves.toEqual(snapshot)
+    expect(db.rpc).toHaveBeenCalledWith('list_team_snapshot', {})
+  })
+
+  it('repassa a frase pt-BR da RPC em vez da mensagem genérica', async () => {
+    db.rpc.mockResolvedValue({
+      data: null,
+      error: { message: 'Esta conta já pertence a uma equipe.' },
+    })
+    await expect(createOwnTeam('Outra')).rejects.toThrow('Esta conta já pertence a uma equipe.')
+  })
+
+  it('cria equipe devolvendo o uuid', async () => {
+    db.rpc.mockResolvedValue({ data: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', error: null })
+    await expect(createOwnTeam('  Ber Studio  ')).resolves.toBe('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+    expect(db.rpc).toHaveBeenCalledWith('create_own_team', { p_name: 'Ber Studio' })
+  })
+
+  it('falha quando a RPC de valor retorna null sem erro', async () => {
+    db.rpc.mockResolvedValue({ data: null, error: null })
+    await expect(createTeamInvite('irmao@ber.dev')).rejects.toThrow(
+      'O servidor retornou uma resposta vazia. Tente novamente.',
+    )
+  })
+
+  it('aceita convite passando o token cru', async () => {
+    db.rpc.mockResolvedValue({ data: 'team-uuid', error: null })
+    await expect(acceptTeamInvite('abc123')).resolves.toBe('team-uuid')
+    expect(db.rpc).toHaveBeenCalledWith('accept_team_invite', { p_token: 'abc123' })
+  })
+
+  it('normaliza os três argumentos de find_lead_conflict', async () => {
+    db.rpc.mockResolvedValue({ data: [], error: null })
+    await expect(findLeadConflict({ phone: '21 99999-0000' })).resolves.toEqual([])
+    expect(db.rpc).toHaveBeenCalledWith('find_lead_conflict', {
+      p_phone: '21 99999-0000',
+      p_email: null,
+      p_instagram: null,
+    })
+  })
+
+  it('revoga convite sem exigir corpo de resposta', async () => {
+    db.rpc.mockResolvedValue({ data: null, error: null })
+    await expect(revokeTeamInvite('i1')).resolves.toBeUndefined()
+    expect(db.rpc).toHaveBeenCalledWith('revoke_team_invite', { p_invite_id: 'i1' })
+  })
+
+  it('preview usa a RPC e devolve o jsonb', async () => {
+    db.rpc.mockResolvedValue({
+      data: { team_name: 'Ber Studio', invited_by_name: null, email: 'x@y.z', status: 'pending', expires_at: 'e', is_mine: false },
+      error: null,
+    })
+    await expect(previewTeamInvite('tok')).resolves.toMatchObject({ team_name: 'Ber Studio' })
+  })
+
+  it('rename propaga erro de equipe inativa', async () => {
+    db.rpc.mockResolvedValue({ data: null, error: { message: 'Nenhuma equipe ativa para esta conta.' } })
+    await expect(renameTeam('Novo')).rejects.toThrow('Nenhuma equipe ativa para esta conta.')
+  })
+})
+```
+
+- [ ] **Step 2: Rodar e confirmar a falha**
+
+Run: `npm test src/services/teamService.test.ts`
+Expected: FAIL — `Failed to resolve import "./teamService"`.
+
+- [ ] **Step 3: Implementar o serviço**
+
+Criar `src/services/teamService.ts`:
+
+```ts
+import { requireSupabase, throwDbError } from '../lib/db'
+import type { CreatedTeamInvite, InvitePreview, LeadConflict, TeamSnapshot } from '../types/team'
+
+// Frases levantadas pelas RPCs de equipe (Seção 4 da 0011). Preservá-las é o que
+// faz a UI explicar "esta conta já tem equipe" em vez de "Registro duplicado.".
+const TEAM_DOMAIN_ERRORS = [
+  'Sessão autenticada necessária.',
+  'Esta conta já pertence a uma equipe.',
+  'Esta conta já pertence a outra equipe.',
+  'Nenhuma equipe ativa para esta conta.',
+  'Ative sua equipe antes de convidar pessoas.',
+  'Informe um nome de equipe com pelo menos 2 caracteres.',
+  'Informe um e-mail válido para o convite.',
+  'Essa pessoa já é membro da equipe.',
+  'Já existe um convite pendente para esse e-mail.',
+  'Convite não encontrado ou não está mais pendente.',
+  'Convite inválido.',
+  'Este convite já foi utilizado ou revogado.',
+  'Este convite expirou. Peça um novo ao administrador.',
+  'Este convite foi emitido para outro e-mail.',
+] as const
+
+function handleRpcError(error: { message: string } | null): void {
+  if (!error) return
+  const domain = TEAM_DOMAIN_ERRORS.find((message) => error.message.includes(message))
+  if (domain) throw new Error(domain)
+  throwDbError(error)
+}
+
+async function callRpc<T>(name: string, args: Record<string, unknown>): Promise<T> {
+  const { data, error } = await requireSupabase().rpc(name, args)
+  handleRpcError(error)
+  if (data === null || data === undefined) {
+    throw new Error('O servidor retornou uma resposta vazia. Tente novamente.')
+  }
+  return data as T
+}
+
+async function callVoidRpc(name: string, args: Record<string, unknown>): Promise<void> {
+  const { error } = await requireSupabase().rpc(name, args)
+  handleRpcError(error)
+}
+
+export async function getTeamSnapshot(): Promise<TeamSnapshot> {
+  return await callRpc<TeamSnapshot>('list_team_snapshot', {})
+}
+
+export async function createOwnTeam(name: string): Promise<string> {
+  return await callRpc<string>('create_own_team', { p_name: name.trim() })
+}
+
+export async function renameTeam(name: string): Promise<void> {
+  await callVoidRpc('rename_team', { p_name: name.trim() })
+}
+
+export async function createTeamInvite(email: string): Promise<CreatedTeamInvite> {
+  return await callRpc<CreatedTeamInvite>('create_team_invite', { p_email: email.trim() })
+}
+
+export async function revokeTeamInvite(inviteId: string): Promise<void> {
+  await callVoidRpc('revoke_team_invite', { p_invite_id: inviteId })
+}
+
+export async function previewTeamInvite(token: string): Promise<InvitePreview> {
+  return await callRpc<InvitePreview>('preview_team_invite', { p_token: token })
+}
+
+export async function acceptTeamInvite(token: string): Promise<string> {
+  return await callRpc<string>('accept_team_invite', { p_token: token })
+}
+
+export async function findLeadConflict(input: {
+  phone?: string | null
+  email?: string | null
+  instagram?: string | null
+}): Promise<LeadConflict[]> {
+  const { data, error } = await requireSupabase().rpc('find_lead_conflict', {
+    p_phone: input.phone?.trim() || null,
+    p_email: input.email?.trim() || null,
+    p_instagram: input.instagram?.trim() || null,
+  })
+  handleRpcError(error)
+  return (data ?? []) as LeadConflict[]
+}
+```
+
+`find_lead_conflict` devolve `[]` (nunca null) e o time-out de rede não é tratado aqui — o formulário chama com debounce e descarta respostas velhas na Task 11.
+
+- [ ] **Step 4: Rodar e confirmar GREEN**
+
+Run: `npm test src/services/teamService.test.ts`
+Expected: PASS — 9 testes.
+
+- [ ] **Step 5: Escrever o teste do provider (RED)**
+
+Criar `src/components/teams/TeamProvider.test.tsx`:
+
+```tsx
+// @vitest-environment jsdom
+import type { Session } from '@supabase/supabase-js'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AuthContext } from '../auth/authContext'
+import { useTeamContext } from '../../hooks/useTeamContext'
+import { getTeamSnapshot } from '../../services/teamService'
+import type { TeamSnapshot } from '../../types/team'
+import { TeamProvider } from './TeamProvider'
+
+vi.mock('../../services/teamService', () => ({ getTeamSnapshot: vi.fn() }))
+
+const snapshot: TeamSnapshot = {
+  team: {
+    id: 'team-1', name: 'Ber Studio', founder_user_id: 'u1',
+    created_at: '2026-11-30T12:00:00Z', updated_at: '2026-11-30T12:00:00Z',
+  },
+  members: [{ user_id: 'u1', email: 'eu@ber.dev', full_name: 'Bernardo', role: 'admin', joined_at: '2026-11-30T12:00:00Z' }],
+  invites: [],
+  generated_at: '2026-11-30T12:00:00Z',
+}
+
+function Probe() {
+  const { team, members, loading, error } = useTeamContext()
+  if (loading) return <p>carregando</p>
+  if (error) return <p>{error}</p>
+  return <p>{`${team?.name ?? 'sem equipe'} / ${members.length}`}</p>
+}
+
+function renderWithSession(session: Session | null) {
+  return render(
+    <AuthContext.Provider value={{ session, user: session?.user ?? null, loading: false, signOut: vi.fn() }}>
+      <TeamProvider>
+        <Probe />
+      </TeamProvider>
+    </AuthContext.Provider>,
+  )
+}
+
+const session = { user: { id: 'u1', email: 'eu@ber.dev' } } as unknown as Session
+
+describe('TeamProvider', () => {
+  afterEach(() => cleanup())
+  beforeEach(() => {
+    vi.mocked(getTeamSnapshot).mockReset()
+  })
+
+  it('não consulta o banco sem sessão', async () => {
+    renderWithSession(null)
+    await waitFor(() => expect(screen.getByText('sem equipe / 0')).toBeTruthy())
+    expect(getTeamSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('carrega o snapshot uma vez autenticado', async () => {
+    vi.mocked(getTeamSnapshot).mockResolvedValue(snapshot)
+    renderWithSession(session)
+    await waitFor(() => expect(screen.getByText('Ber Studio / 1')).toBeTruthy())
+    expect(getTeamSnapshot).toHaveBeenCalledTimes(1)
+  })
+
+  it('expõe a mensagem de falha em vez de esconder o erro', async () => {
+    vi.mocked(getTeamSnapshot).mockRejectedValue(new Error('Falha de conexão com o Supabase. Verifique sua internet.'))
+    renderWithSession(session)
+    await waitFor(() => expect(screen.queryByText(/Falha de conexão/)).toBeTruthy())
+  })
+})
+```
+
+O projeto não usa `@testing-library/jest-dom` — as asserções são `getByText(...).toBeTruthy()` / `queryByText(...)` `toBeNull()`, como em `src/layouts/AppLayout.test.tsx`, e cada suíte chama `cleanup()` no `afterEach`.
+
+- [ ] **Step 6: Rodar e confirmar a falha**
+
+Run: `npm test src/components/teams/TeamProvider.test.tsx`
+Expected: FAIL — `Failed to resolve import "./TeamProvider"`.
+
+- [ ] **Step 7: Implementar contexto, provider e hook**
+
+Criar `src/components/teams/teamContext.ts`:
+
+```ts
+import { createContext } from 'react'
+import type { Team, TeamInvite, TeamMember, TeamSnapshot } from '../../types/team'
+
+export interface TeamContextValue {
+  snapshot: TeamSnapshot | null
+  team: Team | null
+  members: TeamMember[]
+  invites: TeamInvite[]
+  loading: boolean
+  error: string | null
+  refresh: () => Promise<void>
+}
+
+export const TeamContext = createContext<TeamContextValue | null>(null)
+```
+
+Criar `src/hooks/useTeamContext.ts`:
+
+```ts
+import { useContext } from 'react'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+
+export function useTeamContext(): TeamContextValue {
+  const context = useContext(TeamContext)
+  if (!context) throw new Error('useTeamContext deve ser usado dentro de <TeamProvider>.')
+  return context
+}
+```
+
+Criar `src/components/teams/TeamProvider.tsx`:
+
+```tsx
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useAuth } from '../../hooks/useAuth'
+import { getTeamSnapshot } from '../../services/teamService'
+import type { TeamSnapshot } from '../../types/team'
+import { TeamContext, type TeamContextValue } from './teamContext'
+
+const FALLBACK_ERROR = 'Não foi possível carregar a equipe.'
+
+export function TeamProvider({ children }: { children: ReactNode }) {
+  const { session } = useAuth()
+  const userId = session?.user.id ?? null
+  const [snapshot, setSnapshot] = useState<TeamSnapshot | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    if (!userId) return
+    setLoading(true)
+    setError(null)
+    try {
+      setSnapshot(await getTeamSnapshot())
+    } catch (e) {
+      setSnapshot(null)
+      setError(e instanceof Error ? e.message : FALLBACK_ERROR)
+    } finally {
+      setLoading(false)
+    }
+  }, [userId])
+
+  useEffect(() => {
+    if (!userId) {
+      setSnapshot(null)
+      setError(null)
+      setLoading(false)
+      return
+    }
+    void load()
+  }, [userId, load])
+
+  const value: TeamContextValue = {
+    snapshot,
+    team: snapshot?.team ?? null,
+    members: snapshot?.members ?? [],
+    invites: snapshot?.invites ?? [],
+    loading,
+    error,
+    refresh: load,
+  }
+
+  return <TeamContext.Provider value={value}>{children}</TeamContext.Provider>
+}
+```
+
+Depender de `userId` (string) e não do objeto `session` evita re-buscar a cada `onAuthStateChange` com a mesma conta. O provider **não** checa `isSupabaseConfigured`: sem configuração não há sessão, e `getTeamSnapshot` já falha com a mensagem de `requireSupabase`.
+
+- [ ] **Step 8: Montar o provider na árvore**
+
+Em `src/main.tsx`, importar e envolver `ToastProvider` — a ordem fica `AuthProvider → TeamProvider → ToastProvider` para que qualquer filho (inclusive o gate da Task 9) leia equipe e toast juntos:
+
+```tsx
+import { TeamProvider } from './components/teams/TeamProvider'
+// ...
+        <AuthProvider>
+          <TeamProvider>
+            <ToastProvider>
+              <AppRoutes />
+            </ToastProvider>
+          </TeamProvider>
+        </AuthProvider>
+```
+
+- [ ] **Step 9: Gate da task**
+
+Run: `npm test && npm run build && npm run lint`
+Expected: suíte verde (inclusive WP3), build e lint com exit 0.
+
+- [ ] **Step 10: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
+
+```bash
+git add src/services/teamService.ts src/services/teamService.test.ts src/components/teams src/hooks/useTeamContext.ts src/main.tsx
+git commit -m "feat: adicionar serviço e contexto de equipe"
+```
+
+---
+
+### Task 8: Página `/equipe` (criar equipe, membros, convites)
+
+**Files:**
+- Create: `src/pages/TeamPage.tsx`
+- Test: `src/pages/TeamPage.test.tsx`
+- Modify: `src/layouts/AppLayout.tsx:3-6` (ícone) e `:33-43` (item de navegação)
+- Modify: `src/routes/AppRoutes.tsx:24` (import) e `:53` (rota)
+
+**Interfaces:**
+- Consumes: `useTeamContext()` → `{ team, members, invites, loading, error, refresh }` (Task 7); `createOwnTeam`, `renameTeam`, `createTeamInvite`, `revokeTeamInvite` (Task 7); `teamInviteUrl`, `buildInviteEmailDraft`, `formatInviteExpiry`, `inviteDisplayStatus`, `TEAM_INVITE_STATUS_LABELS`, `type CreatedTeamInvite`, `type Team`, `type TeamInvite` (Task 1); `useAuth()`, `useToast()`, `Button`, `Card`, `Input`, `Skeleton`.
+- Produces: `TeamPage` (componente exportado por nome) e a rota `/equipe`. A Task 9 usa a mesma página como destino pós-aceite; a Task 9 também lê `team`/`members` do contexto para o card de Configurações.
+
+- [ ] **Step 1: Escrever os testes da página (RED)**
+
+Criar `src/pages/TeamPage.test.tsx`:
+
+```tsx
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { ToastContext } from '../hooks/useToast'
+import { createOwnTeam, createTeamInvite, renameTeam, revokeTeamInvite } from '../services/teamService'
+import type { Team } from '../types/team'
+import { TeamPage } from './TeamPage'
+
+vi.mock('../services/teamService', () => ({
+  createOwnTeam: vi.fn(),
+  renameTeam: vi.fn(),
+  createTeamInvite: vi.fn(),
+  revokeTeamInvite: vi.fn(),
+}))
+vi.mock('../hooks/useAuth', () => ({
+  useAuth: () => ({ user: { id: 'u1', email: 'eu@ber.dev' }, session: null, loading: false, signOut: vi.fn() }),
+}))
+
+const team: Team = {
+  id: 'team-1', name: 'Ber Studio', founder_user_id: 'u1',
+  created_at: '2026-11-20T12:00:00Z', updated_at: '2026-11-20T12:00:00Z',
+}
+
+function contextValue(overrides: Partial<TeamContextValue> = {}): TeamContextValue {
+  return {
+    snapshot: { team, members: [], invites: [], generated_at: '2026-11-30T12:00:00Z' },
+    team,
+    members: [
+      { user_id: 'u1', email: 'eu@ber.dev', full_name: 'Bernardo', role: 'admin', joined_at: '2026-11-20T12:00:00Z' },
+      { user_id: 'u2', email: 'irmao@ber.dev', full_name: null, role: 'admin', joined_at: '2026-11-21T12:00:00Z' },
+    ],
+    invites: [
+      {
+        id: 'i1', email: 'amigo@ber.dev', role: 'admin', status: 'pending',
+        created_at: '2026-11-20T12:00:00Z', accepted_at: null, invited_by_name: 'Bernardo',
+        expires_at: '2026-12-20T12:00:00Z',
+      },
+      {
+        id: 'i2', email: 'velho@ber.dev', role: 'admin', status: 'pending',
+        created_at: '2026-11-01T12:00:00Z', accepted_at: null, invited_by_name: 'Bernardo',
+        expires_at: '2026-11-08T12:00:00Z',
+      },
+    ],
+    loading: false,
+    error: null,
+    refresh: vi.fn().mockResolvedValue(undefined),
+    ...overrides,
+  }
+}
+
+function renderPage(value: TeamContextValue) {
+  return render(
+    <ToastContext.Provider value={{ toast: vi.fn() }}>
+      <TeamContext.Provider value={value}>
+        <TeamPage />
+      </TeamContext.Provider>
+    </ToastContext.Provider>,
+  )
+}
+
+describe('TeamPage', () => {
+  afterEach(() => cleanup())
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('pede o nome da equipe quando ainda não existe equipe', () => {
+    renderPage(contextValue({ team: null, snapshot: null, members: [], invites: [] }))
+    expect(screen.getByLabelText('Nome da equipe')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Criar equipe' }).hasAttribute('disabled')).toBe(true)
+  })
+
+  it('cria a equipe com o nome digitado e recarrega o snapshot', async () => {
+    const value = contextValue({ team: null, snapshot: null, members: [], invites: [] })
+    vi.mocked(createOwnTeam).mockResolvedValue('team-1')
+    renderPage(value)
+    fireEvent.change(screen.getByLabelText('Nome da equipe'), { target: { value: 'Ber Studio' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Criar equipe' }))
+    })
+    await waitFor(() => expect(createOwnTeam).toHaveBeenCalledWith('Ber Studio'))
+    expect(value.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('mostra membros pelo nome ou e-mail e o status real de cada convite', () => {
+    renderPage(contextValue())
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+    // i1 expira em dezembro, i2 já passou do expires_at: o rótulo vem de inviteDisplayStatus,
+    // não do status cru da tabela.
+    expect(screen.getByText(/Pendente · expira em/)).toBeTruthy()
+    expect(screen.getByText(/Expirado · expira em/)).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: /^Revogar convite para/ }).length).toBe(1)
+  })
+
+  it('gera convite e apresenta o link com o token cru', async () => {
+    vi.mocked(createTeamInvite).mockResolvedValue({
+      invite_id: 'i3', token: 'abc123def456', email: 'amigo@ber.dev',
+      expires_at: '2026-12-07T12:00:00Z',
+    })
+    renderPage(contextValue())
+    fireEvent.change(screen.getByLabelText('E-mail para convidar'), { target: { value: ' amigo@ber.dev ' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Gerar convite' }))
+    })
+    await waitFor(() => expect(createTeamInvite).toHaveBeenCalledWith('amigo@ber.dev'))
+    const link = screen.getByLabelText('Link do convite') as HTMLInputElement
+    expect(link.value).toContain('/convite/abc123def456')
+    expect(link.readOnly).toBe(true)
+    const mailto = screen.getByRole('link', { name: 'Abrir rascunho de e-mail' })
+    expect(mailto.getAttribute('href')?.startsWith('mailto:amigo@ber.dev?subject=')).toBe(true)
+  })
+
+  it('renomeia a equipe', async () => {
+    vi.mocked(renameTeam).mockResolvedValue(undefined)
+    const value = contextValue()
+    renderPage(value)
+    fireEvent.change(screen.getByLabelText('Nome da equipe'), { target: { value: 'Carboni Studio' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Salvar nome' }))
+    })
+    await waitFor(() => expect(renameTeam).toHaveBeenCalledWith('Carboni Studio'))
+    expect(value.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('revoga o convite pelo id', async () => {
+    vi.mocked(revokeTeamInvite).mockResolvedValue(undefined)
+    const value = contextValue()
+    renderPage(value)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Revogar convite para amigo@ber.dev' }))
+    })
+    await waitFor(() => expect(revokeTeamInvite).toHaveBeenCalledWith('i1'))
+    expect(value.refresh).toHaveBeenCalledTimes(1)
+  })
+})
+```
+
+- [ ] **Step 2: Rodar e confirmar a falha**
+
+Run: `npm test src/pages/TeamPage.test.tsx`
+Expected: FAIL — `Failed to resolve import "./TeamPage"`.
+
+- [ ] **Step 3: Implementar a página**
+
+Criar `src/pages/TeamPage.tsx`:
+
+```tsx
+import { useState, type FormEvent } from 'react'
+import { KeyRound, Mail, UsersRound } from 'lucide-react'
+import { Button } from '../components/ui/Button'
+import { Card } from '../components/ui/Card'
+import { Input } from '../components/ui/Input'
+import { Skeleton } from '../components/ui/Skeleton'
+import { useAuth } from '../hooks/useAuth'
+import { useTeamContext } from '../hooks/useTeamContext'
+import { useToast } from '../hooks/useToast'
+import {
+  buildInviteEmailDraft,
+  formatInviteExpiry,
+  inviteDisplayStatus,
+  teamInviteUrl,
+} from '../lib/teams'
+import {
+  createOwnTeam,
+  createTeamInvite,
+  renameTeam,
+  revokeTeamInvite,
+} from '../services/teamService'
+import { TEAM_INVITE_STATUS_LABELS, type CreatedTeamInvite } from '../types/team'
+
+type BusyAction = 'create' | 'rename' | 'invite' | 'revoke'
+
+export function TeamPage() {
+  const { team, members, invites, loading, error, refresh } = useTeamContext()
+  const { user } = useAuth()
+  const { toast } = useToast()
+  const [teamName, setTeamName] = useState('')
+  const [inviteEmail, setInviteEmail] = useState('')
+  const [lastInvite, setLastInvite] = useState<CreatedTeamInvite | null>(null)
+  const [busy, setBusy] = useState<BusyAction | null>(null)
+
+  if (loading && !team) return <Skeleton className="h-96" />
+
+  if (error && !team) {
+    return (
+      <div className="flex flex-col gap-5">
+        <h1 className="font-display text-xl font-bold text-ink">Equipe</h1>
+        <Card className="border-danger/40" role="alert">
+          <p className="text-sm text-danger">{error}</p>
+          <Button variant="outline" className="mt-3" onClick={() => void refresh()}>
+            Tentar novamente
+          </Button>
+        </Card>
+      </div>
+    )
+  }
+
+  if (!team) {
+    const nameTooShort = teamName.trim().length > 0 && teamName.trim().length < 2
+    const create = async (event: FormEvent) => {
+      event.preventDefault()
+      setBusy('create')
+      try {
+        await createOwnTeam(teamName)
+        setTeamName('')
+        await refresh()
+        toast('Equipe criada. Convide as outras contas para usarem os mesmos cadastros.')
+      } catch (e) {
+        toast(e instanceof Error ? e.message : 'Não foi possível criar a equipe.', 'error')
+      } finally {
+        setBusy(null)
+      }
+    }
+    return (
+      <div className="flex flex-col gap-5">
+        <h1 className="font-display text-xl font-bold text-ink">Equipe</h1>
+        <Card title="Sua equipe" dot="mint">
+          <p className="text-sm text-muted">
+            Hoje cada conta enxerga apenas os próprios dados. Ao criar uma equipe e convidar as outras
+            contas, os cadastros de leads, clientes, projetos e financeiro passam a ser os mesmos para
+            todos — inclusive o bloqueio de cadastro duplicado.
+          </p>
+          <form onSubmit={(e) => void create(e)} className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end" noValidate>
+            <Input
+              label="Nome da equipe"
+              placeholder="Ber Studio"
+              value={teamName}
+              onChange={(e) => setTeamName(e.target.value)}
+              error={nameTooShort ? 'Use pelo menos 2 caracteres.' : undefined}
+              className="sm:flex-1"
+            />
+            <Button type="submit" variant="mint" loading={busy === 'create'} disabled={teamName.trim().length < 2}>
+              <UsersRound className="h-4 w-4" />
+              Criar equipe
+            </Button>
+          </form>
+          <p className="mt-3 text-xs text-muted/70">
+            Esta conta vira administradora da equipe e tudo que ela já cadastrou passa a ser da equipe.
+          </p>
+        </Card>
+      </div>
+    )
+  }
+
+  const inviterName = members.find((member) => member.user_id === user?.id)?.full_name ?? null
+  const inviteUrl = lastInvite ? teamInviteUrl(window.location.origin, lastInvite.token) : null
+  const emailDraft = lastInvite && inviteUrl
+    ? buildInviteEmailDraft({
+        teamName: team.name,
+        inviterName,
+        inviteeEmail: lastInvite.email,
+        url: inviteUrl,
+      })
+    : null
+  const nowIso = new Date().toISOString()
+
+  const rename = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy('rename')
+    try {
+      await renameTeam(teamName)
+      setTeamName('')
+      await refresh()
+      toast('Nome da equipe atualizado.')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Não foi possível renomear a equipe.', 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const invite = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy('invite')
+    try {
+      setLastInvite(await createTeamInvite(inviteEmail))
+      setInviteEmail('')
+      await refresh()
+      toast('Convite gerado. Envie o link manualmente — o sistema não dispara e-mails.')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Não foi possível gerar o convite.', 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const revoke = async (inviteId: string) => {
+    setBusy('revoke')
+    try {
+      await revokeTeamInvite(inviteId)
+      await refresh()
+      toast('Convite revogado.')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Não foi possível revogar o convite.', 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div>
+        <h1 className="font-display text-xl font-bold text-ink">Equipe</h1>
+        <p className="mt-1 text-sm text-muted">
+          {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'} compartilham os mesmos cadastros.
+        </p>
+      </div>
+
+      <Card title="Equipe" dot="mint">
+        <p className="text-sm text-ink">{team.name}</p>
+        <form onSubmit={(e) => void rename(e)} className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end" noValidate>
+          <Input
+            label="Nome da equipe"
+            placeholder={team.name}
+            value={teamName}
+            onChange={(e) => setTeamName(e.target.value)}
+            className="sm:flex-1"
+          />
+          <Button type="submit" variant="outline" loading={busy === 'rename'} disabled={teamName.trim().length < 2}>
+            Salvar nome
+          </Button>
+        </form>
+        <p className="mt-3 text-xs text-muted/70">
+          O nome aparece nos convites. Ele não muda dados nem permissões: todos os membros são administradores.
+        </p>
+      </Card>
+
+      <Card title="Membros" dot="accent">
+        <ul className="flex flex-col divide-y divide-line">
+          {members.map((member) => (
+            <li key={member.user_id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+              <div>
+                <p className="text-sm text-ink">{member.full_name ?? member.email ?? 'Membro sem nome'}</p>
+                <p className="text-xs text-muted">{member.email ?? 'e-mail indisponível'}</p>
+              </div>
+              <span className="text-xs text-muted">
+                {member.user_id === team.founder_user_id ? 'Fundador · ' : ''}
+                {member.user_id === user?.id ? 'você · ' : ''}
+                entrou em {formatInviteExpiry(member.joined_at)}
+              </span>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-3 text-xs text-muted/70">
+          Remover um membro não está disponível nesta versão: excluir contas afetaria o histórico das
+          linhas que ele criou. Isso entra no pacote de Segurança.
+        </p>
+      </Card>
+
+      <Card title="Convidar por e-mail" dot="lime">
+        <form onSubmit={(e) => void invite(e)} className="flex flex-col gap-4 sm:flex-row sm:items-end" noValidate>
+          <Input
+            label="E-mail para convidar"
+            type="email"
+            placeholder="irmao@exemplo.com"
+            value={inviteEmail}
+            onChange={(e) => setInviteEmail(e.target.value)}
+            className="sm:flex-1"
+          />
+          <Button type="submit" variant="mint" loading={busy === 'invite'} disabled={!inviteEmail.includes('@')}>
+            <Mail className="h-4 w-4" />
+            Gerar convite
+          </Button>
+        </form>
+        {lastInvite && inviteUrl && emailDraft && (
+          <div className="mt-4 rounded-2xl border border-lime/30 bg-lime/5 p-4" role="status">
+            <p className="text-sm font-medium text-ink">Convite para {lastInvite.email}</p>
+            <p className="mt-1 text-xs text-muted">
+              Expira em {formatInviteExpiry(lastInvite.expires_at)} e só pode ser usado uma vez, pelo e-mail
+              convidado. O Ber CRM não envia e-mails: copie o link ou abra o rascunho abaixo.
+            </p>
+            <Input
+              label="Link do convite"
+              readOnly
+              value={inviteUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              className="mt-3 bg-surface"
+            />
+            <a
+              href={`mailto:${lastInvite.email}?subject=${encodeURIComponent(emailDraft.subject)}&body=${encodeURIComponent(emailDraft.body)}`}
+              className="mt-3 inline-flex h-9 items-center gap-2 rounded-xl border border-line bg-surface px-3 text-sm text-ink transition-colors hover:bg-elevated"
+            >
+              <KeyRound className="h-4 w-4" />
+              Abrir rascunho de e-mail
+            </a>
+          </div>
+        )}
+      </Card>
+
+      <Card title="Convites" dot="pink">
+        {invites.length === 0 ? (
+          <p className="text-sm text-muted">Nenhum convite gerado ainda.</p>
+        ) : (
+          <ul className="flex flex-col divide-y divide-line">
+            {invites.map((invite) => {
+              const status = inviteDisplayStatus(invite, nowIso)
+              return (
+                <li key={invite.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div>
+                    <p className="text-sm text-ink">{invite.email}</p>
+                    <p className="text-xs text-muted">
+                      {TEAM_INVITE_STATUS_LABELS[status]} · expira em {formatInviteExpiry(invite.expires_at)}
+                    </p>
+                  </div>
+                  {status === 'pending' && (
+                    <Button
+                      variant="outline"
+                      loading={busy === 'revoke'}
+                      onClick={() => void revoke(invite.id)}
+                      aria-label={`Revogar convite para ${invite.email}`}
+                    >
+                      Revogar
+                    </Button>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </Card>
+    </div>
+  )
+}
+```
+
+Notas de decisão:
+
+- `Button` dentro de `<a>` seria HTML inválido; o rascunho de e-mail é um `<a>` com as mesmas medidas do botão "Sair" do cabeçalho (`src/layouts/AppLayout.tsx:247-253`: `h-9`, `rounded-xl`, `border-line`, `gap-2`, `text-sm`), trocando `bg-elevated` por `bg-surface` porque o link vive dentro de um bloco já colorido.
+- Copiar o link é feito pelo `<Input readOnly>` com `onFocus` → `select()`, não por `navigator.clipboard`: a API de clipboard nem sempre existe no jsdom nem em `http://` sem origem segura, e um botão "Copiado!" mentiria quando falhasse.
+- Revogar não usa `ConfirmDialog`: a ação fecha um convite pendente e gerar outro custa um clique. Excluir dado é diferente e continua confirmado.
+- `status === 'pending'` vem de `inviteDisplayStatus`, então convite vencido aparece como "Expirado" sem botão.
+- `dot` do `Card` só aceita `'mint' | 'lime' | 'pink' | 'accent' | 'danger' | 'muted'` (`src/components/ui/StatusDot.tsx:3`): o azul do tema se escreve `accent`, não `blue`. `ToastContextValue` tem apenas `toast` (`src/hooks/useToast.ts:5-7`), então o Provider de teste recebe `{ toast: vi.fn() }`.
+- `Button` já desabilita quando `loading` está true (`src/components/ui/Button.tsx:37`), por isso cada ação tem o próprio `busy` e nenhum botão precisa de `disabled` adicional além da validação de campo.
+
+- [ ] **Step 4: Rodar e confirmar GREEN**
+
+Run: `npm test src/pages/TeamPage.test.tsx`
+Expected: PASS — 6 testes.
+
+- [ ] **Step 5: Registrar rota e item de navegação**
+
+Em `src/routes/AppRoutes.tsx`, adicionar o import junto dos demais (após a linha 24) e a rota dentro do `AppLayout` (antes de `/configuracoes`):
+
+```tsx
+import { TeamPage } from '../pages/TeamPage'
+// ...
+          <Route path="/equipe" element={<TeamPage />} />
+          <Route path="/configuracoes" element={<SettingsPage />} />
+```
+
+Em `src/layouts/AppLayout.tsx`, incluir `UsersRound` na importação de `lucide-react` e o item entre Relatórios e Configurações:
+
+```ts
+const navItems: NavItem[] = [
+  { label: 'Dashboard', icon: LayoutDashboard, to: '/' },
+  { label: 'Leads', icon: Users, to: '/leads' },
+  { label: 'Oportunidades', icon: Target, to: '/oportunidades' },
+  { label: 'Pipeline', icon: FolderKanban, to: '/pipeline' },
+  { label: 'Clientes', icon: Users, to: '/clientes' },
+  { label: 'Projetos', icon: FolderKanban, to: '/projetos' },
+  { label: 'Financeiro', icon: Wallet, to: '/financeiro' },
+  { label: 'Relatórios', icon: BarChart3, to: '/relatorios' },
+  { label: 'Equipe', icon: UsersRound, to: '/equipe' },
+  { label: 'Configurações', icon: Settings, to: '/configuracoes' },
+]
+```
+
+- [ ] **Step 6: Cobrir a rota no teste de rotas**
+
+`src/routes/AppRoutes.test.tsx` mocka todas as páginas renderizadas pelo layout (linhas 33-58) e falha se qualquer `console.error`/`console.warn` aparecer (linhas 70-76). Sem o mock, a rota nova puxaria o módulo real de `TeamPage` → `teamService` → `lib/supabase`. Adicionar o mock junto dos demais (depois da linha 43) e a rota na lista do `it.each` (linha 96):
+
+```tsx
+vi.mock('../pages/TeamPage', () => ({ TeamPage: () => <h1>Equipe</h1> }))
+```
+
+```tsx
+    ['/configuracoes', 'Configurações'],
+    ['/equipe', 'Equipe'],
+```
+
+- [ ] **Step 7: Gate da task**
+
+Run: `npm test && npm run build && npm run lint`
+Expected: suíte verde, build e lint exit 0. `npm test src/layouts/AppLayout.test.tsx` continua verde porque o teste consulta itens existentes, não a contagem do menu.
+
+- [ ] **Step 8: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
+
+```bash
+git add src/pages/TeamPage.tsx src/pages/TeamPage.test.tsx src/routes/AppRoutes.tsx src/routes/AppRoutes.test.tsx src/layouts/AppLayout.tsx
+git commit -m "feat: adicionar página de equipe com membros e convites"
+```
+
+---
+
+### Task 9: Aviso de conta sem equipe + card de equipe em Configurações
+
+**Files:**
+- Create: `src/components/teams/TeamNotice.tsx`
+- Test: `src/components/teams/TeamNotice.test.tsx`
+- Modify: `src/layouts/AppLayout.tsx:255-256` (banner entre `</header>` e `<main>`)
+- Modify: `src/layouts/AppLayout.test.tsx:8` (import) e `:23-35` (Provider no harness)
+- Modify: `src/pages/SettingsPage.tsx:1-11` (imports) e `:93` (card depois de Perfil)
+- Test: `src/pages/SettingsPage.test.tsx` (mock do contexto + dois casos)
+
+**Interfaces:**
+- Consumes: `useTeamContext()` → `{ team, members, loading, error }` (Task 7); `TeamContext`/`TeamContextValue` (Task 7); `Link` de `react-router-dom`; `Card` com `title`/`dot` (`src/components/ui/Card.tsx:6-9`).
+- Produces: `TeamNotice` (exportado por nome, usado só por `AppLayout`). Nenhuma outra task consome.
+
+- [ ] **Step 1: Escrever o teste do aviso (RED)**
+
+Criar `src/components/teams/TeamNotice.test.tsx`:
+
+```tsx
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, describe, expect, it } from 'vitest'
+import { TeamContext, type TeamContextValue } from './teamContext'
+import { TeamNotice } from './TeamNotice'
+
+function renderNotice(overrides: Partial<TeamContextValue> = {}) {
+  const value: TeamContextValue = {
+    snapshot: null,
+    team: null,
+    members: [],
+    invites: [],
+    loading: false,
+    error: null,
+    refresh: async () => {},
+    ...overrides,
+  }
+  return render(
+    <MemoryRouter>
+      <TeamContext.Provider value={value}>
+        <TeamNotice />
+      </TeamContext.Provider>
+    </MemoryRouter>,
+  )
+}
+
+describe('TeamNotice', () => {
+  afterEach(() => cleanup())
+
+  it('avisa quando a carga terminou e a conta não tem equipe', () => {
+    renderNotice()
+    const notice = screen.getByRole('status')
+    expect(notice.textContent).toContain('ainda não pertence a uma equipe')
+    expect(notice.querySelector('a')?.getAttribute('href')).toBe('/equipe')
+  })
+
+  it('some quando existe equipe ativa', () => {
+    renderNotice({
+      snapshot: {
+        team: {
+          id: 'team-1', name: 'Ber Studio', founder_user_id: 'u1',
+          created_at: '2026-11-20T12:00:00Z', updated_at: '2026-11-20T12:00:00Z',
+        },
+        members: [], invites: [], generated_at: '2026-11-30T12:00:00Z',
+      },
+      team: {
+        id: 'team-1', name: 'Ber Studio', founder_user_id: 'u1',
+        created_at: '2026-11-20T12:00:00Z', updated_at: '2026-11-20T12:00:00Z',
+      },
+    })
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('não aparece enquanto o snapshot carrega nem quando a carga falhou', () => {
+    renderNotice({ loading: true })
+    expect(screen.queryByRole('status')).toBeNull()
+    cleanup()
+    renderNotice({ error: 'Falha de conexão com o Supabase. Verifique sua internet.' })
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+})
+```
+
+- [ ] **Step 2: Rodar e confirmar a falha**
+
+Run: `npm test src/components/teams/TeamNotice.test.tsx`
+Expected: FAIL — `Failed to resolve import "./TeamNotice"`.
+
+- [ ] **Step 3: Implementar o aviso**
+
+Criar `src/components/teams/TeamNotice.tsx`:
+
+```tsx
+import { Link } from 'react-router-dom'
+import { UsersRound } from 'lucide-react'
+import { useTeamContext } from '../../hooks/useTeamContext'
+
+export function TeamNotice() {
+  const { team, loading, error } = useTeamContext()
+  // A migration 0011 dá uma equipe a todo dono de dados antigo, então este caso só
+  // acontece em conta nova que ainda não aceitou convite nem criou equipe.
+  if (loading || error || team) return null
+  return (
+    <div role="status" className="border-b border-line bg-elevated px-4 py-2.5 md:px-6">
+      <Link to="/equipe" className="inline-flex items-start gap-2 text-sm text-ink hover:text-mint">
+        <UsersRound className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>
+          Sua conta ainda não pertence a uma equipe. Crie uma equipe ou aceite um convite para ver e
+          cadastrar junto com as outras pessoas os mesmos leads, clientes, projetos e financeiro.
+        </span>
+      </Link>
+    </div>
+  )
+}
+```
+
+Em `src/layouts/AppLayout.tsx`, importar junto dos demais componentes (depois da linha 9) e renderizar entre o fechamento do `header` (linha 255) e o `<main>` (linha 256):
+
+```tsx
+import { TeamNotice } from './teams/TeamNotice'
+// ...
+        </header>
+        <TeamNotice />
+        <main className="dot-grid flex-1 p-4 md:p-8">
+```
+
+- [ ] **Step 4: Ajustar o harness de `AppLayout.test.tsx`**
+
+`useTeamContext()` lança fora do Provider (decisão da Task 7), e o arquivo já falha se algo chamar `console.error` (`src/layouts/AppLayout.test.tsx:85-86`). Adicionar o import depois da linha 8 e envolver o `MemoryRouter` na função `renderLayout` (linhas 23-35):
+
+```tsx
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+
+const teamContext: TeamContextValue = {
+  snapshot: null,
+  team: null,
+  members: [],
+  invites: [],
+  loading: false,
+  error: null,
+  refresh: async () => {},
+}
+
+function renderLayout(initialEntries = ['/'], followupsPage: ReactNode = <div>Follow-ups</div>) {
+  return render(
+    <ToastContext.Provider value={{ toast }}>
+      <TeamContext.Provider value={teamContext}>
+        <MemoryRouter initialEntries={initialEntries}>
+          {/* rotas iguais às atuais */}
+        </MemoryRouter>
+      </TeamContext.Provider>
+    </ToastContext.Provider>,
+  )
+}
+```
+
+Com `team: null` o aviso aparece em todos os casos do arquivo — nenhum teste atual consulta `role="status"` do layout, mas se algum consultar, trocar para um `team` preenchido no caso específico.
+
+- [ ] **Step 5: Rodar e confirmar GREEN**
+
+Run: `npm test src/components/teams/TeamNotice.test.tsx src/layouts/AppLayout.test.tsx`
+Expected: PASS — 3 testes novos + a suíte do layout intacta.
+
+- [ ] **Step 6: Escrever o teste do card em Configurações (RED)**
+
+Em `src/pages/SettingsPage.test.tsx`, importar o contexto junto dos outros imports (linha 6-7), declarar os dois valores logo abaixo de `const signOut = vi.fn()` (linha 28) e transformar `renderPage`/`renderLoaded` (linhas 40-57) em funções que aceitam o valor do contexto com padrão **sem equipe** — assim os 13 casos existentes continuam chamando `renderLoaded()` sem argumento e só o caso novo vê equipe:
+
+```tsx
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+
+const noTeamValue: TeamContextValue = {
+  snapshot: null, team: null, members: [], invites: [],
+  loading: false, error: null, refresh: async () => {},
+}
+
+const teamValue: TeamContextValue = {
+  snapshot: {
+    team: {
+      id: 'team-1', name: 'Ber Studio', founder_user_id: 'ana-1',
+      created_at: '2026-11-20T12:00:00Z', updated_at: '2026-11-20T12:00:00Z',
+    },
+    members: [
+      { user_id: 'ana-1', email: 'ana@exemplo.com', full_name: 'Ana', role: 'admin', joined_at: '2026-11-20T12:00:00Z' },
+      { user_id: 'bruno-1', email: 'bruno@exemplo.com', full_name: null, role: 'admin', joined_at: '2026-11-21T12:00:00Z' },
+    ],
+    invites: [],
+    generated_at: '2026-11-30T12:00:00Z',
+  },
+  team: {
+    id: 'team-1', name: 'Ber Studio', founder_user_id: 'ana-1',
+    created_at: '2026-11-20T12:00:00Z', updated_at: '2026-11-20T12:00:00Z',
+  },
+  members: [
+    { user_id: 'ana-1', email: 'ana@exemplo.com', full_name: 'Ana', role: 'admin', joined_at: '2026-11-20T12:00:00Z' },
+    { user_id: 'bruno-1', email: 'bruno@exemplo.com', full_name: null, role: 'admin', joined_at: '2026-11-21T12:00:00Z' },
+  ],
+  invites: [],
+  loading: false,
+  error: null,
+  refresh: async () => {},
+}
+
+function renderPage(value: TeamContextValue = noTeamValue) {
+  return render(
+    <MemoryRouter initialEntries={['/configuracoes']}>
+      <AuthContext.Provider value={{ session: null, user, loading: false, signOut }}>
+        <TeamContext.Provider value={value}>
+          <ToastContext.Provider value={{ toast }}>
+            <Routes>
+              <Route path="/configuracoes" element={<SettingsPage />} />
+            </Routes>
+          </ToastContext.Provider>
+        </TeamContext.Provider>
+      </AuthContext.Provider>
+    </MemoryRouter>,
+  )
+}
+
+async function renderLoaded(value: TeamContextValue = noTeamValue) {
+  renderPage(value)
+  await screen.findByRole('heading', { name: 'Configurações' })
+}
+```
+
+Caso novo, dentro de `describe('SettingsPage carregamento e perfil', …)`:
+
+```tsx
+  it('resume a equipe atual com os membros e leva para a página de equipe', async () => {
+    await renderLoaded(teamValue)
+    expect(screen.getByText('Ber Studio')).toBeTruthy()
+    expect(screen.getByText(/2 pessoas compartilham estes cadastros/)).toBeTruthy()
+    expect(screen.getByText(/Ana, bruno@exemplo\.com/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Gerenciar equipe/ }).getAttribute('href')).toBe('/equipe')
+  })
+
+  it('oferece criar equipe quando a conta ainda não tem equipe', async () => {
+    await renderLoaded()
+    expect(screen.getByText(/Sua conta ainda não tem equipe/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Criar equipe' }).getAttribute('href')).toBe('/equipe')
+  })
+```
+
+- [ ] **Step 7: Rodar e confirmar a falha**
+
+Run: `npm test src/pages/SettingsPage.test.tsx`
+Expected: FAIL nos dois casos novos — `Unable to find an element with the text: Ber Studio` e `Unable to find an element with the text: /Sua conta ainda não tem equipe/`. Os 13 casos anteriores continuam passando.
+
+- [ ] **Step 8: Implementar o card**
+
+Em `src/pages/SettingsPage.tsx`, importar `Link` e `UsersRound`, ler o contexto e inserir o card entre o card `Perfil` (termina na linha 93) e o de preços:
+
+```tsx
+import { Link } from 'react-router-dom'
+import { Save, UsersRound } from 'lucide-react'
+import { useTeamContext } from '../hooks/useTeamContext'
+// ...
+  const { team, members } = useTeamContext()
+// ...
+      <Card title="Equipe" dot="pink">
+        {team ? (
+          <>
+            <p className="text-sm text-ink">{team.name}</p>
+            <p className="mt-1 text-xs text-muted">
+              {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'} compartilham estes cadastros:
+              {' '}{members.map((member) => member.full_name ?? member.email ?? 'sem nome').join(', ')}.
+            </p>
+            <Link
+              to="/equipe"
+              className="mt-3 inline-flex h-9 items-center gap-2 rounded-xl border border-line bg-elevated px-3 text-sm text-ink transition-colors hover:bg-line"
+            >
+              <UsersRound className="h-4 w-4" aria-hidden="true" />
+              Gerenciar equipe
+            </Link>
+          </>
+        ) : (
+          <p className="text-sm text-muted">
+            Sua conta ainda não tem equipe.{' '}
+            <Link to="/equipe" className="text-mint underline underline-offset-2">
+              Criar equipe
+            </Link>
+            .
+          </p>
+        )}
+      </Card>
+```
+
+- [ ] **Step 9: Rodar e confirmar GREEN**
+
+Run: `npm test src/pages/SettingsPage.test.tsx`
+Expected: PASS — os 13 casos atuais mais os 2 novos (15 no arquivo).
+
+- [ ] **Step 10: Gate da task**
+
+Run: `npm test && npm run build && npm run lint`
+Expected: suíte verde, build e lint exit 0.
+
+- [ ] **Step 11: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
+
+```bash
+git add src/components/teams/TeamNotice.tsx src/components/teams/TeamNotice.test.tsx src/layouts/AppLayout.tsx src/layouts/AppLayout.test.tsx src/pages/SettingsPage.tsx src/pages/SettingsPage.test.tsx
+git commit -m "feat: sinalizar conta sem equipe e resumir equipe nas configurações"
+```
+
+**Decisão registrada:** não há bloqueio de escrita quando `team === null` (um `TeamGate` que desabilitasse formulários em todas as páginas). `list_team_snapshot()` devolve `team: null` em vez de erro, então o aviso basta para explicar o estado; se o usuário tentar cadastrar mesmo assim, o RPC de escrita levanta `Nenhuma equipe ativa para esta conta.` e o serviço devolve essa frase literal (Task 7). Bloquear preventivamente exigiria tocar em 8 páginas sem ganho de segurança — o banco já é a fronteira.
+
+---
+
+### Task 10: Página pública de convite + criação de conta
+
+**Files:**
+- Create: `src/pages/TeamInvitationPage.tsx`
+- Create: `src/pages/SignupPage.tsx`
+- Test: `src/pages/TeamInvitationPage.test.tsx`
+- Test: `src/pages/SignupPage.test.tsx`
+- Modify: `src/services/authService.ts:6-18` (`translateAuthError` + `signUp`)
+- Modify: `src/pages/LoginPage.tsx:1-18` (links e `?next=`) e `:86-88` (cópia)
+- Modify: `src/routes/AppRoutes.tsx:31-33` (rotas públicas)
+- Modify: `src/routes/AppRoutes.test.tsx:33-43` (mocks) e `:129-137` (casos públicos)
+
+**Interfaces:**
+- Consumes: `previewTeamInvite(token): Promise<InvitePreview>` e `acceptTeamInvite(token): Promise<string>` (Task 7); `formatInviteExpiry`, `teamInviteUrl` (Task 1); `useAuth()` → `{ session, user, loading, signOut }`; `useTeamContext().refresh` (Task 7); `AuthContext` de `src/components/auth/authContext.ts`.
+- Produces: `TeamInvitationPage`, `SignupPage` (exportados por nome), `signUp(email, password, fullName): Promise<{ needsConfirmation: boolean }>` em `src/services/authService.ts`, e a convenção de query string `?next=<caminho-interno>` em `/login`. Nenhuma task posterior depende de `signUp` além dos testes.
+
+- [ ] **Step 1: Escrever o teste da página de convite (RED)**
+
+Criar `src/pages/TeamInvitationPage.test.tsx`:
+
+```tsx
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { Session, User } from '@supabase/supabase-js'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AuthContext } from '../components/auth/authContext'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import type { InvitePreview } from '../types/team'
+import { acceptTeamInvite, previewTeamInvite } from '../services/teamService'
+import { TeamInvitationPage } from './TeamInvitationPage'
+
+vi.mock('../services/teamService', () => ({
+  previewTeamInvite: vi.fn(),
+  acceptTeamInvite: vi.fn(),
+}))
+
+const pending: InvitePreview = {
+  team_name: 'Ber Studio',
+  invited_by_name: 'Bernardo',
+  email: 'irmao@ber.dev',
+  status: 'pending',
+  expires_at: '2026-12-07T12:00:00Z',
+  is_mine: false,
+}
+
+function renderPage(session: Session | null) {
+  const refresh = vi.fn(async () => {})
+  const teamValue: TeamContextValue = {
+    snapshot: null, team: null, members: [], invites: [],
+    loading: false, error: null, refresh,
+  }
+  const user = (session ? { id: 'u2', email: 'irmao@ber.dev' } : null) as User | null
+  return {
+    refresh,
+    result: render(
+      <MemoryRouter initialEntries={['/convite/abcdef0123456789abcdef0123456789']}>
+        <AuthContext.Provider value={{ session, user, loading: false, signOut: vi.fn() }}>
+          <TeamContext.Provider value={teamValue}>
+            <Routes>
+              <Route path="/convite/:token" element={<TeamInvitationPage />} />
+              <Route path="/equipe" element={<h1>Equipe</h1>} />
+            </Routes>
+          </TeamContext.Provider>
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    ),
+  }
+}
+
+afterEach(() => cleanup())
+beforeEach(() => vi.clearAllMocks())
+
+describe('TeamInvitationPage', () => {
+  it('mostra quem convidou e para qual e-mail quando não há sessão', async () => {
+    vi.mocked(previewTeamInvite).mockResolvedValue(pending)
+    renderPage(null)
+    expect(await screen.findByText('Ber Studio')).toBeTruthy()
+    expect(previewTeamInvite).toHaveBeenCalledWith('abcdef0123456789abcdef0123456789')
+    expect(screen.getByText(/irmao@ber\.dev/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Criar conta/ }).getAttribute('href'))
+      .toContain('/criar-conta?email=irmao%40ber.dev')
+    expect(screen.getByRole('link', { name: /Já tenho conta/ }).getAttribute('href'))
+      .toBe('/login?next=%2Fconvite%2Fabcdef0123456789abcdef0123456789')
+  })
+
+  it('explica o convite quando ele já não está pendente', async () => {
+    vi.mocked(previewTeamInvite).mockResolvedValue({ ...pending, status: 'revoked' })
+    renderPage(null)
+    expect(await screen.findByRole('heading', { name: 'Convite indisponível' })).toBeTruthy()
+    expect(screen.getByText(/está revogado/i)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Aceitar convite/ })).toBeNull()
+  })
+
+  it('traduz a falha do convite e não oferece aceitar', async () => {
+    vi.mocked(previewTeamInvite).mockRejectedValue(new Error('Convite inválido.'))
+    renderPage(null)
+    expect(await screen.findByText('Convite inválido.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Aceitar convite/ })).toBeNull()
+  })
+
+  it('pede outra conta quando o e-mail convidado não é o da sessão', async () => {
+    vi.mocked(previewTeamInvite).mockResolvedValue(pending)
+    renderPage({ user: { id: 'u-x', email: 'outro@ber.dev' } } as unknown as Session)
+    expect(await screen.findByText(/convite foi emitido para outro e-mail/)).toBeTruthy()
+    expect(screen.getByText(/irmao@ber\.dev/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Aceitar convite/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /Sair desta conta/ })).toBeTruthy()
+  })
+
+  it('aceita o convite, recarrega o snapshot e leva para /equipe', async () => {
+    vi.mocked(previewTeamInvite).mockResolvedValue({ ...pending, is_mine: true })
+    vi.mocked(acceptTeamInvite).mockResolvedValue('team-1')
+    const { refresh } = renderPage({ user: { id: 'u2', email: 'irmao@ber.dev' } } as unknown as Session)
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /Aceitar convite/ }))
+    })
+    await waitFor(() => expect(acceptTeamInvite).toHaveBeenCalledWith('abcdef0123456789abcdef0123456789'))
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('heading', { name: 'Equipe' })).toBeTruthy()
+  })
+
+  it('mantém a página e mostra o erro quando o aceite falha', async () => {
+    vi.mocked(previewTeamInvite).mockResolvedValue({ ...pending, is_mine: true })
+    vi.mocked(acceptTeamInvite).mockRejectedValue(new Error('Esta conta já pertence a uma equipe.'))
+    const { refresh } = renderPage({ user: { id: 'u2', email: 'irmao@ber.dev' } } as unknown as Session)
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /Aceitar convite/ }))
+    })
+    expect(await screen.findByText('Esta conta já pertence a uma equipe.')).toBeTruthy()
+    expect(refresh).not.toHaveBeenCalled()
+  })
+})
+```
+
+- [ ] **Step 2: Rodar e confirmar a falha**
+
+Run: `npm test src/pages/TeamInvitationPage.test.tsx`
+Expected: FAIL — `Failed to resolve import "./TeamInvitationPage"`.
+
+- [ ] **Step 3: Implementar a página de convite**
+
+Criar `src/pages/TeamInvitationPage.tsx`:
+
+```tsx
+import { useEffect, useState, type ReactNode } from 'react'
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Mail, ShieldCheck, TriangleAlert } from 'lucide-react'
+import { Button } from '../components/ui/Button'
+import { Card } from '../components/ui/Card'
+import { Skeleton } from '../components/ui/Skeleton'
+import { useAuth } from '../hooks/useAuth'
+import { useTeamContext } from '../hooks/useTeamContext'
+import { formatInviteExpiry } from '../lib/teams'
+import { acceptTeamInvite, previewTeamInvite } from '../services/teamService'
+import { TEAM_INVITE_STATUS_LABELS, type InvitePreview } from '../types/team'
+
+type Phase =
+  | { kind: 'loading' }
+  | { kind: 'error'; message: string }
+  | { kind: 'ready'; preview: InvitePreview }
+
+function Panel({ children }: { children: ReactNode }) {
+  return <div className="flex flex-col gap-4">{children}</div>
+}
+
+export function TeamInvitationPage() {
+  const { token = '' } = useParams()
+  const auth = useAuth()
+  const { refresh } = useTeamContext()
+  const navigate = useNavigate()
+  const [phase, setPhase] = useState<Phase>({ kind: 'loading' })
+  const [accepting, setAccepting] = useState(false)
+  const [acceptError, setAcceptError] = useState<string | null>(null)
+  const [accepted, setAccepted] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    previewTeamInvite(token)
+      .then((preview) => { if (active) setPhase({ kind: 'ready', preview }) })
+      .catch((e: unknown) => {
+        if (!active) return
+        setPhase({
+          kind: 'error',
+          message: e instanceof Error && e.message ? e.message : 'Não foi possível carregar o convite.',
+        })
+      })
+    return () => { active = false }
+  }, [token])
+
+  const loginHref = `/login?next=${encodeURIComponent(`/convite/${token}`)}`
+
+  if (accepted) return <Navigate to="/equipe" replace />
+  if (auth.loading || phase.kind === 'loading') return <Skeleton className="h-64" />
+
+  if (phase.kind === 'error') {
+    return (
+      <Panel>
+        <Card title="Convite" dot="danger">
+          <div role="alert" className="flex items-start gap-3">
+            <TriangleAlert className="mt-0.5 h-5 w-5 shrink-0 text-danger" aria-hidden="true" />
+            <p className="text-sm text-danger">{phase.message}</p>
+          </div>
+          <Link to="/login" className="mt-4 inline-block text-sm text-accent underline underline-offset-2">
+            Ir para o login
+          </Link>
+        </Card>
+      </Panel>
+    )
+  }
+
+  const { preview } = phase
+
+  if (preview.status !== 'pending') {
+    return (
+      <Panel>
+        <Card title="Convite indisponível" dot="muted">
+          <p className="text-sm text-ink">
+            Este convite para <span className="font-medium">{preview.team_name}</span> está{' '}
+            {TEAM_INVITE_STATUS_LABELS[preview.status].toLowerCase()} e não pode mais ser aceito.
+          </p>
+          <p className="mt-2 text-xs text-muted">
+            Peça um novo convite a quem administra a equipe. Convites valem por 7 dias e só funcionam uma vez.
+          </p>
+          <Link to="/login" className="mt-4 inline-block text-sm text-accent underline underline-offset-2">
+            Ir para o login
+          </Link>
+        </Card>
+      </Panel>
+    )
+  }
+
+  if (!auth.session) {
+    return (
+      <Panel>
+        <Card title="Convite para equipe" dot="mint">
+          <p className="text-sm text-ink">
+            {preview.invited_by_name ?? 'O administrador'} convidou <span className="font-medium">{preview.email}</span>
+            {' '}para a equipe <span className="font-medium">{preview.team_name}</span>.
+          </p>
+          <p className="mt-2 text-xs text-muted">
+            Expira em {formatInviteExpiry(preview.expires_at)}. Todos os membros são administradores: veem e editam
+            os mesmos cadastros.
+          </p>
+          <div className="mt-4 flex flex-col gap-2">
+            <Link
+              to={`/criar-conta?email=${encodeURIComponent(preview.email)}&invite=${encodeURIComponent(token)}`}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-mint px-4 text-sm font-medium text-bg transition-colors hover:bg-mint/85"
+            >
+              <Mail className="h-4 w-4" aria-hidden="true" />
+              Criar conta com este e-mail
+            </Link>
+            <Link
+              to={loginHref}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-line bg-surface px-4 text-sm text-ink transition-colors hover:bg-elevated"
+            >
+              Já tenho conta
+            </Link>
+          </div>
+        </Card>
+      </Panel>
+    )
+  }
+
+  if (!preview.is_mine) {
+    return (
+      <Panel>
+        <Card title="Convite para outra conta" dot="accent">
+          <p className="text-sm text-ink">
+            Este convite foi emitido para outro e-mail: <span className="font-medium">{preview.email}</span>.
+          </p>
+          <p className="mt-2 text-xs text-muted">
+            Você está conectado como {auth.user?.email ?? 'esta conta'}. A equipe é vinculada ao e-mail do
+            convite, não ao link.
+          </p>
+          <Button
+            variant="outline"
+            className="mt-4"
+            onClick={() => {
+              void (async () => {
+                await auth.signOut()
+                navigate(loginHref, { replace: true })
+              })()
+            }}
+          >
+            Sair desta conta
+          </Button>
+        </Card>
+      </Panel>
+    )
+  }
+
+  return (
+    <Panel>
+      <Card title="Convite para equipe" dot="mint">
+        <p className="text-sm text-ink">
+          Sua conta <span className="font-medium">{auth.user?.email}</span> pode entrar na equipe{' '}
+          <span className="font-medium">{preview.team_name}</span>.
+        </p>
+        {acceptError && (
+          <p
+            role="alert"
+            className="mt-3 rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-sm text-danger"
+          >
+            {acceptError}
+          </p>
+        )}
+        <p className="mt-3 text-xs text-muted">
+          Ao aceitar, você passa a ver os cadastros da equipe e eles passam a ver os seus. O bloqueio de lead
+          duplicado passa a valer para os dois lados.
+        </p>
+        <Button
+          variant="mint"
+          className="mt-4"
+          loading={accepting}
+          onClick={() => {
+            void (async () => {
+              setAcceptError(null)
+              setAccepting(true)
+              try {
+                await acceptTeamInvite(token)
+                await refresh()
+                setAccepted(true)
+              } catch (e) {
+                setAcceptError(e instanceof Error ? e.message : 'Não foi possível aceitar o convite.')
+              } finally {
+                setAccepting(false)
+              }
+            })()
+          }}
+        >
+          <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+          Aceitar convite
+        </Button>
+      </Card>
+    </Panel>
+  )
+}
+```
+
+Por que `refresh()` antes de navegar: o `TeamProvider` da Task 7 reage à troca de `user.id`, e um convite
+aceito não troca o usuário. Sem o refresh, `/equipe` ainda veria `team: null` e mostraria o formulário de
+criar equipe — que o banco recusaria com "Esta conta já pertence a uma equipe.".
+
+`TriangleAlert` já é usado em `src/pages/LoginPage.tsx:3`, então não é um ícone novo. O `role="alert"` fica
+no `<div>` interno do Card (e não no Card) para o anúncio ser a mensagem, não o título.
+- [ ] **Step 4: Rodar e confirmar GREEN**
+
+Run: `npm test src/pages/TeamInvitationPage.test.tsx`
+Expected: PASS — 6 testes.
+
+- [ ] **Step 5: Escrever o teste da página de criação de conta (RED)**
+
+Criar `src/pages/SignupPage.test.tsx`:
+
+```tsx
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { signUp } from '../services/authService'
+import { SignupPage } from './SignupPage'
+
+vi.mock('../services/authService', () => ({
+  signUp: vi.fn(),
+}))
+
+const token = 'abcdef0123456789abcdef0123456789'
+
+function renderPage(path = `/criar-conta?email=irmao%40ber.dev&invite=${token}`) {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route path="/criar-conta" element={<SignupPage />} />
+        <Route path="/convite/:token" element={<h1>Convite</h1>} />
+        <Route path="/" element={<h1>Dashboard</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+}
+
+afterEach(() => cleanup())
+beforeEach(() => vi.clearAllMocks())
+
+describe('SignupPage', () => {
+  it('pré-preenche o e-mail vindo do convite', async () => {
+    renderPage()
+    expect((await screen.findByLabelText('E-mail') as HTMLInputElement).value).toBe('irmao@ber.dev')
+  })
+
+  it('exige nome, e-mail e senha com as duas senhas iguais', async () => {
+    renderPage('/criar-conta')
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'a@b.dev' } })
+    fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'secret123' } })
+    fireEvent.change(screen.getByLabelText('Repetir senha'), { target: { value: 'secret124' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Criar conta' }))
+    })
+    expect(screen.getByRole('alert').textContent).toContain('As senhas não coincidem.')
+    expect(signUp).not.toHaveBeenCalled()
+  })
+
+  it('não afirma que a conta está pronta quando a confirmação de e-mail falta', async () => {
+    vi.mocked(signUp).mockResolvedValue({ needsConfirmation: true })
+    renderPage('/criar-conta')
+    fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'Irmão' } })
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'irmao@ber.dev' } })
+    fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'secret123' } })
+    fireEvent.change(screen.getByLabelText('Repetir senha'), { target: { value: 'secret123' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Criar conta' }))
+    })
+    await waitFor(() => expect(signUp).toHaveBeenCalledWith('irmao@ber.dev', 'secret123', 'Irmão'))
+    expect(await screen.findByText(/confirmação de e-mail/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Voltar para o convite/ }).getAttribute('href'))
+      .toBe(`/convite/${token}`)
+    expect(screen.queryByRole('heading', { name: 'Dashboard' })).toBeNull()
+  })
+
+  it('entra direto quando o projeto não exige confirmação e não há convite', async () => {
+    vi.mocked(signUp).mockResolvedValue({ needsConfirmation: false })
+    renderPage('/criar-conta')
+    fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'Amigo' } })
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'amigo@ber.dev' } })
+    fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'secret123' } })
+    fireEvent.change(screen.getByLabelText('Repetir senha'), { target: { value: 'secret123' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Criar conta' }))
+    })
+    expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeTruthy()
+  })
+
+  it('mostra a mensagem do servidor sem maquiar', async () => {
+    vi.mocked(signUp).mockRejectedValue(new Error('Este e-mail já tem uma conta.'))
+    renderPage('/criar-conta')
+    fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'Amigo' } })
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'amigo@ber.dev' } })
+    fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'secret123' } })
+    fireEvent.change(screen.getByLabelText('Repetir senha'), { target: { value: 'secret123' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Criar conta' }))
+    })
+    expect(await screen.findByRole('alert').textContent).toContain('Este e-mail já tem uma conta.')
+  })
+})
+```
+
+- [ ] **Step 6: Rodar e confirmar a falha**
+
+Run: `npm test src/pages/SignupPage.test.tsx`
+Expected: FAIL — `Failed to resolve import "./SignupPage"`.
+
+- [ ] **Step 7: Adicionar `signUp` ao serviço**
+
+Em `src/services/authService.ts`, ampliar `translateAuthError` (linhas 6-12) com as frases do fluxo de
+cadastro e acrescentar a função. As frases vêm do host de auth do Supabase e são comparadas por
+`includes` — o mesmo padrão das linhas 7-10:
+
+```ts
+export function translateAuthError(message: string): string {
+  if (message.includes('Invalid login credentials')) return 'E-mail ou senha incorretos.'
+  if (message.includes('Email not confirmed')) return 'E-mail ainda não confirmado. Verifique sua caixa de entrada.'
+  if (message.includes('rate limit')) return 'Muitas tentativas. Aguarde um momento e tente novamente.'
+  if (message.includes('already been registered')) return 'Este e-mail já tem uma conta.'
+  if (message.includes('Password should be at least')) return 'A senha precisa ter pelo menos 6 caracteres.'
+  if (message.includes('Invalid email address')) return 'E-mail inválido.'
+  if (message.includes('Signups not allowed')) return 'Cadastro de contas está desativado neste projeto. Peça ao administrador.'
+  if (message.includes('Failed to fetch') || message.includes('fetch')) return 'Falha de conexão com o Supabase. Verifique a URL e sua internet.'
+  return 'Não foi possível concluir. Tente novamente.'
+}
+```
+
+O `return` final muda de `'Não foi possível entrar. Tente novamente.'` para o texto neutro acima:
+`signIn` continua com a própria mensagem porque o ramo de erro dele é o `Email not confirmed` /
+`Invalid login credentials`, capturados antes. Rodar `npm test src/layouts/AuthLayout.test.tsx`
+não cobre isso; a cobertura vem do teste de erro do `SignupPage` (Step 5, caso 5).
+
+```ts
+export async function signUp(
+  email: string,
+  password: string,
+  fullName: string,
+): Promise<{ needsConfirmation: boolean }> {
+  if (!supabase) throw new Error(NOT_CONFIGURED)
+  const { data, error } = await supabase.auth.signUp({
+    email,
+    password,
+    // O trigger handle_new_user (supabase/migrations/0001_profiles.sql:34-42) copia exatamente
+    // esta chave para public.profiles.full_name. Sem ela o membro aparece sem nome para a equipe.
+    options: { data: { full_name: fullName } },
+  })
+  if (error) throw new Error(translateAuthError(error.message))
+  return { needsConfirmation: !data.session }
+}
+```
+
+- [ ] **Step 8: Implementar a página de criação de conta**
+
+Criar `src/pages/SignupPage.tsx`:
+
+```tsx
+import { useState, type FormEvent } from 'react'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
+import { UserPlus } from 'lucide-react'
+import { Button } from '../components/ui/Button'
+import { Card } from '../components/ui/Card'
+import { Input } from '../components/ui/Input'
+import { isSupabaseConfigured } from '../lib/supabase'
+import { signUp } from '../services/authService'
+
+export function SignupPage() {
+  const [params] = useSearchParams()
+  const inviteToken = params.get('invite') ?? ''
+  const [fullName, setFullName] = useState('')
+  const [email, setEmail] = useState(params.get('email') ?? '')
+  const [password, setPassword] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [done, setDone] = useState(false)
+
+  if (done && !inviteToken) return <Navigate to="/" replace />
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    setError(null)
+    setNotice(null)
+    if (fullName.trim().length < 2) {
+      setError('Informe seu nome — é ele que aparece nos cadastros.')
+      return
+    }
+    if (!email.includes('@')) {
+      setError('Informe um e-mail válido.')
+      return
+    }
+    if (password.length < 6) {
+      setError('A senha precisa ter pelo menos 6 caracteres.')
+      return
+    }
+    if (password !== confirm) {
+      setError('As senhas não coincidem.')
+      return
+    }
+    setSubmitting(true)
+    try {
+      const result = await signUp(email.trim(), password, fullName.trim())
+      if (result.needsConfirmation) {
+        setNotice(
+          'Conta criada. Falta a confirmação de e-mail: abra a mensagem do Supabase, confirme e '
+          + (inviteToken ? 'volte ao convite para aceitar.' : 'entre no CRM.'),
+        )
+      } else {
+        setDone(true)
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Não foi possível criar a conta.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <Card title="Criar conta" dot="mint">
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4" noValidate>
+        <Input
+          label="Nome"
+          autoComplete="name"
+          placeholder="Como você aparece no CRM"
+          value={fullName}
+          onChange={(e) => setFullName(e.target.value)}
+        />
+        <Input
+          label="E-mail"
+          type="email"
+          autoComplete="email"
+          placeholder="voce@empresa.com"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+        />
+        <Input
+          label="Senha"
+          type="password"
+          autoComplete="new-password"
+          placeholder="Mínimo de 6 caracteres"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        <Input
+          label="Repetir senha"
+          type="password"
+          autoComplete="new-password"
+          value={confirm}
+          onChange={(e) => setConfirm(e.target.value)}
+        />
+        {error && (
+          <p className="rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-sm text-danger" role="alert">
+            {error}
+          </p>
+        )}
+        {notice && (
+          <div className="rounded-xl border border-mint/30 bg-mint/10 px-3.5 py-2.5 text-sm text-ink" role="status">
+            <p>{notice}</p>
+            {inviteToken && (
+              <Link
+                to={`/convite/${encodeURIComponent(inviteToken)}`}
+                className="mt-2 inline-block text-accent underline underline-offset-2"
+              >
+                Voltar para o convite
+              </Link>
+            )}
+          </div>
+        )}
+        <Button
+          type="submit"
+          variant="mint"
+          loading={submitting}
+          disabled={!isSupabaseConfigured}
+        >
+          <UserPlus className="h-4 w-4" aria-hidden="true" />
+          Criar conta
+        </Button>
+      </form>
+      <p className="mt-4 text-xs text-muted/70">
+        O e-mail precisa ser exatamente o do convite. Quem confirma a conta é o e-mail enviado pelo
+        Supabase — o Ber CRM não envia nada.
+      </p>
+      <p className="mt-2 text-xs text-muted/70">
+        <Link to="/login" className="text-accent underline underline-offset-2">
+          Já tenho conta
+        </Link>
+      </p>
+    </Card>
+  )
+}
+```
+
+- [ ] **Step 9: Suportar `?next=` no login**
+
+Em `src/pages/LoginPage.tsx`, ler a query e validar que o destino é interno. Sem a checagem,
+`/login?next=https://exemplo.tld` viraria um redirecionamento aberto a partir de um link de e-mail
+que terceiros podem forjar:
+
+```tsx
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
+
+function internalNext(raw: string | null): string | null {
+  if (!raw) return null
+  if (!raw.startsWith('/')) return null
+  if (raw.startsWith('//') || raw.startsWith('/\\')) return null
+  return raw
+}
+```
+
+```tsx
+export function LoginPage() {
+  const { session, loading } = useAuth()
+  const navigate = useNavigate()
+  const [params] = useSearchParams()
+  const next = internalNext(params.get('next'))
+  // ...
+  if (!loading && session) return <Navigate to={next ?? '/'} replace />
+```
+
+e dentro de `handleSubmit`, depois do `await signIn(...)` (linha 31), trocar para:
+
+```tsx
+      await signIn(email.trim(), password)
+      navigate(next ?? '/', { replace: true })
+```
+
+Por fim trocar a nota das linhas 86-88 e adicionar o link de cadastro:
+
+```tsx
+        <p className="mt-4 text-xs text-muted/70">
+          Entrar exige conta confirmada. Se você recebeu um convite de equipe, crie sua conta com o
+          mesmo e-mail do convite.{' '}
+          <Link to="/criar-conta" className="text-accent underline underline-offset-2">
+            Criar conta
+          </Link>
+        </p>
+```
+
+- [ ] **Step 10: Rotas**
+
+Em `src/routes/AppRoutes.tsx`, adicionar os imports (depois da linha 6) e as duas rotas públicas
+dentro do bloco `AuthLayout` (linhas 31-33):
+
+```tsx
+import { SignupPage } from '../pages/SignupPage'
+import { TeamInvitationPage } from '../pages/TeamInvitationPage'
+// ...
+      <Route element={<AuthLayout />}>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/criar-conta" element={<SignupPage />} />
+        <Route path="/convite/:token" element={<TeamInvitationPage />} />
+      </Route>
+```
+
+Em `src/routes/AppRoutes.test.tsx`, mockar as páginas (depois da linha 33) e ampliar a lista de
+rotas públicas (linhas 129-137):
+
+```tsx
+vi.mock('../pages/SignupPage', () => ({ SignupPage: () => <h1>Criar conta</h1> }))
+vi.mock('../pages/TeamInvitationPage', () => ({ TeamInvitationPage: () => <h1>Convite</h1> }))
+```
+
+```tsx
+  it.each([
+    ['/login', 'Login'],
+    ['/criar-conta', 'Criar conta'],
+    ['/convite/abcdef0123456789abcdef0123456789', 'Convite'],
+    ['/status', 'Status do Supabase'],
+  ])('%s é uma rota pública', (path, heading) => {
+```
+
+**Aviso operacional (registrar no relatório da task, não é bloqueio):** `/criar-conta` é a primeira rota
+pública do app que cria linha em `auth.users` — hoje não existe cadastro no repo. Consequências no plano
+gratuito, que precisam continuar visíveis para o usuário:
+
+- Qualquer pessoa com a URL pode tentar criar conta. Isso **não** dá acesso a dados da equipe: a conta nova
+  fica sem `team_id`, `current_user_team_id()` devolve `null` e todas as policies por `is_team_member`
+  negam; o card em `/configuracoes` e o aviso da Task 9 mostram "sem equipe". O custo real é de cota
+  (e-mails de confirmação e MAU do plano gratuito) e de contas órfãs.
+- Manter **Confirm email** ligado no painel do Supabase é parte da entrega — o fluxo já trata
+  `needsConfirmation` (Step 8) e a página avisa que falta confirmar. Desligar a confirmação transformaria a
+  rota em auto-cadastro aberto.
+- Não há bloqueio de captcha nem lista de permitidos: isso exigiria serviço pago ou Edge Function com
+  segredo, ambos fora das restrições do projeto. Se o usuário quiser fechar a rota depois, a mudança é
+  local (remover a linha `<Route path="/criar-conta" …>` de `src/routes/AppRoutes.tsx` e passar a criar
+  contas pelo painel), e o `translateAuthError` já devolve "Cadastro de contas está desativado neste
+  projeto. Peça ao administrador." quando o painel bloquear.
+
+- [ ] **Step 11: Gate da task**
+
+Run: `npm test && npm run build && npm run lint`
+Expected: suíte verde, build e lint exit 0. `src/pages/LoginPage.tsx` não tem teste próprio no
+repo (só `AuthLayout.test.tsx` cobre a casca), então o `?next=` é verificado no smoke autenticado
+multiusuário da Task 16 (casos 3 e 4) com os dois navegadores/contas.
+
+- [ ] **Step 12: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
+
+```bash
+git add src/pages/TeamInvitationPage.tsx src/pages/TeamInvitationPage.test.tsx src/pages/SignupPage.tsx src/pages/SignupPage.test.tsx src/services/authService.ts src/pages/LoginPage.tsx src/routes/AppRoutes.tsx src/routes/AppRoutes.test.tsx
+git commit -m "feat: adicionar convite de equipe público e criação de conta"
+```
+
+---
+
+### Task 11: Duplicidade de equipe visível no formulário de lead
+
+**Files:**
+- Modify: `src/services/leadService.ts:1` (import) e `:143-163` (`createLead`, `updateLead`)
+- Modify: `src/components/leads/LeadForm.tsx:1-51` (imports/estado), `:54-69` (efeito), `:240` (bloco JSX)
+- Test: `src/services/leadService.test.ts` (`insert` no fake + 2 casos novos)
+- Test: `src/components/leads/LeadForm.test.tsx` (mock de `teamService` + 4 casos novos)
+
+**Interfaces:**
+- Consumes: `parseDuplicateError`, `duplicateErrorMessage`, `DUPLICATE_FIELD_LABELS` (Task 6, `src/lib/duplicate-checks.ts`); `findLeadConflict(input: { phone?: string | null; email?: string | null; instagram?: string | null }): Promise<LeadConflict[]>` (Task 7, `src/services/teamService.ts:3050-3062`); `LeadConflict` com `owner_name: string | null` (Task 1); `UNKNOWN_AUTHOR_LABEL` (Task 1).
+- Produces: `createLead`/`updateLead` passam a rejeitar com a frase literal
+  `Já existe um lead com este <campo>: "<nome>" (cadastrado por <autor>). Edite o registro existente em vez de criar um novo.`
+  quando o trigger bloqueia (em vez do genérico `Não foi possível concluir a operação. Tente novamente.`). A cópia do aviso em
+  tela é `Este contato já está na equipe`. Nenhum outro task consome símbolos novos.
+
+- [ ] **Step 1: Escrever o RED do serviço**
+
+Duas mudanças no harness existente de `src/services/leadService.test.ts`:
+
+1. Linha 6 — acrescentar `createLead` à lista importada:
+
+```ts
+import { createLead, findDuplicateCandidates, listLeads, updateLead } from './leadService'
+```
+
+2. Dentro de `class FakeQuery`, logo depois do método `update(values: …)` (`:186-189`), adicionar
+   `insert` — o fake hoje só sabe atualizar, e `createLead` chama `.insert(...).select().single()`:
+
+```ts
+  insert(values: Record<string, unknown>): this {
+    this.client.updates.push(values)
+    return this
+  }
+```
+
+Depois, no fim do arquivo, adicionar os dois casos:
+
+```ts
+describe('duplicidade de equipe no save', () => {
+  it('traduz a mensagem do trigger em aviso acionável com autor', async () => {
+    client = new FakeSupabase([])
+    client.error = {
+      message: 'Lead duplicado na equipe: phone já cadastrado como "Barbearia Norte" por Carlos.',
+    }
+    vi.mocked(requireSupabase).mockReturnValue(client as unknown as SupabaseClient)
+
+    await expect(createLead({ ...emptyLeadDraft(), name: 'Barbearia Norte' })).rejects.toThrow(
+      'Já existe um lead com este Telefone ou WhatsApp: "Barbearia Norte" (cadastrado por Carlos). ' +
+        'Edite o registro existente em vez de criar um novo.',
+    )
+  })
+
+  it('mantém a tradução genérica para erros que não são duplicidade', async () => {
+    client = new FakeSupabase([])
+    client.error = { message: 'permission denied for table leads' }
+    vi.mocked(requireSupabase).mockReturnValue(client as unknown as SupabaseClient)
+
+    await expect(updateLead('lead-1', { ...emptyLeadDraft(), name: 'Barbearia Norte' })).rejects.toThrow(
+      'Sem permissão no banco. Verifique se a migration foi executada (grants/RLS).',
+    )
+  })
+})
+```
+
+- [ ] **Step 2: Rodar e confirmar o RED**
+
+Run: `npm test src/services/leadService.test.ts`
+Expected: FAIL — hoje `createLead`/`updateLead` chamam `throwDbError`, e como a frase do trigger não
+contém `duplicate key`, o primeiro caso recebe `Não foi possível concluir a operação. Tente novamente.`
+em vez da mensagem acionável. O segundo caso já passa (é regressão de que nada mais mudou).
+
+- [ ] **Step 3: Implementar o passthrough no serviço**
+
+`src/services/leadService.ts:1` passa a importar o parse e um helper local é criado junto de
+`normalizeDraft`:
+
+```ts
+import { requireSupabase, throwDbError } from '../lib/db'
+import { duplicateErrorMessage, parseDuplicateError } from '../lib/duplicate-checks'
+```
+
+```ts
+function throwLeadError(error: { message: string } | null): void {
+  if (!error) return
+  const duplicate = parseDuplicateError(error.message)
+  if (duplicate) throw new Error(duplicateErrorMessage(duplicate))
+  throwDbError(error)
+}
+```
+
+Substituir `throwDbError(error)` por `throwLeadError(error)` **somente** em `createLead`
+(`:143-148`) e `updateLead` (`:150-163`). Os demais `throwDbError` ficam como estão: `getLead`,
+`deleteLead`, `setLeadStatus` e `findDuplicateCandidates` não podem produzir conflito de
+identificador — o trigger exclui a própria linha (`l.id is distinct from new.id`), então uma
+mudança de status por `setLeadStatus` dispara o trigger `BEFORE UPDATE` e não encontra nada.
+
+- [ ] **Step 4: Rodar e confirmar o GREEN do serviço**
+
+Run: `npm test src/services/leadService.test.ts`
+Expected: PASS — os 110 casos atuais mais os 2 novos (112 no arquivo).
+
+- [ ] **Step 5: Escrever o RED do formulário**
+
+`src/components/leads/LeadForm.test.tsx` hoje mocka apenas `leadService` e `settingsService`
+(`:7-14`). Estender o hoisted e adicionar o mock do `teamService`, além do reset:
+
+```ts
+const { createLead, updateLead, findDuplicateCandidates, findLeadConflict, getSettings } = vi.hoisted(() => ({
+  createLead: vi.fn(),
+  updateLead: vi.fn(),
+  findDuplicateCandidates: vi.fn(),
+  findLeadConflict: vi.fn(),
+  getSettings: vi.fn(),
+}))
+vi.mock('../../services/leadService', () => ({ createLead, updateLead, findDuplicateCandidates }))
+vi.mock('../../services/teamService', () => ({ findLeadConflict }))
+```
+
+As importações do topo do arquivo (`:2-5`) ficam assim — `LeadConflict` vem de `../../types/team`,
+não de `../../types/lead`:
+
+```ts
+import { emptyLeadDraft, type Lead, type LeadWrite } from '../../types/lead'
+import type { LeadConflict } from '../../types/team'
+```
+
+No `beforeEach` (`:59-68`) acrescentar `findLeadConflict.mockReset().mockResolvedValue([])` junto dos
+outros resets. Os 4 casos novos:
+
+```ts
+  it('avisa que o contato já pertence à equipe enquanto o usuário digita', async () => {
+    const conflict: LeadConflict = {
+      field: 'phone',
+      lead_id: 'lead-9',
+      lead_name: 'Barbearia Norte',
+      status: 'novo',
+      owner_id: 'uu-2',
+      owner_name: 'Carlos',
+    }
+    findLeadConflict.mockResolvedValue([conflict])
+    renderForm()
+
+    fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11 99999-0000' } })
+
+    const link = await screen.findByRole('link', { name: /Barbearia Norte/ })
+    expect(link.getAttribute('href')).toBe('/leads/lead-9')
+    expect(screen.getByText(/Este contato já está na equipe/)).toBeTruthy()
+    expect(link.textContent).toContain('Carlos')
+    expect(link.textContent).toContain('Telefone ou WhatsApp')
+  })
+
+  it('descarta a resposta de uma consulta mais antiga', async () => {
+    const stale = deferred<LeadConflict[]>()
+    const current = deferred<LeadConflict[]>()
+    findLeadConflict.mockReturnValueOnce(stale.promise).mockReturnValueOnce(current.promise)
+    renderForm()
+
+    fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990000' } })
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1))
+    fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990001' } })
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(2))
+
+    await act(async () => {
+      current.resolve([])
+      await current.promise
+    })
+    await act(async () => {
+      stale.resolve([{
+        field: 'phone', lead_id: 'lead-9', lead_name: 'Barbearia Norte',
+        status: 'novo', owner_id: 'uu-2', owner_name: 'Carlos',
+      }])
+      await stale.promise
+    })
+
+    expect(screen.queryByText(/Este contato já está na equipe/)).toBeNull()
+    expect(findLeadConflict).toHaveBeenLastCalledWith({
+      phone: '11999990001', email: '', instagram: '',
+    })
+  })
+
+  it('ignora o conflito que é o próprio lead em edição', async () => {
+    findLeadConflict.mockResolvedValue([{
+      field: 'email', lead_id: lead.id, lead_name: lead.name,
+      status: 'novo', owner_id: 'uu-1', owner_name: 'Bernardo',
+    }])
+    renderForm({ leadId: lead.id })
+
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ber@exemplo.com' } })
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1))
+
+    expect(screen.queryByText(/Este contato já está na equipe/)).toBeNull()
+  })
+
+  it('mostra a mensagem do banco quando o cadastro é bloqueado', async () => {
+    createLead.mockRejectedValue(new Error(
+      'Já existe um lead com este Instagram: "Studio Pilates" (cadastrado por Ana). ' +
+        'Edite o registro existente em vez de criar um novo.',
+    ))
+    const { onSaved } = renderForm()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cadastrar lead' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Studio Pilates')
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+```
+
+Os quatro casos vão **dentro** do `describe('LeadForm', …)` existente, antes do fechamento dele — o
+`renderForm()` do harness já devolve `{ onSaved, unmount }` e o `deferred<T>()` auxiliar já existe no
+arquivo.
+
+- [ ] **Step 6: Rodar e confirmar o RED do formulário**
+
+Run: `npm test src/components/leads/LeadForm.test.tsx`
+Expected: FAIL — `screen.getByRole('link', { name: /Barbearia Norte/ })` não encontra nada porque o
+formulário ainda não consulta `findLeadConflict`, e o `findByRole('alert')` do último caso retorna o
+alerta vazio de `saveError` sem o nome do lead.
+
+- [ ] **Step 7: Implementar a pré-checagem em `LeadForm`**
+
+Imports novos (`:1-30`):
+
+```ts
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
+import { AlertTriangle, UsersRound } from 'lucide-react'
+import { createLead, findDuplicateCandidates, updateLead } from '../../services/leadService'
+import { findLeadConflict } from '../../services/teamService'
+import { getSettings } from '../../services/settingsService'
+import { DUPLICATE_FIELD_LABELS } from '../../lib/duplicate-checks'
+import { UNKNOWN_AUTHOR_LABEL } from '../../lib/teams'
+import type { LeadConflict } from '../../types/team'
+```
+
+Constante no módulo, antes de `sectionTitle`:
+
+```ts
+const CONFLICT_DEBOUNCE_MS = 400
+```
+
+Estado e ref dentro do componente, junto de `duplicates` (`:47-51`):
+
+```ts
+  const [conflicts, setConflicts] = useState<LeadConflict[]>([])
+  const conflictSeqRef = useRef(0)
+```
+
+Efeito logo depois do efeito de `getSettings` (`:62-69`) — usa `mountedRef`, declarado acima, e
+`leadId` da props:
+
+```ts
+  useEffect(() => {
+    const phone = draft.phone?.trim() ?? ''
+    const email = draft.email?.trim() ?? ''
+    const instagram = draft.instagram?.trim() ?? ''
+    if (!phone && !email && !instagram) {
+      conflictSeqRef.current += 1
+      setConflicts([])
+      return
+    }
+    const request = ++conflictSeqRef.current
+    const timer = window.setTimeout(() => {
+      void findLeadConflict({ phone, email, instagram }).then(
+        (rows) => {
+          if (!mountedRef.current || request !== conflictSeqRef.current) return
+          // O RPC nao recebe o id do lead em edicao (Task 6); descartar o proprio registro aqui.
+          setConflicts(rows.filter((row) => row.lead_id !== leadId))
+        },
+        () => {
+          if (!mountedRef.current || request !== conflictSeqRef.current) return
+          // A pre-checcagem e informativa: o bloqueio real e o trigger, cujo erro ja e traduzido.
+          setConflicts([])
+        },
+      )
+    }, CONFLICT_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [draft.phone, draft.email, draft.instagram, leadId])
+```
+
+Bloco JSX antes de `{duplicateLookupFailed && (` (`:240`):
+
+```tsx
+      {conflicts.length > 0 && (
+        <div className="rounded-xl border border-pink/40 bg-pink/5 p-4" role="alert">
+          <div className="flex items-center gap-2 text-sm font-medium text-pink">
+            <UsersRound className="h-4 w-4" aria-hidden="true" /> Este contato já está na equipe
+          </div>
+          <p className="mt-1 text-xs text-muted">
+            Um telefone, e-mail ou Instagram idêntico já foi cadastrado por outra pessoa da equipe. O
+            cadastro será bloqueado — edite o registro existente:
+          </p>
+          <ul className="mt-2 flex flex-col gap-1">
+            {conflicts.map((conflict) => (
+              <li key={`${conflict.field}-${conflict.lead_id}`}>
+                <Link to={`/leads/${conflict.lead_id}`} className="text-sm text-accent hover:underline">
+                  {conflict.lead_name} · {DUPLICATE_FIELD_LABELS[conflict.field]} ·{' '}
+                  {conflict.owner_name ?? UNKNOWN_AUTHOR_LABEL}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+```
+
+O texto digitado no Instagram passa cru para o RPC (`@perfil.exemplo`); a normalização é a mesma do
+banco (`canonical_instagram`, Task 6), então não é preciso normalizar no cliente antes de consultar.
+
+- [ ] **Step 8: Rodar e confirmar o GREEN do formulário**
+
+Run: `npm test src/components/leads/LeadForm.test.tsx`
+Expected: PASS — os 13 casos atuais mais os 4 novos (17 no arquivo). O debounce de 400 ms é
+observado com timers reais pelos `waitFor`/`findBy` do Testing Library (timeout padrão de 1 s), por
+isso o arquivo não precisa de `vi.useFakeTimers()`.
+
+- [ ] **Step 9: Regressão das páginas que usam o formulário**
+
+Run: `npm test src/pages/LeadEditPage.test.tsx src/pages/LeadDetailPage.test.tsx src/components/leads/CsvImportModal.test.tsx`
+Expected: PASS. `LeadEditPage.test.tsx` não mocka `teamService`, mas com `supabase === null`
+(`src/lib/supabase.ts:13-18`, sem `.env.local` no teste) a chamada rejeita dentro do `async`, cai no
+handler de rejeição do Step 7 e não imprime nada; o cleanup do efeito ainda cancela o timer antes do
+unmount, então não há chamada órfã entre testes. Se algum arquivo passar a falhar com
+`Supabase não configurado`, aplicar o mock do Step 5 (`vi.mock('../../services/teamService', …)` com
+`findLeadConflict: vi.fn().mockResolvedValue([])`) e registrar o motivo no relatório da task.
+
+- [ ] **Step 10: Gate da task**
+
+Run: `npm test && npm run build && npm run lint`
+Expected: suíte verde, build e lint exit 0.
+
+- [ ] **Step 11: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
+
+```bash
+git add src/services/leadService.ts src/services/leadService.test.ts src/components/leads/LeadForm.tsx src/components/leads/LeadForm.test.tsx
+git commit -m "feat: avisar duplicidade de equipe antes e depois do bloqueio do lead"
+```
+
+**Decisão registrada:** o aviso **não** desabilita o botão Salvar. O banco é a fronteira (trigger +
+índices únicos da Task 6), o aviso só economiza a tentativa. Bloquear o submit deixaria o formulário
+inutilizável sempre que a consulta de conflito falhasse — e `findLeadConflict` é `security invoker`,
+portanto só enxerga a equipe do usuário, sem revelar nada de fora.
+
+---
+
+### Task 12: Autoria visível e filtrável na lista e na ficha de leads
+
+**Objetivo:** depois que o segundo usuário entra na equipe, a lista e a ficha de leads precisam dizer
+**quem cadastrou** cada lead e permitir filtrar por pessoa. É o pedido central do WP4 ("eles enxergariam
+quais leads já cadastrei"): sem o autor visível, a lista compartilhada vira ruído.
+
+**Files:**
+- Modify: `src/types/lead.ts:133-185` (`Lead`, `LeadWrite`) e `src/types/lead.ts:226-245` (`LeadFilters`)
+- Modify: `src/services/leadService.ts:90-136` (`listLeads`)
+- Modify: `src/components/leads/LeadFiltersBar.tsx:10-15` (props) e `:47-53` (selects)
+- Modify: `src/pages/LeadsPage.tsx:1-18` (imports), `:22-24` (contexto), `:178` (barra), `:204-212` (cabeçalho), `:222` (célula), `:249` (card mobile)
+- Modify: `src/pages/LeadDetailPage.tsx:1-12` (imports) e `:382-384` (linhas de informação)
+- Create: `src/test/teamFixtures.ts` (fixture compartilhado de `TeamContextValue`, usado pelas Tasks 12-14)
+- Test: `src/services/leadService.test.ts:215-320` (bloco `describe('listLeads')`)
+- Test: `src/pages/LeadsPage.test.tsx` (reescrito — hoje tem 1 teste)
+- Test: `src/pages/LeadDetailPage.test.tsx:43-55` (harness) e novo caso
+
+**Interfaces:**
+- Consumes: `useTeamContext()` → `{ members }` (Task 7); `teamMemberName(members, userId)` e `UNKNOWN_AUTHOR_LABEL` (Task 1); `type TeamMember` (Task 1).
+- Produces: `Lead.team_id?: string | null`, `Lead.updated_by?: string | null`, `LeadFilters.ownerId?: string`, `LeadFiltersBarProps.members: TeamMember[]`, `src/test/teamFixtures.ts` (`teamValueFixture`, `memberFixtures`, `FIRST_MEMBER_ID`, `SECOND_MEMBER_ID`). As Tasks 13 e 14 reusam `teamMemberName`, os mesmos rótulos e o mesmo fixture; a Task 15 reusa `Lead.owner_id` e `memberFixtures` para a coluna `criado_por` do CSV.
+
+- [ ] **Step 1: Escrever o teste RED do filtro no serviço**
+
+Em `src/services/leadService.test.ts`, adicionar dentro de `describe('listLeads', …)` (depois do caso
+`'encontra o rótulo pt-BR …'`, linha ~238). O padrão do arquivo é recriar o fake e re-mockar
+`requireSupabase` dentro do teste — `FakeSupabase.leads` é `readonly`
+(`src/services/leadService.test.ts:46`):
+
+```ts
+  it('filtra por autor quando ownerId é informado', async () => {
+    const mine = makeStoredLead({ id: 'lead-meu', owner_id: '00000000-0000-0000-0000-000000000201' })
+    const sibling = makeStoredLead({ id: 'lead-irmao', owner_id: '00000000-0000-0000-0000-000000000202' })
+    client = new FakeSupabase([mine, sibling])
+    vi.mocked(requireSupabase).mockReturnValue(client as unknown as SupabaseClient)
+
+    const result = await listLeads({ ownerId: sibling.owner_id }, 'created_desc', 0, 20)
+
+    expect(result.leads.map((lead) => lead.id)).toEqual([sibling.id])
+    expect(result.total).toBe(1)
+  })
+
+  it('traz todos os autores quando ownerId está ausente', async () => {
+    const mine = makeStoredLead({ id: 'lead-meu', owner_id: '00000000-0000-0000-0000-000000000201' })
+    const sibling = makeStoredLead({ id: 'lead-irmao', owner_id: '00000000-0000-0000-0000-000000000202' })
+    client = new FakeSupabase([mine, sibling])
+    vi.mocked(requireSupabase).mockReturnValue(client as unknown as SupabaseClient)
+
+    const result = await listLeads({}, 'created_desc', 0, 20)
+
+    expect(result.leads.map((lead) => lead.id)).toEqual([sibling.id, mine.id])
+  })
+```
+
+Os dois casos dependem do `order('id', { ascending: true })` que `listLeads` já aplica
+(`src/services/leadService.ts:128-131`) e de o fake ordenar por `localeCompare`
+(`src/services/leadService.test.ts:169-171`). A ordem é determinística:
+`'lead-irmao'.localeCompare('lead-meu')` é negativo porque `'i' < 'm'`, então o registro do irmão vem
+primeiro — por isso a segunda asserção espera `[sibling.id, mine.id]`, e não a ordem de inserção.
+
+- [ ] **Step 2: Rodar para confirmar o RED**
+
+Run: `npx vitest run src/services/leadService.test.ts`
+Expected: FAIL — `ownerId` não existe em `LeadFilters` e o `eq('owner_id', …)` não é aplicado, então o
+primeiro caso recebe os dois registros.
+
+- [ ] **Step 3: Implementar os tipos e o filtro**
+
+Em `src/types/lead.ts`, adicionar os dois campos opcionais no início de `Lead` (linha 133-136):
+
+```ts
+export interface Lead {
+  id: string
+  owner_id: string
+  team_id?: string | null
+  updated_by?: string | null
+  name: string
+```
+
+Incluir `team_id` e `updated_by` na união de `Omit` de `LeadWrite` (linha 180-185) para que nenhuma
+gravação envie os campos — o `team_id` vem do trigger de stamping e o `updated_by` do trigger de
+autoria, ambos da Task 4:
+
+```ts
+export type LeadWrite = Omit<
+  Lead,
+  | 'id' | 'owner_id' | 'team_id' | 'updated_by' | 'created_at' | 'updated_at'
+  | 'next_contact_at' | 'last_verified_at'
+  | 'score' | 'priority' | 'needs' | 'score_reasons'
+>
+```
+
+Adicionar o filtro em `LeadFilters` (linha 226-245), junto das demais chaves opcionais:
+
+```ts
+export interface LeadFilters {
+  search?: string
+  niche?: string
+  ownerId?: string
+  city?: string
+```
+
+Em `src/services/leadService.ts`, aplicar o filtro logo depois do `filters.status` (linha 108):
+
+```ts
+  if (filters.status) query = query.eq('status', filters.status)
+  if (filters.ownerId) query = query.eq('owner_id', filters.ownerId)
+```
+
+`team_id` e `updated_by` são **opcionais** de propósito: 59 arquivos montam fixtures com
+`{ ...emptyLeadDraft(), id, owner_id, … }` tipados como `Lead` (por exemplo
+`src/pages/LeadsPage.test.tsx:15-28` e `src/pages/LeadDetailPage.test.tsx:22-42`). Tornar os campos
+obrigatórios romperia todos esses fixtures sem ganhar nada — o banco sempre devolve as colunas
+(Task 4), e o código de leitura precisa tolerar um `Lead` sem eles.
+
+- [ ] **Step 4: Rodar para confirmar o GREEN do serviço**
+
+Run: `npx vitest run src/services/leadService.test.ts`
+Expected: PASS — 112 casos do arquivo (110 antes da Task 11 + 2 dela) mais os 2 novos = 114.
+
+- [ ] **Step 5: Criar o fixture de equipe e reescrever os testes da lista (RED)**
+
+As Tasks 12, 13 e 14 precisam do mesmo `TeamContextValue` em seis arquivos de teste que hoje não têm
+provider nenhum — `ClientsPage.test.tsx` tem 12 sítios de `render`, `ProjectsPage.test.tsx` 16,
+`FinancePage.test.tsx` 10. Criar `src/test/teamFixtures.ts` (novo diretório, importado só por testes):
+
+```ts
+import type { TeamContextValue } from '../components/teams/teamContext'
+import type { Team, TeamMember, TeamSnapshot } from '../types/team'
+
+export const FIRST_MEMBER_ID = '00000000-0000-0000-0000-000000000201'
+export const SECOND_MEMBER_ID = '00000000-0000-0000-0000-000000000202'
+
+export const teamFixture: Team = {
+  id: '00000000-0000-0000-0000-000000000301',
+  name: 'Ber Studio',
+  founder_user_id: FIRST_MEMBER_ID,
+  created_at: '2026-11-20T12:00:00Z',
+  updated_at: '2026-11-20T12:00:00Z',
+}
+
+export const memberFixtures: TeamMember[] = [
+  { user_id: FIRST_MEMBER_ID, email: 'eu@ber.dev', full_name: 'Bernardo', role: 'admin', joined_at: '2026-11-20T12:00:00Z' },
+  { user_id: SECOND_MEMBER_ID, email: 'irmao@ber.dev', full_name: null, role: 'admin', joined_at: '2026-11-21T12:00:00Z' },
+]
+
+export function teamValueFixture(overrides: Partial<TeamContextValue> = {}): TeamContextValue {
+  const members = overrides.members ?? memberFixtures
+  const snapshot: TeamSnapshot | null = members.length > 0
+    ? { team: teamFixture, members, invites: [], generated_at: '2026-11-30T12:00:00Z' }
+    : null
+  return {
+    snapshot,
+    team: members.length > 0 ? teamFixture : null,
+    members,
+    invites: [],
+    loading: false,
+    error: null,
+    refresh: async () => {},
+    ...overrides,
+  }
+}
+```
+
+`refresh` é um noop `async` em vez de `vi.fn()` para o módulo não importar o Vitest; quem precisar
+espiar usa `teamValueFixture({ refresh: vi.fn() })`. O segundo membro tem `full_name: null` de propósito
+— exercita o caminho `match?.full_name ?? match?.email` de `teamMemberName` (Task 1), que aparece como
+`irmao@ber.dev`.
+
+`src/pages/LeadsPage.test.tsx` tem hoje um único teste e renderiza `LeadsPage` sem provider de equipe
+(linhas 38-45). Como `LeadsPage` vai chamar `useTeamContext()` — que **lança** fora do provider, decisão
+registrada na Task 7 — o arquivo inteiro passa a ser:
+
+```tsx
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { ToastContext } from '../hooks/useToast'
+import { listLeads } from '../services/leadService'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, memberFixtures, teamValueFixture } from '../test/teamFixtures'
+import { emptyLeadDraft, type Lead } from '../types/lead'
+import type { TeamMember } from '../types/team'
+import { LeadsPage } from './LeadsPage'
+
+vi.mock('../services/leadService', () => ({
+  listLeads: vi.fn(),
+  deleteLead: vi.fn(),
+}))
+
+const lead: Lead = {
+  ...emptyLeadDraft(),
+  id: '00000000-0000-0000-0000-000000000401',
+  owner_id: FIRST_MEMBER_ID,
+  name: 'Estabelecimento de teste',
+  score: 50,
+  priority: 'media',
+  needs: [],
+  score_reasons: [],
+  next_contact_at: null,
+  last_verified_at: null,
+  created_at: '2026-11-25T12:00:00.000Z',
+  updated_at: '2026-11-25T12:00:00.000Z',
+}
+
+function renderPage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <ToastContext.Provider value={{ toast: vi.fn() }}>
+      <TeamContext.Provider value={value}>
+        <MemoryRouter>
+          <LeadsPage />
+        </MemoryRouter>
+      </TeamContext.Provider>
+    </ToastContext.Provider>,
+  )
+}
+
+afterEach(cleanup)
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.mocked(listLeads).mockResolvedValue({ leads: [lead], total: 1 })
+})
+
+describe('LeadsPage tabela responsiva', () => {
+  it('mantém a rolagem horizontal da tabela sem o padding do Card', async () => {
+    renderPage()
+
+    const table = await screen.findByRole('table')
+    const container = table.parentElement
+
+    expect(container?.classList.contains('overflow-x-auto')).toBe(true)
+    expect(container?.classList.contains('md:block')).toBe(true)
+    expect(container?.classList.contains('p-5')).toBe(false)
+  })
+
+  it('mostra quem cadastrou cada lead', async () => {
+    renderPage()
+    await screen.findByRole('table')
+
+    expect(screen.getByRole('columnheader', { name: 'Cadastrado por' })).toBeTruthy()
+    expect(screen.getByRole('cell', { name: 'Bernardo' })).toBeTruthy()
+  })
+
+  it('aplica o filtro do autor escolhido', async () => {
+    renderPage()
+    const select = await screen.findByLabelText('Cadastrado por')
+
+    fireEvent.change(select, { target: { value: SECOND_MEMBER_ID } })
+
+    await waitFor(() => expect(listLeads).toHaveBeenLastCalledWith(
+      { ownerId: SECOND_MEMBER_ID }, 'created_desc', 0, 20,
+    ))
+  })
+
+  it('não oferece o filtro de autor antes de existir equipe', async () => {
+    renderPage(teamValueFixture({ members: [] }))
+    await screen.findByRole('table')
+
+    expect(screen.queryByLabelText('Cadastrado por')).toBeNull()
+    expect(screen.queryByRole('columnheader', { name: 'Cadastrado por' })).toBeNull()
+  })
+})
+```
+
+Quatro casos no arquivo: o pré-existente de rolagem, a coluna, o filtro e a ausência de coluna sem
+equipe. O `lead` do fixture usa `owner_id: FIRST_MEMBER_ID`, que `teamMemberName` resolve como
+"Bernardo".
+
+- [ ] **Step 6: Rodar para confirmar o RED da lista**
+
+Run: `npx vitest run src/pages/LeadsPage.test.tsx`
+Expected: FAIL em 2 dos 4 casos — `mostra quem cadastrou cada lead` (sem `columnheader` "Cadastrado por")
+e `aplica o filtro do autor escolhido` (sem select com esse rótulo). Os outros dois já passam antes da
+implementação: `mantém a rolagem horizontal…` é o teste pré-existente e `não oferece o filtro de autor…`
+é uma asserção negativa, que por definição vale no estado atual do código. Registrar isso no relatório da
+task como guarda de regressão, não como RED. O erro
+`useTeamContext deve ser usado dentro <TeamProvider>` não deve aparecer em nenhum caso — se aparecer, o
+provider foi esquecido em `renderPage`.
+
+- [ ] **Step 7: Implementar a coluna, o card e o filtro**
+
+Em `src/components/leads/LeadFiltersBar.tsx`, importar os tipos de equipe (linha 6) e aceitar
+`members` obrigatório — o único consumidor do componente é `LeadsPage`:
+
+```ts
+import {
+  LEAD_STATUSES, NICHES, NICHE_LABELS, PRESENCE_FIELDS, PRESENCE_FIELD_LABELS,
+  PRESENCE_LABELS, PRESENCE_VALUES, STATUS_LABELS,
+  type LeadFilters, type LeadSort, type Presence, type PresenceField,
+} from '../../types/lead'
+import type { TeamMember } from '../../types/team'
+import { Input } from '../ui/Input'
+import { Select } from '../ui/Select'
+
+interface LeadFiltersBarProps {
+  filters: LeadFilters
+  sort: LeadSort
+  members: TeamMember[]
+  onChange: (filters: LeadFilters) => void
+  onSortChange: (sort: LeadSort) => void
+}
+```
+
+Assinar `members` na desestruturação (linha 24) e inserir o select entre **Status** e
+**Presença digital** (depois do bloco que termina na linha 53):
+
+```tsx
+export function LeadFiltersBar({ filters, sort, members, onChange, onSortChange }: LeadFiltersBarProps) {
+```
+
+```tsx
+      {members.length > 0 && (
+        <Select
+          label="Cadastrado por"
+          placeholder="Toda a equipe"
+          value={filters.ownerId ?? ''}
+          onChange={(e) => set({ ownerId: e.target.value || undefined })}
+          options={members.map((member) => ({
+            value: member.user_id,
+            label: member.full_name ?? member.email ?? 'Membro da equipe',
+          }))}
+        />
+      )}
+```
+
+Em `src/pages/LeadsPage.tsx`, adicionar o contexto (depois de `useToast`, linha 24) e os imports:
+
+```ts
+import { teamMemberName } from '../lib/teams'
+import type { TeamMember } from '../types/team'
+import { useTeamContext } from '../hooks/useTeamContext'
+```
+
+```ts
+  const { toast } = useToast()
+  const { members } = useTeamContext()
+```
+
+Passar os membros para a barra (linha 178) e derivar o autor de cada linha **uma vez** para a tabela e
+para o card. A coluna fica depois de **Cidade**:
+
+```tsx
+        <LeadFiltersBar filters={filters} sort={sort} members={members} onChange={changeFilters} onSortChange={changeSort} />
+```
+
+```tsx
+                  <th className="px-4 py-3 font-medium">Cidade</th>
+                  {members.length > 0 && <th className="px-4 py-3 font-medium">Cadastrado por</th>}
+                  <th className="px-4 py-3 font-medium">Status</th>
+```
+
+```tsx
+                    <td className="px-4 py-3 text-muted">{lead.city ?? '—'}{lead.district ? ` · ${lead.district}` : ''}</td>
+                    {members.length > 0 && (
+                      <td className="px-4 py-3 text-muted">{teamMemberName(members, lead.owner_id)}</td>
+                    )}
+                    <td className="px-4 py-3"><StatusBadge status={lead.status} /></td>
+```
+
+```tsx
+                <p className="mt-1 text-xs text-muted">
+                  {lead.niche ? NICHE_LABELS[lead.niche as Niche] ?? lead.niche : 'Sem nicho'} · {lead.city ?? 'Sem cidade'}
+                  {members.length > 0 ? ` · ${teamMemberName(members, lead.owner_id)}` : ''}
+                </p>
+```
+
+`members.length > 0` é a mesma guarda que a Task 9 usa para o aviso de conta sem equipe: uma conta nova
+sem equipe ainda enxerga os próprios leads (`owner_id = auth.uid()`), mas a coluna não tem nada para
+mapear — mostrar "Autor anterior" em todas as linhas seria pior que omitir a coluna.
+
+- [ ] **Step 8: Rodar para confirmar o GREEN da lista**
+
+Run: `npx vitest run src/pages/LeadsPage.test.tsx`
+Expected: PASS — 4 casos. `AppRoutes.test.tsx` não é afetado: mocka `../pages/LeadsPage`
+(`src/routes/AppRoutes.test.tsx:36`), então nunca monta o `LeadsPage` real.
+
+- [ ] **Step 9: Escrever o teste RED da ficha**
+
+`src/pages/LeadDetailPage.test.tsx` tem 5 testes e um único `renderPage()` (linhas 43-55). Envolver a
+árvore em `TeamContext.Provider` — os 5 casos existentes continuam válidos porque a página só passa a
+ler `members`:
+
+```tsx
+import { TeamContext } from '../components/teams/teamContext'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
+```
+
+```tsx
+function renderPage() {
+  return render(
+    <ToastContext.Provider value={{ toast: vi.fn() }}>
+      <TeamContext.Provider value={teamValueFixture()}>
+        <MemoryRouter initialEntries={[`/leads/${leadId}`]}>
+          <Routes>
+            <Route path="/leads/:id" element={<LeadDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </TeamContext.Provider>
+    </ToastContext.Provider>,
+  )
+}
+```
+
+O fixture `makeLead()` da linha 22 já usa `owner_id: '00000000-0000-0000-0000-000000000201'`, que é o
+`FIRST_MEMBER_ID` do fixture de equipe — os 5 casos existentes passam a renderizar "Bernardo" na ficha,
+sem asserção que dependa disso.
+
+Adicionar os dois casos novos (mesmo `describe` dos existentes):
+
+```tsx
+  it('mostra quem cadastrou e quem alterou por último', async () => {
+    vi.mocked(getLead).mockResolvedValue(makeLead({
+      owner_id: FIRST_MEMBER_ID,
+      updated_by: SECOND_MEMBER_ID,
+    }))
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect(screen.getByText('Última alteração por')).toBeTruthy()
+    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+  })
+
+  it('usa o rótulo genérico quando o autor saiu da equipe', async () => {
+    vi.mocked(getLead).mockResolvedValue(makeLead({
+      owner_id: '00000000-0000-0000-0000-000000000299',
+      updated_by: null,
+    }))
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.getByText('Autor anterior')).toBeTruthy()
+    expect(screen.getByText('Última alteração por')).toBeTruthy()
+  })
+
+  it('não exibe autoria quando a conta ainda não tem equipe', async () => {
+    renderPage(teamValueFixture({ members: [] }))
+
+    expect(await screen.findByText('Studio Lis Nail Design')).toBeTruthy()
+    expect(screen.queryByText('Cadastrado por')).toBeNull()
+    expect(screen.queryByText('Última alteração por')).toBeNull()
+  })
+```
+
+O terceiro caso usa `renderPage(value)` com parâmetro — adaptar o harness para
+`function renderPage(value: TeamContextValue = teamValueFixture())`. Sem equipe, mostrar "Autor
+anterior" para o próprio autor da linha afirmaria algo falso, então as duas linhas só existem quando
+há equipe carregada (mesma regra da coluna da lista, Step 7).
+
+- [ ] **Step 10: Rodar para confirmar o RED da ficha**
+
+Run: `npx vitest run src/pages/LeadDetailPage.test.tsx`
+Expected: FAIL — 6 casos passam (5 existentes + `'não exibe autoria quando a conta ainda não tem
+equipe'`, que é guarda de regressão e já vale antes da implementação) e os 2 novos que exigem as
+linhas falham com `Unable to find an element with the text: Cadastrado por`.
+
+- [ ] **Step 11: Implementar as linhas da ficha**
+
+Em `src/pages/LeadDetailPage.tsx`, importar (depois de `useToast`, linha 13):
+
+```ts
+import { teamMemberName } from '../lib/teams'
+import { useTeamContext } from '../hooks/useTeamContext'
+```
+
+Obter os membros dentro de **`LeadDetailContent`** — é esse o componente que renderiza o bloco de
+informações; `LeadDetailPage()` (linha 52) só resolve o `:id` e devolve `<EmptyState>` ou o conteúdo
+(`src/pages/LeadDetailPage.tsx:52-68`). Logo depois de `const { toast } = useToast()` (linha 72):
+
+```ts
+  const { members } = useTeamContext()
+```
+
+Inserir as duas linhas depois de **Serviço oferecido** e antes de **Cadastrado em**
+(`src/pages/LeadDetailPage.tsx:382-384`):
+
+```tsx
+              <InfoRow label="Serviço oferecido" value={lead.offered_service} />
+              {members.length > 0 && (
+                <>
+                  <InfoRow label="Cadastrado por" value={teamMemberName(members, lead.owner_id)} />
+                  <InfoRow label="Última alteração por" value={lead.updated_by ? teamMemberName(members, lead.updated_by) : null} />
+                </>
+              )}
+              <InfoRow label="Cadastrado em" value={formatDateTime(lead.created_at)} />
+```
+
+`updated_by` é condicional: `teamMemberName` devolve `UNKNOWN_AUTHOR_LABEL` para `userId` nulo, e
+"Autor anterior" numa linha que significa "ninguém alterou ainda" afirmaria algo falso. O gate
+`members.length > 0` existe pela mesma razão: sem equipe não há segundo autor, e a ficha de uma conta
+solitária diria "Autor anterior" para os leads dela própria. O rótulo **Cadastrado por** foi escolhido
+em vez de **Responsável** porque a ficha já tem `InfoRow label="Responsável"` para `responsible_name`
+— que é a pessoa de contato **no estabelecimento** (`src/pages/LeadDetailPage.tsx:376`), não o autor no
+CRM.
+
+- [ ] **Step 12: Rodar para confirmar o GREEN da ficha**
+
+Run: `npx vitest run src/pages/LeadDetailPage.test.tsx`
+Expected: PASS — 8 casos (5 existentes + 3 novos).
+
+- [ ] **Step 13: Gate da task**
+
+Run: `npm test && npm run build && npm run lint`
+Expected: suíte verde, build e lint exit 0. `LeadEditPage.test.tsx` e `CsvImportModal.test.tsx` não
+renderizam o contexto de equipe e não precisam dele — nenhum dos dois toca `LeadsPage` nem
+`LeadDetailPage`.
+
+- [ ] **Step 14: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
+
+```bash
+git add src/types/lead.ts src/services/leadService.ts src/services/leadService.test.ts src/components/leads/LeadFiltersBar.tsx src/pages/LeadsPage.tsx src/pages/LeadsPage.test.tsx src/pages/LeadDetailPage.tsx src/pages/LeadDetailPage.test.tsx src/test/teamFixtures.ts
+git commit -m "feat: exibir e filtrar leads por quem cadastrou"
+```
+
+---
+
+### Task 13: Autoria visível em Clientes (lista em cards e ficha)
+
+**Objetivo:** levar para Clientes o mesmo sinal da Task 12 — em uma equipe, a lista de cards hoje diz
+apenas "quem é o cliente", não "quem de nós o cadastrou". É o que impede o irmão de re-cadastrar um
+cliente que já existe com outro nome. Sem filtro aqui: a lista de clientes é pequena e o pedido do
+usuário era evitar repetição no cadastro de leads (a lista de leads é a de alto volume).
+
+**Files:**
+- Modify: `src/types/client.ts:40-52` (`Client`)
+- Modify: `src/pages/ClientsPage.tsx:1-17` (imports), `:54-56` (contexto), `:262-275` (bloco `dl` do card)
+- Modify: `src/pages/ClientDetailPage.tsx:1-21` (imports), `:100-102` (`ClientDetailContent`), `:303-304` (linhas de informação)
+- Test: `src/pages/ClientsPage.test.tsx` (12 sítios de render + 2 casos novos)
+- Test: `src/pages/ClientDetailPage.test.tsx:171-180` (harness) e 2 casos novos
+
+**Interfaces:**
+- Consumes: `useTeamContext()` → `{ members }` (Task 7), `teamMemberName` e `UNKNOWN_AUTHOR_LABEL` (Task 1), `teamValueFixture`/`FIRST_MEMBER_ID` (Task 12).
+- Produces: `Client.team_id?: string | null`, `Client.updated_by?: string | null`, `renderPage(value?: TeamContextValue)` nos dois arquivos de teste. A Task 14 repete o mesmo padrão em Projetos/Despesas.
+
+Decisão de escopo: **não** tocar `LeadClientLink` nem `ClientActivity`. `client_activities.created_by`
+já existe (`src/types/client.ts:114`) e a migration 0011 mantém a semântica; exibir "quem registrou
+cada atividade" seria uma segunda coluna no histórico, pedida nem na spec nem pelo usuário.
+
+- [ ] **Step 1: Envolver os 12 sítios de render no contexto de equipe**
+
+`ClientsPage.test.tsx` renderiza a página 12 vezes com a mesma linha (`:91, :104, :120, :136, :151,
+:166, :175, :187, :204, :222, :238` e `:262` dentro de `const { unmount } = …`). Extrair um helper é o
+que impede 12 edições divergentes:
+
+```tsx
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { FIRST_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
+```
+
+```tsx
+function renderPage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <TeamContext.Provider value={value}>
+      <MemoryRouter><ClientsPage /></MemoryRouter>
+    </TeamContext.Provider>,
+  )
+}
+```
+
+Substituir cada `render(<MemoryRouter><ClientsPage /></MemoryRouter>)` por `renderPage()` e a linha 262
+por `const { unmount } = renderPage()`. Depois disso a suíte inteira (12 casos) deve continuar verde —
+a página ainda não consome o contexto, então o provider é inofensivo. Rodar para confirmar:
+
+Run: `npx vitest run src/pages/ClientsPage.test.tsx`
+Expected: PASS — 12 casos. Se algum falhar com `useTeamContext deve ser usado dentro <TeamProvider>`,
+o sítio ficou sem envolver.
+
+- [ ] **Step 2: Escrever os dois casos RED**
+
+Dentro de `describe('ClientsPage', …)`:
+
+```tsx
+  it('mostra quem cadastrou o cliente quando a conta tem equipe', async () => {
+    listClients.mockResolvedValue({ clients: [makeClient({ owner_id: FIRST_MEMBER_ID })], total: 1 })
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+  })
+
+  it('não exibe autoria para uma conta sem equipe', async () => {
+    renderPage(teamValueFixture({ members: [] }))
+
+    expect(await screen.findByText('Empresa A')).toBeTruthy()
+    expect(screen.queryByText('Cadastrado por')).toBeNull()
+  })
+```
+
+O `makeClient()` padrão usa `owner_id: 'owner-1'`, que não é membro do fixture; por isso o primeiro caso
+substitui por `FIRST_MEMBER_ID`. O `dt` existente é `Cadastro` (`src/pages/ClientsPage.tsx:272`) e o novo
+é `Cadastrado por` — o matcher de string do testing-library é exato, então não há colisão.
+
+- [ ] **Step 3: Rodar para confirmar o RED**
+
+Run: `npx vitest run src/pages/ClientsPage.test.tsx`
+Expected: FAIL — 12 casos passam e `'mostra quem cadastrou o cliente…'` falha com `Unable to find an
+element with the text: Cadastrado por`. O segundo caso é guarda de regressão: já passa antes da
+implementação porque a linha ainda não existe, e não deve ser apresentado como RED.
+
+- [ ] **Step 4: Estender o tipo**
+
+Em `src/types/client.ts`, dentro de `Client` (linha 40-52), ao lado de `owner_id`:
+
+```ts
+export interface Client extends ClientWrite {
+  id: string
+  owner_id: string
+  team_id?: string | null
+  updated_by?: string | null
+  creation_key: string
+```
+
+Opcional pelo mesmo motivo da Task 12: os fixtures de `Client` montados em `ClientsPage.test.tsx`,
+`ClientDetailPage.test.tsx`, `ClientForm.test.tsx`, `PipelinePage.test.tsx` e nos testes de serviços não
+declaram esses campos. `ClientWrite` (linha 21-38) já não contém `owner_id`, portanto nenhuma gravação
+passa a enviar `team_id`/`updated_by` — não há `Omit` a ajustar aqui.
+
+- [ ] **Step 5: Implementar a linha no card da lista**
+
+Em `src/pages/ClientsPage.tsx`, importar (depois de `import { Select }`, linha 17):
+
+```ts
+import { teamMemberName } from '../lib/teams'
+import { useTeamContext } from '../hooks/useTeamContext'
+```
+
+Obter os membros no topo de `ClientsPage()` (depois de `const navigate = useNavigate()`, linha 55):
+
+```ts
+  const { members } = useTeamContext()
+```
+
+Acrescentar o item dentro do `dl` existente, depois do bloco **Cadastro**
+(`src/pages/ClientsPage.tsx:271-274`):
+
+```tsx
+                      <div className="col-span-2">
+                        <dt className="text-xs text-muted">Cadastro</dt>
+                        <dd className="text-ink">{formatDate(client.created_at)}</dd>
+                      </div>
+                      {members.length > 0 && (
+                        <div className="col-span-2">
+                          <dt className="text-xs text-muted">Cadastrado por</dt>
+                          <dd className="text-ink">{teamMemberName(members, client.owner_id)}</dd>
+                        </div>
+                      )}
+```
+
+`col-span-2` mantém a grade 2×N do card alinhada; uma coluna solta ao lado de "Cadastro" deixaria a
+última linha pela metade. Sem equipe (`members.length === 0`) a linha some — o autor seria sempre o
+próprio usuário, e "Autor anterior" para um lead/cliente dele seria mentira.
+
+- [ ] **Step 6: Rodar para confirmar o GREEN da lista**
+
+Run: `npx vitest run src/pages/ClientsPage.test.tsx`
+Expected: PASS — 14 casos (12 + 2).
+
+- [ ] **Step 7: Teste RED da ficha**
+
+`ClientDetailPage.test.tsx` tem um único `renderPage()` (`:171-180`). Importar:
+
+```tsx
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
+```
+
+Transformar o harness em:
+
+```tsx
+function renderPage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <TeamContext.Provider value={value}>
+      <MemoryRouter initialEntries={['/clientes/client-1']}>
+        <Routes>
+          <Route path="/clientes" element={<div>Lista de clientes</div>} />
+          <Route path="/clientes/:id" element={<ClientDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    </TeamContext.Provider>,
+  )
+}
+```
+
+Adicionar os casos ao `describe('ClientDetailPage', …)` existente:
+
+```tsx
+  it('mostra quem cadastrou e quem alterou o cliente por último', async () => {
+    getClient.mockResolvedValue(makeDetail({
+      client: makeClient({ owner_id: FIRST_MEMBER_ID, updated_by: SECOND_MEMBER_ID }),
+    }))
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect(screen.getByText('Última alteração por')).toBeTruthy()
+    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+  })
+
+  it('não exibe autoria na ficha quando a conta ainda não tem equipe', async () => {
+    renderPage(teamValueFixture({ members: [] }))
+
+    expect(await screen.findByRole('heading', { name: 'Empresa A' })).toBeTruthy()
+    expect(screen.queryByText('Cadastrado por')).toBeNull()
+    expect(screen.queryByText('Última alteração por')).toBeNull()
+  })
+```
+
+- [ ] **Step 8: Rodar para confirmar o RED da ficha**
+
+Run: `npx vitest run src/pages/ClientDetailPage.test.tsx`
+Expected: FAIL — os casos existentes passam e o primeiro novo falha com `Unable to find an element with
+the text: Cadastrado por`. Se aparecer `useTeamContext deve ser usado dentro <TeamProvider>` no output
+dos casos existentes, o harness não foi aplicado a algum `renderPage()` — o arquivo só tem um, então a
+correção é no helper.
+
+- [ ] **Step 9: Implementar as linhas da ficha**
+
+`ClientDetailPage` tem o mesmo formato da ficha de lead: `LeadDetailPage()` só resolve o `:id` e
+`ClientDetailContent` renderiza o cartão. Importar (depois de `import { ClientHistory }`, linha 21):
+
+```ts
+import { teamMemberName } from '../lib/teams'
+import { useTeamContext } from '../hooks/useTeamContext'
+```
+
+Em `ClientDetailContent`, depois de `const { toast } = useToast()` (linha 102):
+
+```ts
+  const { members } = useTeamContext()
+```
+
+Inserir as linhas entre **Cadastrado em** e **Convertido em** (`src/pages/ClientDetailPage.tsx:303-304`):
+
+```tsx
+                <InfoRow label="Cadastrado em" value={formatDate(detail.client.created_at)} />
+                {members.length > 0 && (
+                  <>
+                    <InfoRow label="Cadastrado por" value={teamMemberName(members, detail.client.owner_id)} />
+                    <InfoRow label="Última alteração por" value={detail.client.updated_by ? teamMemberName(members, detail.client.updated_by) : null} />
+                  </>
+                )}
+                <InfoRow label="Convertido em" value={detail.client.converted_at ? formatDate(detail.client.converted_at) : null} />
+```
+
+`updated_by` é condicional porque `null` significa "ninguém editou desde a migração", não "autor
+desconhecido". O rótulo **Responsável** já existe na mesma lista
+(`src/pages/ClientDetailPage.tsx:290`, `responsible_name`), então a autoria usa **Cadastrado por** —
+mesma decisão da Task 12.
+
+- [ ] **Step 10: Rodar para confirmar o GREEN da ficha**
+
+Run: `npx vitest run src/pages/ClientDetailPage.test.tsx`
+Expected: PASS — todos os casos do arquivo (pré-existentes + 2 novos).
+
+- [ ] **Step 11: Gate da task**
+
+Run: `npm test && npm run build && npm run lint`
+Expected: suíte verde, build e lint exit 0. `AppRoutes.test.tsx` não é afetado porque mockeia
+`../pages/ClientsPage` (`src/routes/AppRoutes.test.tsx:44`) e `../pages/ClientDetailPage` (`:46`).
+`ClientFinancePanel.test.tsx` mockeia `../finance/ExpensePanel` (`:33`) e não renderiza Clientes, então
+continua independente do contexto.
+
+- [ ] **Step 12: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
+
+```bash
+git add src/types/client.ts src/pages/ClientsPage.tsx src/pages/ClientsPage.test.tsx src/pages/ClientDetailPage.tsx src/pages/ClientDetailPage.test.tsx
+git commit -m "feat: exibir quem cadastrou cada cliente"
+```
+
+---
+
+### Task 14: Autoria visível em Projetos e Despesas
+
+Fecha o item 1 do *Amendment de escopo* nos dois módulos que faltam. Mesmos rótulos ("Cadastrado por" /
+"Última alteração por"), mesma `teamMemberName`, mesma regra de silêncio quando a conta ainda não tem
+equipe. Nenhuma coluna nova de banco: `projects.updated_by` e `financial_expenses.updated_by` já são
+criadas pelo loop da Task 4.
+
+**Decisão de interface (documentar no relatório):** `ExpensePanel` recebe `members?: TeamMember[]` **como
+prop opcional** e **não** chama `useTeamContext()`. Motivo verificado: `src/components/finance/ExpensePanel.test.tsx`
+tem 17 chamadas `render(<ExpensePanel …` e cada uma precisaria de um provider novo; o prop opcional mantém o
+componente testável isoladamente e deixa nos dois pais — únicos donos reais da equipe — a decisão do que
+exibir. Os demais consumidores (páginas) usam o contexto normalmente.
+
+**Escopo negado (não implementar aqui):** as visões *Cards* e *Kanban* de `ProjectsPage` continuam sem
+autoria. A tabela já tem 6 colunas e o Kanban é um grid compacto de cards; adicionar autor ali é mudança de
+layout sem pedido. A ficha do projeto cobre o caso de uso ("quem abriu este projeto?").
+
+**Files:**
+- Modify: `src/types/project.ts:10-34` (interface `Project` ganha `team_id?`/`updated_by?`; `ProjectListItem`
+  em `:129` e `ProjectDetail` em `:133` estendem `Project` e herdam os campos)
+- Modify: `src/types/finance.ts:73-91` (interface `FinancialExpense` ganha `team_id?`/`updated_by?`)
+- Modify: `src/pages/ProjectsPage.tsx:75-76` (hook), `:345-350` (`<thead>`), `:355-363` (`<td>`)
+- Modify: `src/pages/ProjectDetailPage.tsx:84-85` (hook), `:337-344` (bloco `<dl>`)
+- Modify: `src/components/finance/ExpensePanel.tsx:16-21` (`ExpensePanelProps`), `:67` (desestruturação),
+  `:158` (parágrafo da categoria)
+- Modify: `src/pages/FinancePage.tsx:33-34` (hook) e `:156` (repasse)
+- Modify: `src/components/clients/ClientFinancePanel.tsx` (hook no componente) e `:162` (repasse)
+- Test: `src/pages/ProjectsPage.test.tsx` (16 sites `render(<MemoryRouter><ProjectsPage /></MemoryRouter>)`
+  em 70, 79, 85, 96, 105, 125, 138, 151, 158, 179, 191, 218, 256, 279, 303, 350 + 2 casos novos)
+- Test: `src/pages/ProjectDetailPage.test.tsx` (`renderPage():73-75`, `renderNavigablePage():77-85` + 2 casos)
+- Test: `src/pages/FinancePage.test.tsx` (10 sites: 72, 80, 95, 112, 125, 138, 164, 182, 202, 216 + 1 caso)
+- Test: `src/components/clients/ClientFinancePanel.test.tsx` (`renderPanel():82-88`, `rerender` em
+  `:346-350` e `:370-374` + 1 caso)
+- Test: `src/components/finance/ExpensePanel.test.tsx` (1 caso novo, sem mexer nos 17 existentes)
+
+**Interfaces:**
+- Consumes: `useTeamContext()` → `{ members }` (Task 7); `teamMemberName` e `UNKNOWN_AUTHOR_LABEL` (Task 1),
+  ambos de `src/lib/teams.ts`; `teamValueFixture`, `memberFixtures`, `FIRST_MEMBER_ID`, `SECOND_MEMBER_ID`
+  (Task 12) de `src/test/teamFixtures.ts`; `type TeamMember` (Task 1).
+- Produces: `Project.team_id?: string | null`, `Project.updated_by?: string | null`,
+  `FinancialExpense.team_id?: string | null`, `FinancialExpense.updated_by?: string | null`,
+  `ExpensePanelProps.members?: TeamMember[]`. A Task 16 usa apenas o gate.
+
+- [ ] **Step 1: Extrair o harness de equipe nos quatro arquivos que passam a consumir o contexto**
+
+Nenhuma asserção nova — é refactor de harness, e por isso roda **verde** antes do RED. Quatro arquivos:
+
+**a) `src/pages/ProjectsPage.test.tsx`.** As 16 chamadas são a mesma string literal, então uma única edição
+"substituir todas" resolve; adicione o helper depois do `deferred<T>()` (linha ~52) e os imports:
+
+```tsx
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { FIRST_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
+import type { TeamMember } from '../types/team'
+
+function renderPage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <TeamContext.Provider value={value}>
+      <MemoryRouter><ProjectsPage /></MemoryRouter>
+    </TeamContext.Provider>,
+  )
+}
+```
+
+`render(<MemoryRouter><ProjectsPage /></MemoryRouter>)` → `renderPage()` nas 16 ocorrências. O arquivo já
+mocka `useToast` (`:19-23`), então não precisa de `ToastContext.Provider`. `memberFixtures` não é importado
+aqui porque a única referência de nome vem pelo fixture; `TeamMember` só é usado se você tipar um override
+de `members` — se não usar, não importe (oxlint reclama de import não usado).
+
+**b) `src/pages/ProjectDetailPage.test.tsx`.** Envolver os dois helpers, mantendo os `Routes` intactos:
+
+```tsx
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
+
+function renderPage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <TeamContext.Provider value={value}>
+      <MemoryRouter initialEntries={['/projetos/p1']}>
+        <Routes><Route path="/projetos/:id" element={<ProjectDetailPage />} /></Routes>
+      </MemoryRouter>
+    </TeamContext.Provider>,
+  )
+}
+
+function renderNavigablePage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <TeamContext.Provider value={value}>
+      <MemoryRouter initialEntries={['/projetos/p1']}>
+        <Routes>
+          <Route path="/projetos/:id" element={<><ProjectDetailPage /><RouteNavigator /></>} />
+        </Routes>
+      </MemoryRouter>
+    </TeamContext.Provider>,
+  )
+}
+```
+
+**c) `src/pages/FinancePage.test.tsx`.** Dez sites: nove `render(<FinancePage />)` (72, 80, 95, 112, 125,
+138, 164, 182, 202) e um `const { container } = render(<FinancePage />)` (216). Substitua todos por
+`renderPage()`:
+
+```tsx
+function renderPage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <TeamContext.Provider value={value}>
+      <FinancePage />
+    </TeamContext.Provider>,
+  )
+}
+```
+
+**d) `src/components/clients/ClientFinancePanel.test.tsx`.** O helper `renderPanel(clientId, clientName,
+refreshToken)` (`:82-88`) ganha o provider **e** os dois blocos `rerender(...)` de `:346-350` e `:370-374`
+precisam do mesmo wrapper — um `rerender` sem provider monta o painel fora do contexto e o `useTeamContext()`
+lança:
+
+```tsx
+function renderPanel(clientId = 'client-1', clientName = 'Empresa A', refreshToken?: number) {
+  return render(
+    <TeamContext.Provider value={teamValueFixture()}>
+      <MemoryRouter>
+        <ClientFinancePanel clientId={clientId} clientName={clientName} refreshToken={refreshToken} />
+      </MemoryRouter>
+    </TeamContext.Provider>,
+  )
+}
+```
+
+```tsx
+    rerender(
+      <TeamContext.Provider value={teamValueFixture()}>
+        <MemoryRouter>
+          <ClientFinancePanel clientId="client-1" clientName="Empresa A" refreshToken={1} />
+        </MemoryRouter>
+      </TeamContext.Provider>,
+    )
+```
+
+(idem para o bloco de `:370-374`, com `clientId="client-2" clientName="Empresa B"`.)
+
+- [ ] **Step 2: Rodar o harness e exigir verde total**
+
+Run: `npm test`
+Expected: **PASS** em todos os arquivos. Esta etapa não adiciona comportamento; qualquer falha aqui é wrap
+faltando (conte a linha do erro e volte ao Step 1), não um bug de produto.
+
+- [ ] **Step 3: Escrever os testes RED da lista de projetos**
+
+Em `src/pages/ProjectsPage.test.tsx`, dentro de `describe('ProjectsPage', …)`. A visão padrão é `'cards'`
+(`src/pages/ProjectsPage.tsx:77`), então o teste clica no botão "Lista" (`:234-236`, nome acessível "Lista"
+porque o ícone é `aria-hidden`):
+
+```tsx
+  it('mostra quem cadastrou cada projeto na lista', async () => {
+    listProjects.mockResolvedValue({ projects: [{ ...project, owner_id: FIRST_MEMBER_ID }], total: 1 })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Lista' }))
+
+    expect(await screen.findByRole('columnheader', { name: 'Cadastrado por' })).toBeTruthy()
+    expect(screen.getByRole('cell', { name: 'Bernardo' })).toBeTruthy()
+  })
+
+  it('não adiciona a coluna de autoria antes de existir equipe', async () => {
+    renderPage(teamValueFixture({ members: [] }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Lista' }))
+    await screen.findByRole('table')
+
+    expect(screen.queryByRole('columnheader', { name: 'Cadastrado por' })).toBeNull()
+  })
+```
+
+Use `columnheader`/`cell` em vez de texto solto: o mesmo arquivo já tem "Site da Empresa" e "Empresa A" em
+outros nós, e a coluna nova não pode colidir.
+
+- [ ] **Step 4: Escrever os testes RED da ficha do projeto**
+
+Em `src/pages/ProjectDetailPage.test.tsx`. O fixture `project` (`:40-44`) tem `owner_id: 'owner-1'`, então o
+caso positivo sobrescreve os dois autores:
+
+```tsx
+  it('mostra quem cadastrou e quem alterou o projeto por último', async () => {
+    getProject.mockResolvedValue({
+      ...project, owner_id: FIRST_MEMBER_ID, updated_by: SECOND_MEMBER_ID,
+    })
+    renderPage()
+
+    expect((await screen.findByText('Cadastrado por')).textContent).toBe('Cadastrado por')
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect(screen.getByText('Última alteração por')).toBeTruthy()
+    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+  })
+
+  it('não exibe autoria na ficha antes de existir equipe', async () => {
+    getProject.mockResolvedValue({
+      ...project, owner_id: FIRST_MEMBER_ID, updated_by: SECOND_MEMBER_ID,
+    })
+    renderPage(teamValueFixture({ members: [] }))
+
+    expect((await screen.findByRole('heading', { name: 'Site da Empresa' })).textContent)
+      .toBe('Site da Empresa')
+    expect(screen.queryByText('Cadastrado por')).toBeNull()
+    expect(screen.queryByText('Bernardo')).toBeNull()
+  })
+```
+
+O segundo membro tem `full_name: null` no fixture compartilhado, então `teamMemberName` cai no e-mail
+`irmao@ber.dev` — é o caminho `match?.full_name ?? match?.email` que queremos exercitar aqui também.
+
+- [ ] **Step 5: Escrever os testes RED das despesas e do repasse**
+
+`src/components/finance/ExpensePanel.test.tsx` — o fixture `expense` (`:14-18`) usa `owner_id: 'owner'`, que
+nenhum membro resolve; o caso sobrescreve para `FIRST_MEMBER_ID`. Como o `<span>` fica **dentro** do
+parágrafo da categoria, a asserção é no texto do próprio span:
+
+```tsx
+import { FIRST_MEMBER_ID, memberFixtures } from '../../test/teamFixtures'
+
+  it('mostra quem cadastrou a despesa quando a equipe é informada', async () => {
+    mocks.listExpenses.mockResolvedValue([{ ...expense, owner_id: FIRST_MEMBER_ID }])
+    render(<ExpensePanel projects={[]} contracts={[]} members={memberFixtures} />)
+
+    expect(await screen.findByText(`por ${'Bernardo'}`)).toBeTruthy()
+  })
+```
+
+Se preferir uma única string no teste, escreva `screen.findByText('por Bernardo')` — o texto do span é
+exatamente `por ${teamMemberName(members, expense.owner_id)}`. Os 17 casos existentes chamam
+`render(<ExpensePanel …` **sem** `members` e devem continuar verdes: a autoria é opcional.
+
+`src/pages/FinancePage.test.tsx` — o mock local (`:28`) passa a expor o prop; não dá para assertion por
+texto porque o painel é stub:
+
+```tsx
+vi.mock('../components/finance/ExpensePanel', () => ({
+  ExpensePanel: ({ members = [] }: { members?: TeamMember[] }) => (
+    <div data-testid="expense-panel" data-members={JSON.stringify(members.map((m) => m.user_id))}>
+      Painel de despesas
+    </div>
+  ),
+}))
+```
+
+```tsx
+  it('repassa os membros da equipe para o painel de despesas', async () => {
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Despesas' }))
+
+    const panel = await screen.findByTestId('expense-panel')
+    expect(JSON.parse(panel.getAttribute('data-members') ?? '[]')).toEqual([
+      FIRST_MEMBER_ID, SECOND_MEMBER_ID,
+    ])
+  })
+```
+
+`src/components/clients/ClientFinancePanel.test.tsx` — mesmo truque no mock `:33-40` (adicione
+`members = []` ao desestruturação e o `data-members`), mais um caso:
+
+```tsx
+  it('repassa os membros da equipe para o painel de despesas do cliente', async () => {
+    renderPanel()
+    await screen.findByText('R$ 1.000,00')
+
+    const panel = screen.getByTestId('expense-panel')
+    expect(JSON.parse(panel.getAttribute('data-members') ?? '[]')).toEqual([
+      FIRST_MEMBER_ID, SECOND_MEMBER_ID,
+    ])
+  })
+```
+
+- [ ] **Step 6: Rodar para confirmar o RED**
+
+Run: `npm test src/pages/ProjectsPage.test.tsx src/pages/ProjectDetailPage.test.tsx src/components/finance/ExpensePanel.test.tsx src/pages/FinancePage.test.tsx src/components/clients/ClientFinancePanel.test.tsx`
+Expected: **FAIL** em exatamente 7 casos novos (2 + 2 + 1 + 1 + 1). Falas esperadas:
+`Unable to find role="columnheader" and name "Cadastrado por"`,
+`Unable to find an element with the text: Cadastrado por`,
+`Unable to find an element with the text: por Bernardo`,
+`expect(received).toEqual(expected) → []` nos dois `data-members`. Se um caso positivo falhar com o mesmo
+erro do caso negativo, o harness está errado, não o componente.
+
+- [ ] **Step 7: Adicionar os campos opcionais nos tipos**
+
+`src/types/project.ts`, dentro de `interface Project` (`:10-34`) — mesma estratégia das Tasks 12 e 13:
+campos **opcionais** porque 59 arquivos montam fixtures com `owner_id` e não conhecem equipe. `ProjectListItem`
+(`:129`) e `ProjectDetail` (`:133`) estendem `Project` e não precisam de mudança:
+
+```ts
+export interface Project {
+  id: string
+  owner_id: string
+  team_id?: string | null
+  updated_by?: string | null
+  // …restante inalterado
+}
+```
+
+`src/types/finance.ts`, dentro de `interface FinancialExpense` (`:73-91`):
+
+```ts
+export interface FinancialExpense {
+  id: string
+  owner_id: string
+  team_id?: string | null
+  updated_by?: string | null
+  // …restante inalterado
+}
+```
+
+`ExpenseWrite` (`:93+`) não ganha nada: `team_id` e `updated_by` são escritos pelo banco (trigger da Task 4).
+
+- [ ] **Step 8: Implementar o prop `members` no `ExpensePanel`**
+
+`src/components/finance/ExpensePanel.tsx` — import, prop e span:
+
+```tsx
+import { teamMemberName } from '../../lib/teams'
+import type { TeamMember } from '../../types/team'
+
+export interface ExpensePanelProps {
+  clientId?: string
+  projects?: ExpenseProjectOption[]
+  contracts?: ExpenseContractOption[]
+  showForm?: boolean
+  onChanged?: () => void | Promise<void>
+  members?: TeamMember[]
+}
+```
+
+```tsx
+export function ExpensePanel({ clientId, projects, contracts, showForm = true, onChanged, members }: ExpensePanelProps) {
+```
+
+Na linha `:158`, dentro do `<div>` do cabeçalho do card, depois do parágrafo existente:
+
+```tsx
+<div className="flex flex-wrap justify-between gap-3"><div><h3 className="font-semibold text-ink">{expense.description}</h3><p className="text-sm text-muted">{category?.name ?? 'Sem categoria'} · {expense.expense_date}{members?.length ? <span className="text-xs"> · por {teamMemberName(members, expense.owner_id)}</span> : null}</p></div>
+```
+
+O `<span>` fica **dentro** do `<p>` para herdar `text-muted` e não criar linha nova no card. Com
+`members` ausente ou vazio, nada muda na tela — é o contrato do prop opcional.
+
+- [ ] **Step 9: Repassar a equipe nos dois pais**
+
+`src/pages/FinancePage.tsx` — `FinancePage()` não usa `useToast` (o corpo abre em
+`src/pages/FinancePage.tsx:34` com `const [today] = useState(getSaoPauloToday)`), então o hook entra como
+**primeira linha do corpo**:
+
+```tsx
+import { useTeamContext } from '../hooks/useTeamContext'
+// …
+export function FinancePage() {
+  const { members } = useTeamContext()
+  const [today] = useState(getSaoPauloToday)
+```
+
+```tsx
+    {section === 'expenses' && <ExpensePanel onChanged={refresh} members={members} />}
+```
+
+`src/components/clients/ClientFinancePanel.tsx` — o hook vai em `ClientFinancePanelContent`
+(`src/components/clients/ClientFinancePanel.tsx:58`), **não** no wrapper `ClientFinancePanel` (`:54`), que é
+só `<ClientFinancePanelContent key={clientId} … />` e não tem corpo para hooks. Import com dois níveis
+(`components/clients/`):
+
+```tsx
+import { useTeamContext } from '../../hooks/useTeamContext'
+// …
+function ClientFinancePanelContent({ clientId, clientName, refreshToken = 0 }: ClientFinancePanelProps) {
+  const { members } = useTeamContext()
+  const [snapshot, setSnapshot] = useState<ClientFinanceSnapshot | null>(null)
+```
+
+```tsx
+    <ExpensePanel clientId={clientId} onChanged={refresh} members={members} />
+```
+
+- [ ] **Step 10: Implementar a coluna na lista de projetos**
+
+`src/pages/ProjectsPage.tsx` — hook no topo de `ProjectsPage()` (linha `:76`, depois de `const { toast } = useToast()`):
+
+```tsx
+import { useTeamContext } from '../hooks/useTeamContext'
+import { teamMemberName } from '../lib/teams'
+// …
+  const { toast } = useToast()
+  const { members } = useTeamContext()
+```
+
+No `<thead>` (`:345-350`), sétimo `<th>` condicional — sem ele o `<tbody>` teria mais células que o cabeçalho:
+
+```tsx
+                      <tr>
+                        <th className="px-4 py-3">Projeto</th><th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3">Prioridade</th><th className="px-4 py-3">Prazo</th>
+                        <th className="px-4 py-3">Valor</th><th className="px-4 py-3">Progresso</th>
+                        {members.length > 0 && <th className="px-4 py-3">Cadastrado por</th>}
+                      </tr>
+```
+
+No `<tbody>` (`:355-363`), `<td>` espelhado logo depois da célula de progresso:
+
+```tsx
+                          <td className="px-4 py-3">{project.progressPercent === null ? 'Sem tarefas ativas' : `${project.progressPercent}%`}</td>
+                          {members.length > 0 && (
+                            <td className="px-4 py-3 text-muted">{teamMemberName(members, project.owner_id)}</td>
+                          )}
+```
+
+- [ ] **Step 11: Implementar as linhas na ficha do projeto**
+
+`src/pages/ProjectDetailPage.tsx` — hook dentro de `ProjectDetailContent` (`:84-85`, **não** em
+`ProjectDetailPage()`, que só resolve `:id`):
+
+```tsx
+import { useTeamContext } from '../hooks/useTeamContext'
+import { teamMemberName } from '../lib/teams'
+// …
+function ProjectDetailContent({ projectId }: { projectId: string }) {
+  const { toast } = useToast()
+  const { members } = useTeamContext()
+```
+
+No `<dl>` (`:337-344`), depois do par "Responsável" (`:341`) — o par de autor fica junto dos metadados de
+pessoa, antes das datas:
+
+```tsx
+                <div><dt className="text-xs text-muted">Responsável</dt><dd className="mt-1 text-ink">{project.responsible_name || 'Não definido'}</dd></div>
+                {members.length > 0 && (
+                  <>
+                    <div><dt className="text-xs text-muted">Cadastrado por</dt><dd className="mt-1 text-ink">{teamMemberName(members, project.owner_id)}</dd></div>
+                    <div><dt className="text-xs text-muted">Última alteração por</dt><dd className="mt-1 text-ink">{project.updated_by ? teamMemberName(members, project.updated_by) : null}</dd></div>
+                  </>
+                )}
+                <div><dt className="text-xs text-muted">Início</dt><dd className="mt-1 text-ink">{formatProjectDate(project.start_date)}</dd></div>
+```
+
+`updated_by` é condicional: `teamMemberName` devolve `UNKNOWN_AUTHOR_LABEL` para `userId` nulo, e um registro
+nunca editado não tem "última alteração" — exibir "Autor anterior" ali seria uma afirmação falsa.
+
+- [ ] **Step 12: Rodar o GREEN focado**
+
+Run: `npm test src/pages/ProjectsPage.test.tsx src/pages/ProjectDetailPage.test.tsx src/components/finance/ExpensePanel.test.tsx src/pages/FinancePage.test.tsx src/components/clients/ClientFinancePanel.test.tsx`
+Expected: **PASS** — ProjectsPage 18 casos (16 existentes + 2), ProjectDetailPage todos os existentes + 2,
+ExpensePanel 17 + 1, FinancePage 10 + 1, ClientFinancePanel 13 + 1. Zero `console.error`/`console.warn`: o
+arquivo de `ClientFinancePanel.test.tsx` e o de `FinancePage.test.tsx` falham por log, e um provider
+esquecido produz exatamente o throw de `useTeamContext`.
+
+- [ ] **Step 13: Gate completo da suíte**
+
+Run: `npm test && npm run build && npm run lint`
+Expected: **PASS** nos três. Pontos verificados que protegem esta task:
+- `src/routes/AppRoutes.test.tsx:47-49` mocka `ProjectsPage`, `ProjectNewPage` e `ProjectDetailPage`, então a
+  rota não sente o novo consumo de contexto; `:50` mocka `FinancePage` pelo mesmo motivo.
+- `src/pages/ClientDetailPage.test.tsx:53-63` mocka `ClientFinancePanel` inteiro — por isso o painel continua
+  testável no arquivo dele (`ClientFinancePanel.test.tsx`) sem exigir provider no teste da ficha do cliente.
+- `tsc -b` typechecka os `.test.tsx`: os mocks `data-members` precisam do `TeamMember[]` importado, e os
+  fixtures `makeTask`/`makeRevision`/`makeActivity` (`ProjectDetailPage.test.tsx:46-71`) não mudam porque os
+  campos novos são opcionais.
+
+- [ ] **Step 14: Commitar (exige autorização explícita do usuário; nunca push)**
+
+```bash
+git add src/types/project.ts src/types/finance.ts src/pages/ProjectsPage.tsx src/pages/ProjectsPage.test.tsx \
+  src/pages/ProjectDetailPage.tsx src/pages/ProjectDetailPage.test.tsx \
+  src/components/finance/ExpensePanel.tsx src/components/finance/ExpensePanel.test.tsx \
+  src/pages/FinancePage.tsx src/pages/FinancePage.test.tsx \
+  src/components/clients/ClientFinancePanel.tsx src/components/clients/ClientFinancePanel.test.tsx
+git commit -m "feat: exibir quem cadastrou projetos e despesas"
+```
+
+---
+
+### Task 15: Coluna `criado_por` no CSV de exportação de leads
+
+Item 3 do *Amendment de escopo*. Só a exportação de leads (`src/pages/LeadsPage.tsx:94` é a única chamada de
+`leadsToCsv` em produção — verificado por grep: `src/lib/csv.test.ts`, `src/lib/csv.ts:33`,
+`src/pages/LeadsPage.tsx:18`). Os exports de Relatórios têm `CSV_*` próprios e ficam para o gate da Task 16
+como checagem de regressão, não como mudança.
+
+**Regra de conteúdo:** autor desconhecido (saiu da equipe ou dado anterior à equipe) exporta **vazio**, nunca
+`UNKNOWN_AUTHOR_LABEL`. Um CSV é dado tabular que pode ser reimportado; "Autor anterior" ali viraria um nome
+de pessoa inventado no arquivo.
+
+**Files:**
+- Modify: `src/lib/csv.ts:15-22` (`CSV_HEADERS`), `:33-49` (`leadsToCsv`)
+- Modify: `src/pages/LeadsPage.tsx:94` (mapa de autores + chamada)
+- Test: `src/lib/csv.test.ts:31-41` (ajuste) e 2 casos novos em `describe('leadsToCsv', …)`
+- Test: `src/pages/LeadsPage.test.tsx` (stub de `URL.createObjectURL` + spy de `leadsToCsv` + 1 caso)
+
+**Interfaces:**
+- Consumes: `type TeamMember` (Task 1), `teamValueFixture`/`FIRST_MEMBER_ID`/`SECOND_MEMBER_ID` (Task 12),
+  `Lead.owner_id` (já obrigatório no tipo).
+- Produces: `CSV_HEADERS` com 32 entradas terminando em `'criado_por'` e
+  `leadsToCsv(leads: Lead[], authorNames?: Record<string, string>): string`. A Task 16 só consome o gate.
+
+- [ ] **Step 1: Escrever os testes RED em `src/lib/csv.test.ts`**
+
+Ajuste o caso existente (`:36-41`) — é um refactor de asserção, então ele falha antes da mudança de código:
+
+```ts
+  it('mantém os 32 cabeçalhos e a quebra de linha LF', () => {
+    const csv = leadsToCsv([makeLead()])
+    expect(CSV_HEADERS).toHaveLength(32)
+    expect(CSV_HEADERS.at(-1)).toBe('criado_por')
+    expect(csv.split('\n')[0]).toBe(CSV_HEADERS.join(','))
+    expect(csv).not.toContain('\r')
+  })
+```
+
+Os casos de `maps_url` (`:44-57`, `parsed.data[1][30]`) **não mudam**: `criado_por` entra depois, então o
+índice 30 continua sendo o Maps. Adicione ao mesmo `describe`:
+
+```ts
+  it('escreve o nome de quem cadastrou o lead', () => {
+    const owner = '00000000-0000-0000-0000-000000000002'
+    const csv = leadsToCsv([makeLead()], { [owner]: 'Bernardo' })
+    const parsed = Papa.parse<string[]>(csv)
+
+    expect(parsed.data[0][31]).toBe('criado_por')
+    expect(parsed.data[1][31]).toBe('Bernardo')
+  })
+
+  it('deixa vazio o autor ausente do mapa de membros', () => {
+    const csv = leadsToCsv([makeLead()], {})
+    const parsed = Papa.parse<string[]>(csv)
+
+    expect(parsed.data[1][31]).toBe('')
+  })
+```
+
+`makeLead` (`:8-25`) já fixa `owner_id: '00000000-0000-0000-0000-000000000002'` — é a chave usada acima.
+
+- [ ] **Step 2: Escrever o teste RED da ligação na página**
+
+`src/pages/LeadsPage.test.tsx` (reescrito na Task 12) mocka apenas `../services/leadService`. Acrescente o
+spy do export, seguindo o padrão já usado em `src/components/reports/ReportComponents.test.tsx:18-46`:
+
+```tsx
+const csvLeadsToCsv = vi.hoisted(() => vi.fn())
+vi.mock('../lib/csv', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/csv')>()
+  return { ...actual, leadsToCsv: csvLeadsToCsv }
+})
+```
+
+`CsvImportModal` (importado pela página) usa `parseLeadsCsv` do mesmo módulo — daí o spread do
+`importOriginal` em vez de um mock fechado. Guarde os descritores originais de `URL` no topo do arquivo e
+restaure no `afterEach`, ou o stub vaza para outros arquivos:
+
+```tsx
+const createUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+const revokeUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+let anchorClick: ReturnType<typeof vi.spyOn>
+
+beforeEach(() => {
+  csvLeadsToCsv.mockReset().mockReturnValue('nome,criado_por\nEstabelecimento de teste,Bernardo')
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:leads') })
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+})
+
+afterEach(() => {
+  anchorClick.mockRestore()
+  if (createUrlDescriptor) Object.defineProperty(URL, 'createObjectURL', createUrlDescriptor)
+  else Reflect.deleteProperty(URL, 'createObjectURL')
+  if (revokeUrlDescriptor) Object.defineProperty(URL, 'revokeObjectURL', revokeUrlDescriptor)
+  else Reflect.deleteProperty(URL, 'revokeObjectURL')
+})
+```
+
+O `mockReturnValue` fica no `beforeEach` porque o `vi.resetAllMocks()` do arquivo limpa implementações e
+valores — definir dentro do teste também funciona; não dependa do valor, a asserção é nos argumentos.
+Caso novo (o `lead` do fixture usa `owner_id: FIRST_MEMBER_ID`):
+
+```tsx
+  it('exporta o CSV com o mapa de autores da equipe', async () => {
+    renderPage()
+    await screen.findByRole('table')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exportar CSV' }))
+
+    await waitFor(() => expect(csvLeadsToCsv).toHaveBeenCalledWith([lead], {
+      [FIRST_MEMBER_ID]: 'Bernardo', [SECOND_MEMBER_ID]: 'irmao@ber.dev',
+    }))
+  })
+```
+
+Importe `SECOND_MEMBER_ID` junto de `FIRST_MEMBER_ID` na linha do `teamFixtures` e acrescente
+`vi.hoisted`/`waitFor` ao import de `@testing-library/react` + `vitest` se ainda não estiverem lá.
+
+- [ ] **Step 3: Rodar para confirmar o RED**
+
+Run: `npm test src/lib/csv.test.ts src/pages/LeadsPage.test.tsx`
+Expected: **FAIL** em 4 casos — os dois de contagem/conteúdo por `received: 31` e `parsed.data[1][31]` ser
+`undefined`; o da página porque `leadsToCsv` ainda é chamado com **um** argumento
+(`toHaveBeenCalledWith([lead], {...}) → Expected 2, Received 1`).
+
+- [ ] **Step 4: Implementar a coluna em `src/lib/csv.ts`**
+
+```ts
+export const CSV_HEADERS = [
+  'nome', 'responsavel', 'nicho', 'telefone', 'whatsapp', 'email', 'cnpj',
+  'instagram', 'facebook', 'site', 'cardapio_url', 'catalogo_url',
+  'pais', 'estado', 'cidade', 'bairro', 'endereco', 'cep',
+  'status', 'servico', 'valor_estimado', 'observacoes', 'origem',
+  'tem_site', 'tem_instagram', 'tem_facebook', 'tem_cardapio',
+  'tem_catalogo', 'tem_landing', 'tem_whatsapp_comercial', 'maps_url', 'criado_por',
+] as const
+```
+
+```ts
+export function leadsToCsv(leads: Lead[], authorNames: Record<string, string> = {}): string {
+  const rows = leads.map((l) => [
+    // …células existentes inalteradas…
+    l.maps_url ?? '',
+    authorNames[l.owner_id] ?? '',
+  ])
+```
+
+O `unparse` (`:44-46`) não muda — `fields: [...CSV_HEADERS]` já acompanha a lista, e `protectCsvCell` cobre o
+nome (um `full_name` começando com `=` sai neutro no arquivo).
+
+- [ ] **Step 5: Ligar o mapa de autores na página**
+
+`src/pages/LeadsPage.tsx`, dentro do handler de exportação. O `members` já vem do contexto desde a Task 12;
+`full_name ?? email ?? ''` é o mesmo desempate de `teamMemberName`, mas devolve `''` em vez de rótulo:
+
+```tsx
+      const authorNames = Object.fromEntries(
+        members.map((member) => [member.user_id, member.full_name ?? member.email ?? '']),
+      )
+      const blob = new Blob([leadsToCsv(exported, authorNames)], { type: 'text/csv;charset=utf-8' })
+```
+
+- [ ] **Step 6: Rodar o GREEN focado**
+
+Run: `npm test src/lib/csv.test.ts src/pages/LeadsPage.test.tsx`
+Expected: **PASS**. O caso `'roundtrip export → import preserva dados essenciais'` (`src/lib/csv.test.ts:291-301`)
+continua verde sem edição: `parseLeadsCsv` usa `header: true` com `transformHeader` e só lê chaves
+conhecidas, e o erro `TooManyFields` (`:194-199`) dispara apenas quando a **linha** tem mais campos que o
+**cabeçalho** — como os dois crescem juntos, um export com `criado_por` volta a importar normalmente.
+
+- [ ] **Step 7: Gate completo da suíte**
+
+Run: `npm test && npm run build && npm run lint`
+Expected: **PASS** nos três. Verifique `git grep -n "CSV_HEADERS" src/` antes de rodar: se algum outro
+módulo indexar `CSV_HEADERS` por posição (não é o caso hoje — os consumidores usam `at(-1)` e spread), a
+coluna nova exigiria ajuste no mesmo commit.
+
+- [ ] **Step 8: Commitar (exige autorização explícita do usuário; nunca push)**
+
+```bash
+git add src/lib/csv.ts src/lib/csv.test.ts src/pages/LeadsPage.tsx src/pages/LeadsPage.test.tsx
+git commit -m "feat: registrar quem cadastrou cada lead no CSV de exportação"
+```
+
+---
+
+### Task 16: Bateria SQL completa, smoke multiusuário, documentação e gate final
+
+Última task do WP4. Fecha três coisas que as Tasks 3-6 e 12-15 deixam em aberto: a bateria SQL rodando
+**inteira** num ambiente real, a validação RLS com **duas contas de verdade** (o README persegue essa
+pendência desde a Etapa 2) e a documentação do novo modelo de isolamento. Sem Docker em nenhum passo.
+
+**Files:**
+- Executar: `supabase/migrations/0011_etapa3_teams.sql` e `supabase/tests/etapa3_teams.sql` (casos 1-22
+  + 4b + 6b, escritos nas Tasks 3-6)
+- Modify: `README.md` — `### Segurança` (`:85-92`), `## Estrutura do projeto` (`:94-136`),
+  `## Roadmap por etapas` (`:201-213`) e uma seção nova `## Equipe e colaboração` inserida antes de
+  `## Estrutura do projeto`
+- Modificar nada em `src/` aqui. Se o smoke revelar defeito, ele volta como *fix round* da task dona do
+  arquivo (12, 13, 14 ou 15), com teste RED próprio — não se corrige na Task 16.
+
+**Interfaces:**
+- Consumes: tudo das Tasks 1-15.
+- Produces: nenhuma API nova; produz o relatório final do WP4 e o commit de fechamento.
+
+- [ ] **Step 1: Backup antes de tocar o ambiente remoto**
+
+Peça autorização explícita do usuário e confirme o backup **antes** de qualquer SQL. Mínimo:
+
+```bash
+pg_dump "$SUPABASE_DB_URL" --schema-only > /tmp/ber-crm-schema-$(date +%Y%m%d).sql
+```
+
+Se a máquina não tiver `pg_dump`, use o *Database → Backups* do dashboard do Supabase e registre em qual
+ponto de restauração está o backup. Sem backup confirmado, não aplique nada.
+
+- [ ] **Step 2: Aplicar a migration e rodar a bateria completa**
+
+Com autorização, aplique `supabase/migrations/0011_etapa3_teams.sql` na ordem das seções (SQL Editor do
+projeto `nuzjlizqdldhygsliwwc`, ou `psql "$SUPABASE_DB_URL" -f supabase/migrations/0011_etapa3_teams.sql`),
+depois rode o harness inteiro:
+
+```bash
+psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_teams.sql 2>&1 | tail -40; echo "exit=$?"
+```
+
+Expected: `exit=0`, nenhuma linha com `ERROR:` e a última resposta do psql sendo `ROLLBACK`. O harness
+**não** emite `raise notice` por caso (diferente de `supabase/tests/etapa3_clients.sql`): não trate a
+ausência de mensagens de sucesso como falha. O sinal positivo é o `ON_ERROR_STOP=1` — ele faz o psql parar
+no primeiro erro, então `exit=0` prova que os 24 blocos (`t1`…`t22`, `t4b`, `t6b`) executaram sem que
+nenhum `raise exception 'Caso N falhou'` disparasse. O arquivo termina em `rollback;`, portanto **nenhuma
+linha do harness pode persistir**: confira no dashboard que `auth.users` não ganhou `membro1@test.ber`.
+Se `psql` não estiver disponível, cole o arquivo no SQL Editor e confirme que o último statement
+executou sem banner de erro; registre no relatório qual dos dois caminhos foi usado (não afirme "psql"
+se foi o editor).
+
+- [ ] **Step 3: Verificações estáticas do schema aplicado**
+
+```bash
+grep -c "security definer" supabase/migrations/0011_etapa3_teams.sql
+grep -c "set search_path = ''" supabase/migrations/0011_etapa3_teams.sql
+grep -n "owner_id = auth.uid()" supabase/migrations/0011_etapa3_teams.sql
+grep -n "placeholder\|TBD" supabase/migrations/0011_etapa3_teams.sql
+```
+
+Expected: todo `security definer` tem `set search_path = ''` (as duas contagens conferem com a lista de
+funções), nenhuma policy nova usa `owner_id = auth.uid()` em tabela de negócio, e a última busca não
+retorna nada. Registre as contagens no relatório.
+
+- [ ] **Step 4: Smoke autenticado com duas contas reais (sem Docker)**
+
+`npm run dev`, `http://localhost:5173`. As contas são as que o usuário autorizar — nunca inventar e-mail ou
+telefone. Percorra e anote resultado de cada item (passou / falhou / não testável):
+
+1. Conta A entra, vai em `/equipe`. Se ainda não tem equipe, o `TeamNotice` aparece no topo do app e a
+   página oferece **Criar equipe**. Depois de criar, a lista de leads continua mostrando os mesmos registros
+   de antes (a migration moveu os dados para a equipe, não os duplicou).
+2. Convide o e-mail real do segundo membro. A tela mostra o link `/convite/<token>` e o rascunho de e-mail —
+   copie o link; **nenhum** e-mail é disparado pelo sistema.
+3. Em janela anônima, abra o link sem estar logado: deve levar a `/login?next=/convite/<token>`. Se a conta
+   não existe, o aceite empurra para `/criar-conta?email=…&invite=…`; depois de criar/entrar, a pessoa volta
+   sozinha para o convite.
+4. Aceite o convite. A conta B passa a ter papel `admin` e vê o nome da equipe em `/equipe`.
+5. Conta B abre `/leads`: os leads da equipe aparecem com **Cadastrado por** = A; o filtro "Cadastrado por"
+   lista os dois nomes.
+6. B edita um lead; A recarrega a ficha e vê **Última alteração por** = B.
+7. B tenta cadastrar um lead com telefone (ou e-mail, ou Instagram) já usado por A: o formulário bloqueia e
+   mostra quem cadastrou. Nenhum registro novo aparece em `/leads`.
+8. B cadastra um cliente a partir de um lead seu; A vê o cliente, a ficha dele com "Cadastrado por" = B e o
+   financeiro do cliente normal (as FKs re-keyed por `team_id` permitem a derivação).
+9. B abre `/projetos` → visão **Lista**: a coluna "Cadastrado por" aparece. `/financeiro` → **Despesas**:
+   cada despesa mostra "· por <nome>".
+10. B exporta o CSV de leads: a última coluna é `criado_por`, com nome de pessoa ou vazia. Reimporte o mesmo
+    arquivo em uma conta sem equipe (ou em ambiente de teste) e confirme que o import não quebra por causa
+    da coluna nova.
+11. Um terceiro e-mail **fora** da equipe, logado, não enxerga nada da equipe A (lista vazia + convite
+    expirado/usado recusado). Convidos usados: o mesmo token na segunda tentativa é recusado.
+12. `/configuracoes` mostra o card-resumo de equipe com link para `/equipe`.
+
+Se um item não puder ser executado (falta de segunda conta real, e-mail de teste, limite do plano gratuito),
+escreva **pendente** com o motivo no relatório. Não declare o smoke como passado por inferência — é
+exatamente a lacuna que o README carrega desde a Etapa 2.
+
+- [ ] **Step 5: Escrever a seção nova do README**
+
+Insira antes do heading `## Estrutura do projeto` (`README.md:94`):
+
+```markdown
+## Equipe e colaboração
+
+O CRM é compartilhado por uma equipe. A partir da migration `0011_etapa3_teams.sql` o isolamento deixou de
+ser por usuário e passou a ser por equipe:
+
+- Toda tabela de negócio tem `team_id` (a equipe dona do registro) e `owner_id` (quem cadastrou). Edições
+  registram `updated_by` por trigger.
+- As policies conferem associação por `public.is_team_member(team_id)` e `public.current_user_team_id()`
+  (funções `security definer`), nunca por `owner_id = auth.uid()`.
+- Leads, clientes, contratos, projetos, recebimentos e despesas são vistos por todos os membros.
+  `profiles` e `user_settings` continuam pessoais: cada conta lê e edita só o próprio perfil e as próprias
+  preferências.
+- Na interface, quem cadastrou aparece como **Cadastrado por** e a última edição como **Última alteração
+  por**. **Responsável** continua sendo o contato no estabelecimento (`responsible_name`).
+- Convite: em `/equipe`, informe o e-mail da pessoa. O link `/convite/<token>` tem uso único e expira em
+  7 dias (`TEAM_INVITE_TTL_DAYS`). A mensagem é montada como rascunho para envio manual — nada é disparado
+  automaticamente e nenhum serviço de e-mail pago é usado.
+- Se a conta convidada ainda não existe, o aceite leva a `/criar-conta?email=…&invite=…` e, depois de
+  criar ou entrar, volta ao convite via `?next=`.
+- `/criar-conta` é pública e usa a chave anônima com a confirmação de e-mail do Supabase ativa. Uma conta
+  criada sem convite existe, mas não enxerga nenhum dado de equipe (fica sem `team_id`). Contas criadas
+  contam no limite mensal de usuários do plano gratuito.
+- Nesta versão todos os membros têm papel `admin`. Não existe papel somente-leitura.
+- Duplicidade é bloqueada por equipe: telefone, e-mail ou Instagram já usados por outro membro são recusados
+  no cadastro, e o formulário diz quem já cadastrou. O CSV de importação mantém o bloqueio sem duplicar.
+- Autor desconhecido (registro anterior à equipe ou pessoa que saiu) aparece como **Autor anterior**; no CSV
+  de exportação a célula fica vazia.
+- Os dados existentes foram movidos para a equipe do titular da conta. `updated_by` fica nulo nos registros
+  anteriores à equipe — ausência de edição registrada, não ausência de autor.
+```
+
+- [ ] **Step 6: Atualizar `### Segurança`**
+
+Substitua o segundo bullet (`README.md:89-90`) — ele ainda descreve o modelo antigo e afirma que a
+validação com dois usuários está pendente:
+
+```markdown
+- RLS ativo nas tabelas privadas. Desde `0011_etapa3_teams.sql` o isolamento é por equipe: as policies usam
+  `public.is_team_member(team_id)` (função `security definer`), e `owner_id` é apenas o autor da linha.
+  `profiles` e `user_settings` mantêm escopo pessoal. A verificação com contas reais está descrita em
+  **Equipe e colaboração** e no registro de smoke do WP4.
+```
+
+- [ ] **Step 7: Atualizar `## Estrutura do projeto`**
+
+Quatro ajustes na árvore (`README.md:96-133`): em `components/` acrescente a linha
+`    teams/          TeamProvider, teamContext, TeamNotice`; em `pages/` inclua `TeamPage, TeamInvitationPage,
+SignupPage` na lista; em `hooks/` acrescente `useTeamContext`; em `services/` acrescente `teamService` e em
+`lib/` acrescente `teams.ts, duplicate-checks.ts`. Em `types/` inclua `Team, TeamMember, TeamInvite`. E nas
+duas linhas de `supabase/`:
+
+```
+supabase/
+  migrations/   0001–0011 (profiles, leads, follow-ups, clientes, projetos, financeiro, relatórios e equipe)
+  tests/        etapa3_clients.sql, etapa3_projects.sql, etapa3_task_concurrency.sql,
+                etapa3_finance.sql, etapa3_reports.sql e etapa3_teams.sql
+```
+
+No parágrafo de rotas (`:131-136`), acrescente `/equipe` na lista protegida e as duas públicas novas:
+
+```markdown
+Rotas protegidas: `/` (dashboard) · `/leads` · `/leads/novo` · `/leads/:id` ·
+`/leads/:id/editar` · `/oportunidades` · `/pipeline` · `/followups` · `/equipe` · `/configuracoes` ·
+`/clientes` · `/clientes/novo` · `/clientes/:id` · `/projetos` · `/projetos/novo` ·
+`/projetos/:id` · `/financeiro` · `/relatorios`. `/login`, `/status`, `/convite/<token>` e
+`/criar-conta` são públicas; rotas desconhecidas exibem a página 404.
+```
+
+- [ ] **Step 8: Atualizar `## Roadmap por etapas`**
+
+Acrescente uma linha à tabela (`README.md:203-213`) depois de `3 · Plano 3`:
+
+```markdown
+| 3 · WP4 Equipe | Equipe compartilhada, convites por e-mail, autoria ("Cadastrado por") e bloqueio de duplicidade | implementado; SQL `0011` aplicado e smoke multiusuário registrado |
+```
+
+Não escreva "concluída" enquanto o Step 4 tiver qualquer item pendente — a coluna de status do README é a
+fonte que o usuário lê para decidir a publicação.
+
+- [ ] **Step 9: Gate final do WP4**
+
+Run: `npm test && npm run build && npm run lint`
+Expected: **PASS** nos três, com a suíte inteira verde (nenhum teste de página órfão do `TeamContext.Provider`
+— os wraps das Tasks 12-14 cobrem LeadsPage, LeadDetailPage, ClientsPage, ClientDetailPage, ProjectsPage,
+ProjectDetailPage, FinancePage e ClientFinancePanel; `ExpensePanel` fica de fora por receber `members` como
+prop opcional). Rode também `git grep -n "useTeamContext()" src/` e confira que cada consumidor tem teste
+com provider.
+
+- [ ] **Step 10: Relatório final e commit (exige autorização explícita)**
+
+Relatório do WP4, no mesmo formato usado nos WPs anteriores, contendo no mínimo: a migration aplicada e o
+ponto de backup; as contagens do Step 3; o resultado caso a caso do Step 2; o smoke do Step 4 com
+passou/falhou/pendente; o filtro de autor agregado de Relatórios que ficou **adiado** de propósito (as 8
+funções de agregação têm ~1.450 linhas de corpo e `create or replace` não muda lista de argumentos —
+doc `0010:393-1836`); os 16 joins de igualdade de dono re-keyed pela Seção 10; `team_author_label` existir
+porque `profiles` permanece pessoal; a escolha do rótulo "Cadastrado por" (colisão com `responsible_name`) e
+o custo de harness (~40 pontos de `render`); e os arquivos de documentação que **não** existem no
+repositório (`docs/supabase-schema.md`, `docs/TEST-PLAN.md`) — por isso a documentação foi para o README.
+
+```bash
+git add README.md
+git commit -m "docs: registrar equipe, convites e verificação multiusuário no README"
+```
+
+Commit/push do restante do escopo e publicação na Vercel só depois de autorização explícita do usuário — a
+Ber CRM é publicada manualmente no host real, não pelo Qoder Sites.
+
+---
