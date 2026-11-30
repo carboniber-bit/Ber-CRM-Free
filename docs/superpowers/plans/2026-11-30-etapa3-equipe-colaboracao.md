@@ -1765,15 +1765,21 @@ alteração que nunca aconteceu.
 - [ ] **Step 3b: Seção 6.5 — re-keying das 22 FKs para `team_id` (19 compostas + 3 simples)**
 
 Esta é a seção que a "regra de linhagem" da spec não permitia escrever e que o caso 12 do teste
-comprova ser necessária. Ordem obrigatória: primeiro as chaves únicas de pai em `team_id`, depois
-trocar as FKs. As chaves `(owner_id, …)` existentes **permanecem** — os `insert`s das RPCs ainda
-listam `owner_id` e os índices históricos continuam válidos.
+comprova ser necessária. Ordem obrigatória: primeiro as chaves únicas de pai em `team_id` (6.5.1),
+depois a FK da própria coluna de fronteira (6.5.2), depois o re-key das 19 FKs **compostas**
+legadas (6.5.3) e das 3 FKs **simples** de filho de lead, que passam a compostas (6.5.4) — as 22
+FKs da seção —, por último as duas auditorias: nenhuma composta pode continuar keyed por
+`owner_id` (6.5.5) e nenhuma simples pode ligar duas tabelas de negócio (6.5.6). As chaves
+`(owner_id, …)` existentes **permanecem** — os `insert`s das RPCs ainda listam `owner_id` e os
+índices históricos continuam válidos.
 
 ```sql
 -- ===========================================================================
 -- Seção 6.5 — Integridade referencial composta passa a ser keyed por equipe
 -- ===========================================================================
 -- 6.5.1 Chaves únicas de pai em (team_id, ...) exigidas pelas 19 FKs.
+-- [plano] As 19 sao as FKs COMPOSTAS legadas; as 3 FKs simples de filho de lead passam a
+-- compostas em 6.5.4 (blocos abaixo), totalizando as 22 FKs da Seção 6.5.
 alter table public.leads
   add constraint leads_team_id_id_key unique (team_id, id);
 alter table public.clients
@@ -1844,6 +1850,8 @@ alter table public.financial_expenses
   references public.teams (id) on delete restrict;
 
 -- 6.5.3 Drop das 19 FKs keyed por owner e recriação keyed por equipe.
+-- [plano] Sao as 19 compostas. As 3 simples (0002:106/190/224) nao caem neste loop e recebem
+-- re-key proprio em 6.5.4; sem ele o C1 da revisao continua aberto (ver t13 do harness).
 -- Casade igual à original em cada par (mantida de 0006/0008/0009):
 -- cascade = lead_client_links.lead_id, client_activities.client_id,
 --           project_tasks.project_id, project_revisions.project_id,
@@ -1925,7 +1933,36 @@ alter table public.financial_expenses
   add constraint financial_expenses_contract_team_fk foreign key (team_id, contract_id)
     references public.contracts (team_id, id) on delete restrict;
 
--- 6.5.4 Auditoria: nenhuma FK composta pode continuar keyed por owner_id.
+-- 6.5.4 As tres FKs simples de filho de lead passam a compostas.
+-- Estas sao as unicas tres FKs simples entre tabelas de negocio do repo (0002:106, 0002:190,
+-- 0002:224). Antes da Seção 7 a garantia de que o filho apontava para um lead do chamador era
+-- a policy `with check (... and public.owns_lead(lead_id))` (0002:127-134, 209-216, 237-244).
+-- A Seção 7 derruba essas 12 policies (15 clauses de owns_lead: 0002:127,129,131,132,134 e as
+-- mesmas cinco em 209-216 e 237-244) e repoe apenas is_team_member(team_id) sobre a propria
+-- linha, que e sempre a equipe do chamador (default/trigger). Sem este re-key, um membro da
+-- equipe B grava `lead_digital_checks (team_id = B, lead_id = lead da equipe A)`; a linha fica
+-- invisivel para A e, como a tabela tem unique (lead_id, item) (0002:230), um membro legitimo
+-- de A passa a receber 23505 ao salvar o proprio check. O cascade de 0002 esta preservado.
+-- Os nomes das constraints sao os automaticos do inline references de 0002; nenhum migration
+-- posterior as renomeou ou derrubou (grep de drop constraint / rename constraint em 0001-0010
+-- so devolve lead_activities_type_check, em 0006:37).
+-- NAO "corrigir" o unique: o unique (lead_id, item) de 0002:230 fica como esta. leads.id e
+-- globalmente unico, entao unique (lead_id, item) ja e mais estrito que um hipotetico
+-- unique (team_id, lead_id, item); trocar para a forma com team_id afrouxaria a garantia.
+alter table public.lead_activities
+  drop constraint lead_activities_lead_id_fkey,
+  add constraint lead_activities_lead_team_fk foreign key (team_id, lead_id)
+    references public.leads (team_id, id) on delete cascade;
+alter table public.lead_followups
+  drop constraint lead_followups_lead_id_fkey,
+  add constraint lead_followups_lead_team_fk foreign key (team_id, lead_id)
+    references public.leads (team_id, id) on delete cascade;
+alter table public.lead_digital_checks
+  drop constraint lead_digital_checks_lead_id_fkey,
+  add constraint lead_digital_checks_lead_team_fk foreign key (team_id, lead_id)
+    references public.leads (team_id, id) on delete cascade;
+
+-- 6.5.5 Auditoria: nenhuma FK composta pode continuar keyed por owner_id.
 do $$
 declare
   v_row record;
@@ -1943,14 +1980,67 @@ begin
       using errcode = 'P0001';
   end loop;
 end $$;
+
+-- 6.5.6 Auditoria: nenhuma FK entre tabelas de negocio pode continuar simples.
+-- A auditoria acima so ve FKs compostas keyed por (owner_id, ...). Uma FK simples como
+-- lead_activities_lead_id -> leads(id) nao e vista por ela, e era exatamente o C1 desta task.
+-- FKs para public.teams (a coluna de fronteira) e para auth.users/public.profiles ficam fora
+-- por definicao: seus pais nao estao na lista de tabelas de negocio.
+-- O predicado array_length(conkey, 1) = 1 nao captura nenhuma das 22 FKs compostas re-keyadas
+-- em 6.5.3 e 6.5.4 -- incluidas as duas de financial_payment_allocations (payment_id e
+-- installment_id, cada uma com tres colunas em conkey) -- entao qualquer hit aqui e uma FK
+-- simples entre tabela de negocio e tabela de negocio, ou seja: tenant ainda garantido so por
+-- policy. A lista de 16 tabelas replica os arrays da Seção 6: a uniao de owner_ids (0011:591-606),
+-- o do backfill (0011:639-643) e o do gate de orfaos (0011:670-674); o array desta propria
+-- auditoria nao e um array nomeado -- esta inline nos dois `cls.relname in (...)` abaixo.
+do $$
+declare
+  v_row record;
+begin
+  for v_row in
+    select cls.relname as tablename, con.conname,
+           pg_catalog.pg_get_constraintdef(con.oid) as def
+    from pg_catalog.pg_constraint as con
+      join pg_catalog.pg_class as cls on cls.oid = con.conrelid
+      join pg_catalog.pg_class as pcls on pcls.oid = con.confrelid
+      join pg_catalog.pg_namespace as ns on ns.oid = cls.relnamespace
+      join pg_catalog.pg_namespace as pns on pns.oid = pcls.relnamespace
+    where ns.nspname = 'public' and pns.nspname = 'public'
+      and con.contype = 'f'
+      and array_length(con.conkey, 1) = 1
+      and cls.relname in ('leads','lead_activities','lead_followups','lead_digital_checks',
+        'clients','lead_client_links','contracts','projects','client_activities',
+        'project_tasks','project_revisions','expense_categories','contract_installments',
+        'financial_payments','financial_payment_allocations','financial_expenses')
+      and pcls.relname in ('leads','lead_activities','lead_followups','lead_digital_checks',
+        'clients','lead_client_links','contracts','projects','client_activities',
+        'project_tasks','project_revisions','expense_categories','contract_installments',
+        'financial_payments','financial_payment_allocations','financial_expenses')
+  loop
+    raise exception 'FK simples entre tabelas de negocio continua sem team_id: %.% (%)',
+      v_row.tablename, v_row.conname, v_row.def
+      using errcode = 'P0001';
+  end loop;
+end $$;
 ```
 
 Por que o re-key nunca quebra os dados existentes: cada `owner_id` legado recebe uma equipe
 própria na Seção 6, e toda FK composta `(owner_id, …)` já garantia pai e filho com o mesmo
 `owner_id`. Logo pai e filho caem sempre na mesma `team_id`, e o `add constraint` de 6.5.3 valida
-sem exceções. Se a asserção de 6.5.4 falhar em produção, a causa é dado órfão anterior — a
+sem exceções. Se a asserção de 6.5.5 falhar em produção, a causa é dado órfão anterior — a
 migration aborta e nada fica meio migrado (toda a Seção 5–8 roda na mesma transação da
 aplicação).
+
+Para as três FKs simples de 6.5.4 o argumento é diferente e precisa ficar explícito: a FK simples
+`(lead_id) → leads(id)` **nunca** garantiu o mesmo dono — quem garantia era a policy
+`owns_lead(lead_id)`, derrubada na Seção 7. Por isso o `add constraint (team_id, lead_id) →
+leads (team_id, id)` de 6.5.4 é o primeiro ponto em que essa igualdade vira integridade do banco.
+Se existir linha histórica com `team_id` de filho diferente do pai (só possível para escrita feita
+como `postgres`/service role, porque o `owns_lead` impedia pelo RLS), o `add constraint` falha com
+violação de FK e a migration aborta inteira — o conserto é corrigir o dado antes de reaplicar, não
+remover o re-key. A auditoria de 6.5.6 existe para que nenhuma FK simples entre tabelas de negócio
+sobreviva a esse swap: as três de filho de lead são as únicas candidatas, e depois de 6.5.4 o loop
+de 6.5.6 não encontra nada.
 
 - [ ] **Step 4: Seção 7 — swap de policies (owner → equipe) com auditoria de segurança**
 

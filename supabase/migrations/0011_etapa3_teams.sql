@@ -687,7 +687,8 @@ end $$;
 -- Seção 6.5 — Integridade referencial composta passa a ser keyed por equipe
 -- ===========================================================================
 -- Ordem obrigatoria: primeiro as chaves unicas de pai em team_id, depois a FK da propria
--- coluna de fronteira, depois o re-key das 19 FKs compostas, por ultimo a auditoria.
+-- coluna de fronteira, depois o re-key das 19 FKs compostas (6.5.3) e das 3 FKs simples de
+-- filho de lead (6.5.4), por ultimo as duas auditorias: compostas (6.5.5) e simples (6.5.6).
 -- As chaves (owner_id, ...) existentes PERMANECEM: os inserts das RPCs ainda listam
 -- owner_id e os indices historicos continuam validos.
 -- 6.5.1 Chaves únicas de pai em (team_id, ...) exigidas pelas 19 FKs.
@@ -899,7 +900,9 @@ end $$;
 -- em 6.5.3 e 6.5.4 -- incluidas as duas de financial_payment_allocations (payment_id e
 -- installment_id, cada uma com tres colunas em conkey) -- entao qualquer hit aqui e uma FK
 -- simples entre tabela de negocio e tabela de negocio, ou seja: tenant ainda garantido so por
--- policy. A lista de 16 tabelas e o mesmo array da Seção 6 (0011:580-585).
+-- policy. A lista de 16 tabelas replica os arrays da Seção 6: a uniao de owner_ids (0011:591-606),
+-- o do backfill (0011:639-643) e o do gate de orfaos (0011:670-674); o array desta propria
+-- auditoria nao e um array nomeado -- esta inline nos dois `cls.relname in (...)` abaixo.
 do $$
 declare
   v_row record;
