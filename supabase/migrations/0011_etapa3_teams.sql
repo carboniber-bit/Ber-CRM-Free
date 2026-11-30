@@ -1007,7 +1007,9 @@ end $$;
 --     carimba `team_id = m.team_id where m.user_id = row.owner_id`, o que faz "autor e da equipe da
 --     linha" valer por construcao para todo dado legado. Somar a clausula ao update custaria um
 --     lookup em team_members por UPDATE sem barrar nada de novo, e passaria a impedir a edicao de
---     linhas cujo autor saiu da equipe (as Tasks 5/6 tratam remocao de membro). Terceiro motivo,
+--     linhas cujo autor nao e mais da equipe -- hipotese que nao existe neste WP: remover membro nao
+--     esta implementado (a pagina `/equipe`, Task 8, diz isso em texto) e o ciclo de vida do membro
+--     fica para o pacote de Seguranca. Terceiro motivo,
 --     de evidence: o caso t9 do harness ataca exatamente esse update
 --     (`set owner_id = <outro membro>` esperado em 42501) e atribui a rejeicao ao GUARD; com a
 --     clausula no update, o mesmo 42501 passaria a poder vir das duas fontes e o caso deixaria de
