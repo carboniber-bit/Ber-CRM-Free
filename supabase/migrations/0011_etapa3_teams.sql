@@ -13,7 +13,10 @@
 -- O backfill da Seção 6 roda com `disable trigger user` entre o disable e o enable: por isso
 -- ele NAO reescreve updated_at nem cascateia UPDATE em leads. Se algum dia o disable trigger
 -- for removido, updated_at depois de 0011 passa a significar "data da migration", nao
--- "ultima edicao do usuario" -- e a bateria (caso t8 do harness) deixa de ser a unica prova.
+-- "ultima edicao do usuario". O harness nao mede essa janela (o backfill roda na sessao da
+-- migration, o t8 roda depois, com linhas novas): o que o caso t8 prova e apenas que
+-- leads_set_updated_at (0002:79) segue ativo no caminho de edicao normal, via um carimbo
+-- sentinel gravado no proprio insert.
 -- O harness supabase/tests/etapa3_teams.sql termina em `rollback;`. Rodar a migration e o
 -- harness na MESMA sessao/do SQL Editor faz o `rollback;` do teste descartar a migration
 -- inteira. Sao duas execucoes (duas sessoes) separadas.
@@ -539,10 +542,18 @@ grant execute on function public.preview_team_invite(text) to anon, authenticate
 -- policy. O harness reconhece os dois (supabase/tests/etapa3_teams.sql, caso t7, aceita 42501 ou
 -- 23502 com justificativa). A mensagem humana combinada para os dois casos e:
 --   "Equipe não ativa: crie sua equipe ou aceite um convite."
--- Escrita direta afetada hoje (front-end que inserta/updateia sem RPC):
+-- Escrita direta afetada hoje (front-end que inserta/updateia sem RPC). Lista revalidada com
+-- `grep -n ".insert(\|.update(\|.delete(\|.upsert(" src/services/*.ts` cruzado com as 16 tabelas:
 --   src/services/leadService.ts:145 (insert), :155-160 e :176 (update), :167 (delete);
 --   src/services/projectTaskService.ts:47 (insert), :55 (update), :62 (delete);
---   src/services/projectRevisionService.ts:43 (insert), :51 (update).
+--   src/services/projectRevisionService.ts:43 (insert), :51 (update);
+--   src/services/activityService.ts:57-58 (insert em lead_activities);
+--   src/services/digitalCheckService.ts:13-21 (upsert em lead_digital_checks) e :25-26 (update em
+--     leads, no ramo `if (verified)`).
+-- Sao 12 pontos. Os tres ultimos escrevem exatamente nas tabelas do C1 (lead_activities,
+-- lead_digital_checks) e na tabela de controle (leads) e faltavam na lista do round 1, que era a
+-- base do mapper de erro das Tasks 7-10. settingsService.ts:38 e :46 ficam fora de proposito:
+-- profiles e user_settings continuam pessoais e nao ganham team_id.
 -- O MAPPER desses SQLSTATEs para a mensagem acima AINDA NAO EXISTE: grep de 23502/42501/23505 em
 -- src/ devolve zero ocorrencias. Ele e requisito da task de frontend que consumir a pagina
 -- /equipe (Task 7-10 do WP4), nao desta task, que e de escopo SQL. Nao criar nada em src/ aqui.
@@ -645,9 +656,14 @@ begin
     -- O carimbo de team_id NAO e edicao do usuario: os triggers legados de updated_at
     -- (0001:52-60) e o sync de next_contact_at (0004:71-73, after update for each row, nao
     -- column-scoped) reescreveriam updated_at de todo o banco e cascateariam UPDATEs em
-    -- leads. DISABLE TRIGGER USER nao desliga os triggers de integridade referencial e e
-    -- restaurado no commit (ou no rollback). Nessa altura os triggers 00_stamp_team e
-    -- 01_guard_team desta Seção 8 ainda nao existem, entao nada necessario e silenciado.
+    -- leads. DISABLE TRIGGER USER nao desliga os triggers de integridade referencial, e o que
+    -- devolve os demais e o `enable trigger user` explicito logo abaixo -- nao o commit: o
+    -- rollback so importa no caminho de erro, em que o alter table nem chega a valer para
+    -- nenhuma linha. Nessa altura os triggers 00_stamp_team e 01_guard_team desta Seção 8 ainda
+    -- nao existem, entao nada necessario e silenciado. Dentro da mesma janela o disable tambem
+    -- alcanca project_tasks_lock_mutations (0008:721-722), que e `for each statement`: o loop de
+    -- backfill nao concorre com escrita de negocio, entao o carimbo nao muda de resultado, mas o
+    -- efeito precisa estar escrito aqui.
     execute format('alter table public.%I disable trigger user', v_tbl);
     execute format(
       'update public.%I as row set team_id = m.team_id '
@@ -900,9 +916,10 @@ end $$;
 -- em 6.5.3 e 6.5.4 -- incluidas as duas de financial_payment_allocations (payment_id e
 -- installment_id, cada uma com tres colunas em conkey) -- entao qualquer hit aqui e uma FK
 -- simples entre tabela de negocio e tabela de negocio, ou seja: tenant ainda garantido so por
--- policy. A lista de 16 tabelas replica os arrays da Seção 6: a uniao de owner_ids (0011:591-606),
--- o do backfill (0011:639-643) e o do gate de orfaos (0011:670-674); o array desta propria
--- auditoria nao e um array nomeado -- esta inline nos dois `cls.relname in (...)` abaixo.
+-- policy. A lista de 16 tabelas replica os arrays da Seção 6: a uniao de owner_ids
+-- (0011:602-617), o do backfill (0011:650-654) e o do gate de orfaos (0011:686-690); o array
+-- desta propria auditoria nao e um array nomeado -- esta inline nos dois `cls.relname in (...)`
+-- abaixo.
 do $$
 declare
   v_row record;

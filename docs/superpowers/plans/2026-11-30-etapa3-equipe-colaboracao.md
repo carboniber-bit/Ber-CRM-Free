@@ -1433,7 +1433,7 @@ git commit -m "feat: adicionar nucleo de equipe, membros e convites"
 
 **Files:**
 - Modify: `supabase/migrations/0011_etapa3_teams.sql` (Seções 5 a 9)
-- Test: `supabase/tests/etapa3_teams.sql` (casos 7 a 12)
+- Test: `supabase/tests/etapa3_teams.sql` (casos 7 a 13 — o 13 é o fechamento do C1)
 
 **Interfaces:**
 - Consumes: `public.current_user_team_id()`, `public.is_team_member(uuid)` (Task 3); as 16 tabelas de negócio existentes, suas **33** policies `*_own` e as **22** FKs da tabela da "Regra central" (19 compostas `(owner_id, …)` + 3 simples de filho de lead). O número de policies é 33, não 37: as 4 de `user_settings` (`0002:258-261`) ficam deliberadamente fora do swap, porque preferência continua pessoal — é o que o comentário de escopo em `0011` (Seção 7.1) declara.
@@ -1462,7 +1462,7 @@ git commit -m "feat: adicionar nucleo de equipe, membros e convites"
 
 `user_settings` (prefixo `settings`, 4 policies) **não entra**: preferência pessoal continua `owner_id = auth.uid()`.
 
-- [ ] **Step 1: Escrever os casos 7 a 11 do teste SQL (RED)**
+- [ ] **Step 1: Escrever os casos 7 a 13 do teste SQL (RED)**
 
 Anexar a `supabase/tests/etapa3_teams.sql`, antes do `reset role; rollback;` final:
 
@@ -1490,10 +1490,19 @@ do $$
 declare v_lead uuid; v_team uuid; v_invite jsonb;
 begin
   v_team := public.create_own_team('Ber Studio');
-  insert into public.leads (name, phone) values ('Barbearia Teste', '5521999990000')
+  -- updated_at entra com carimbo sentinel de proposito. leads_set_updated_at (0002:79) e
+  -- `before update`, entao o insert preserva o valor escrito e o update do caso tem de troca-lo.
+  -- Sem sentinel a assercao seria vacua: now() e o timestamp da transacao e a bateria inteira
+  -- roda dentro de uma unica transacao, entao "antes" e "depois" seriam o mesmo instante.
+  insert into public.leads (name, phone, updated_at)
+    values ('Barbearia Teste', '5521999990000', '2000-01-01T00:00:00+00')
     returning id into v_lead;
+  if (select updated_at from public.leads where id = v_lead)
+     is distinct from '2000-01-01T00:00:00+00'::timestamptz then
+    raise exception 'Caso 8 falhou: updated_at nao veio preenchido no insert';
+  end if;
   if (select team_id from public.leads where id = v_lead) is distinct from v_team then
-    raise exception 'Caso 8 falhou: team_id nao preenchido pelo default';
+    raise exception 'Caso 8 falhou: team_id nao preenchido pelo default ou pelo trigger de carimbo (a SQL nao distingue as origens)';
   end if;
   if (select owner_id from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
@@ -1508,7 +1517,11 @@ begin
   update public.leads set notes = 'contatado' where id = v_lead;
   if (select updated_by from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
-    raise exception 'Caso 8 falhou: updated_by nao registra quem editou';
+    raise exception 'Caso 8 falhou: updated_by nao registra quem editou (default ou trigger de carimbo; a SQL nao distingue as origens)';
+  end if;
+  if (select updated_at from public.leads where id = v_lead)
+     is not distinct from '2000-01-01T00:00:00+00'::timestamptz then
+    raise exception 'Caso 8 falhou: o update nao reescreveu updated_at, ou seja, leads_set_updated_at (0002:79) nao disparou';
   end if;
   if (select owner_id from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
@@ -1634,6 +1647,88 @@ begin
 end $$;
 reset role;
 rollback to savepoint t11;
+
+-- [plano] Ordem fisica no arquivo: os casos VERDES com as Secoes 5 a 8.5 (7, 8, 9, 11, 13) vem
+-- [plano] antes dos RED que dependem das RPCs da Task 5 (10, 12), porque num arquivo que roda em
+-- [plano] transacao unica um raise nao tratado pode custar o resto da bateria.
+
+-- Caso 13: filho de lead cross-team e barrado pela FK composta de 6.5.4 (fechamento do C1)
+-- GREEN com a Seção 6.5.4 deste arquivo (mesmo instante das demais Seções 5-8.5). Sem 6.5.4 a
+-- assercao 1 e o proprio ataque do C1: a policy de insert de 7.2 deixa passar, porque so olha
+-- is_team_member(team_id) da linha nova -- e team_id vem do default/trigger, sempre a equipe do
+-- chamador. Barreira 23503, nao 42501: aceitar 42501 aqui seria falso verde sobre o fix.
+-- Cada handler de 23503 qualifica o constraint_name: o caso prova que a FK que barrou e a
+-- lead_digital_checks_lead_team_fk criada em 6.5.4, nao "uma FK qualquer".
+-- Criterio das assercoes: so ficam as que podem falhar por motivo proprio. Um `if not
+-- v_barrado` logo abaixo de um handler e inalcancavel -- o unico caminho que nao passa pelo
+-- handler e o raise interno, que ja encerra o caso -- e um `if exists` sobre linha que nunca foi
+-- gravada e vacuo pela mesma razao. O que resta sao os dois bloqueios qualificados e o estado
+-- da linha que o controle positivo (insert legitimo) efetivamente grava.
+savepoint t13;
+-- Fixture em uuids literais (mesmo padrao dos teams de t9 e t11, criados no papel dono da
+-- migration): equipe A com o seu lead, equipe B com o seu, e um check legitimo da equipe B para
+-- a assercao 2 ter o que repointar. O item 'website' do fixture e o 'instagram' dos ataques vem
+-- do check de itens de 0002:226; unique (lead_id, item) de 0002:230 fica intacto de proposito.
+set local role postgres;
+insert into public.teams (id, name, founder_user_id)
+values ('d0000000-0000-4000-8000-000000000010', 'Equipe A do caso 13', 'a0000000-0000-4000-8000-000000000001'),
+       ('d0000000-0000-4000-8000-000000000020', 'Equipe B do caso 13', 'b0000000-0000-4000-8000-000000000001');
+insert into public.team_members (team_id, user_id, role)
+values ('d0000000-0000-4000-8000-000000000010', 'a0000000-0000-4000-8000-000000000001', 'admin'),
+       ('d0000000-0000-4000-8000-000000000020', 'b0000000-0000-4000-8000-000000000001', 'admin');
+insert into public.leads (id, owner_id, team_id, name)
+values ('d0000000-0000-4000-8000-000000000101', 'a0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000010', 'Lead da equipe A (caso 13)'),
+       ('d0000000-0000-4000-8000-000000000201', 'b0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000020', 'Lead da equipe B (caso 13)');
+insert into public.lead_digital_checks (id, owner_id, team_id, lead_id, item)
+values ('d0000000-0000-4000-8000-000000000901', 'b0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000020', 'd0000000-0000-4000-8000-000000000201', 'website');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'b0000000-0000-4000-8000-000000000001', true);
+do $$
+declare
+  v_con text;
+begin
+  -- 1) Ataque: membro da equipe B cria check sobre lead da equipe A. owner_id (default
+  -- auth.uid()) e team_id (default current_user_team_id()) sao os dois do atacante, entao as
+  -- duas clauses da policy de insert de 7.2 sao satisfeitas: quem barra e a FK de 6.5.4.
+  begin
+    insert into public.lead_digital_checks (lead_id, item)
+      values ('d0000000-0000-4000-8000-000000000101', 'instagram');
+    raise exception 'Caso 13 falhou: insert cross-team de filho de lead foi aceito (C1 aberto)';
+  exception when foreign_key_violation then
+    get stacked diagnostics v_con = constraint_name;
+    if v_con is distinct from 'lead_digital_checks_lead_team_fk' then
+      raise exception 'Caso 13 falhou: o 23503 do ataque veio da FK errada (%)', v_con;
+    end if;
+  end;
+  -- 2) Repoint: mover o check legitimo da equipe B para o lead da equipe A.
+  begin
+    update public.lead_digital_checks
+       set lead_id = 'd0000000-0000-4000-8000-000000000101'
+     where id = 'd0000000-0000-4000-8000-000000000901';
+    raise exception 'Caso 13 falhou: repoint cross-team de filho de lead foi aceito';
+  exception when foreign_key_violation then
+    get stacked diagnostics v_con = constraint_name;
+    if v_con is distinct from 'lead_digital_checks_lead_team_fk' then
+      raise exception 'Caso 13 falhou: o 23503 do repoint veio da FK errada (%)', v_con;
+    end if;
+  end;
+  -- 3) Controle positivo: o mesmo insert mirando lead da PROPRIA equipe tem de gravar. Se ele
+  -- falhar, a FK de 6.5.4 foi escrita errada (team_id no par errado) e a bateria precisa gritar.
+  insert into public.lead_digital_checks (lead_id, item)
+    values ('d0000000-0000-4000-8000-000000000201', 'instagram');
+  if (select team_id from public.lead_digital_checks
+       where lead_id = 'd0000000-0000-4000-8000-000000000201' and item = 'instagram')
+     is distinct from 'd0000000-0000-4000-8000-000000000020'::uuid then
+    raise exception 'Caso 13 falhou: o controle positivo gravou com team_id de outra equipe';
+  end if;
+  if (select owner_id from public.lead_digital_checks
+       where lead_id = 'd0000000-0000-4000-8000-000000000201' and item = 'instagram')
+     is distinct from 'b0000000-0000-4000-8000-000000000001'::uuid then
+    raise exception 'Caso 13 falhou: o controle positivo gravou com owner_id de outro usuario';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t13;
 ```
 
 - [ ] **Step 2: Seção 5 — colunas de equipe e autoria**
@@ -1990,9 +2085,10 @@ end $$;
 -- em 6.5.3 e 6.5.4 -- incluidas as duas de financial_payment_allocations (payment_id e
 -- installment_id, cada uma com tres colunas em conkey) -- entao qualquer hit aqui e uma FK
 -- simples entre tabela de negocio e tabela de negocio, ou seja: tenant ainda garantido so por
--- policy. A lista de 16 tabelas replica os arrays da Seção 6: a uniao de owner_ids (0011:591-606),
--- o do backfill (0011:639-643) e o do gate de orfaos (0011:670-674); o array desta propria
--- auditoria nao e um array nomeado -- esta inline nos dois `cls.relname in (...)` abaixo.
+-- policy. A lista de 16 tabelas replica os arrays da Seção 6: a uniao de owner_ids
+-- (0011:602-617), o do backfill (0011:650-654) e o do gate de orfaos (0011:686-690); o array
+-- desta propria auditoria nao e um array nomeado -- esta inline nos dois `cls.relname in (...)`
+-- abaixo.
 do $$
 declare
   v_row record;
@@ -2275,7 +2371,9 @@ com `owner_id` sobrevive ao fim da migration é da **Task 6** (dona do `commit;`
 
 **Files:**
 - Modify: `supabase/migrations/0011_etapa3_teams.sql` (acrescentar Seção 9 e Seção 10)
-- Modify: `supabase/tests/etapa3_teams.sql` (acrescentar casos 13 a 17)
+- Modify: `supabase/tests/etapa3_teams.sql` (acrescentar casos 14 a 18 — a numeração original
+  13-17 subiu uma casa porque o `savepoint t13` do harness é o caso de fechamento do C1, anexado
+  pela Task 4; os blocos abaixo já estão renumerados)
 
 **Interfaces:**
 - Consumes: `team_id uuid not null default public.current_user_team_id()` nas 16 tabelas (Task 4).
@@ -2308,14 +2406,14 @@ versão de `0009` é a vigente):
 | `0008_etapa3_projects.sql` | `create_project`, `update_project`, `set_project_status`, `deliver_project`, `lock_project_task_mutations`, `reorder_project_tasks` |
 | `0009_etapa3_finance.sql` | `update_client`, `create_contract`, `replace_contract_installments`, `adjust_contract`, `cancel_contract`, `record_payment`, `resolve_expense_client_id`, `create_expense_category`, `archive_expense_category`, `create_expense`, `update_expense`, `pay_expense`, `cancel_expense`, `get_financial_summary`, `get_cash_flow`, `get_expense_category_totals` |
 
-- [ ] **Step 1: Escrever os testes RED (casos 13 a 17)**
+- [ ] **Step 1: Escrever os testes RED (casos 14 a 18)**
 
 Acrescentar ao fim de `supabase/tests/etapa3_teams.sql`, antes do `rollback;` final, seguindo o
 padrão de savepoint dos casos 7-12 da Task 4.
 
 ```sql
--- Caso 13: membro 2 edita cliente do membro 1 (update_client é definer e filtrava por owner)
-savepoint t13;
+-- Caso 14: membro 2 edita cliente do membro 1 (update_client é definer e filtrava por owner)
+savepoint t14;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
 do $$
@@ -2332,25 +2430,25 @@ begin
   v_res := public.update_client(v_client, jsonb_build_object('notes', 'Negociado pelo irmão'));
   -- update_client devolve jsonb_build_object('client', …, 'contract', …) (0009:698)
   if (v_res -> 'client' ->> 'notes') is distinct from 'Negociado pelo irmão' then
-    raise exception 'Caso 13 falhou: update_client do membro 2 não persistiu';
+    raise exception 'Caso 14 falhou: update_client do membro 2 não persistiu';
   end if;
   if (select owner_id from public.clients where id = v_client)
      is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
-    raise exception 'Caso 13 falhou: update_client reatribuiu o autor da linha';
+    raise exception 'Caso 14 falhou: update_client reatribuiu o autor da linha';
   end if;
   if (select updated_by from public.clients where id = v_client)
      is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
-    raise exception 'Caso 13 falhou: updated_by não registrou o membro 2';
+    raise exception 'Caso 14 falhou: updated_by não registrou o membro 2';
   end if;
 end $$;
 reset role;
-rollback to savepoint t13;
+rollback to savepoint t14;
 
--- Caso 14: membro 2 grava recebimento no contrato do membro 1 e a view financeira vê o dinheiro.
+-- Caso 15: membro 2 grava recebimento no contrato do membro 1 e a view financeira vê o dinheiro.
 -- Antes do re-key, report_financial_entries fazia
 --   join contracts ct on ct.id = p.contract_id and ct.owner_id = p.owner_id
 -- com INNER JOIN: o recibo do membro 2 simplesmente desaparecia do relatório.
-savepoint t14;
+savepoint t15;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
 do $$
@@ -2375,18 +2473,18 @@ begin
     select 1 from public.report_financial_entries f
     where f.kind = 'receipt' and f.entry_id = (v_payment ->> 'id')::uuid and f.amount = 900
   ) then
-    raise exception 'Caso 14 falhou: recibo de outro autor sumiu do relatório por join em owner_id';
+    raise exception 'Caso 15 falhou: recibo de outro autor sumiu do relatório por join em owner_id';
   end if;
   if (select cd.niche from public.report_client_dimensions cd where cd.client_id = v_client)
      is distinct from 'barbearia' then
-    raise exception 'Caso 14 falhou: dimensions do cliente de autor diferente se perdeu';
+    raise exception 'Caso 15 falhou: dimensions do cliente de autor diferente se perdeu';
   end if;
 end $$;
 reset role;
-rollback to savepoint t14;
+rollback to savepoint t15;
 
--- Caso 15: RPC financeira do membro 2 sobre pai do membro 1 (o cenário que derrubou a linhagem)
-savepoint t15;
+-- Caso 16: RPC financeira do membro 2 sobre pai do membro 1 (o cenário que derrubou a linhagem)
+savepoint t16;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
 do $$
@@ -2410,15 +2508,15 @@ begin
     where f.kind = 'expense' and f.entry_id = (v_expense ->> 'id')::uuid
       and f.contract_id = v_contract and f.category_name = 'Hospedagem'
   ) then
-    raise exception 'Caso 15 falhou: despesa de outro autor não chegou ao consolidado';
+    raise exception 'Caso 16 falhou: despesa de outro autor não chegou ao consolidado';
   end if;
 end $$;
 reset role;
-rollback to savepoint t15;
+rollback to savepoint t16;
 
--- Caso 16: membro 2 cria tarefa no projeto do membro 1. Tasks não têm RPC: o caminho
+-- Caso 17: membro 2 cria tarefa no projeto do membro 1. Tasks não têm RPC: o caminho
 -- é INSERT direto pela RLS + o trigger de statement lock_project_task_mutations (0008:722).
-savepoint t16;
+savepoint t17;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
 do $$
@@ -2437,19 +2535,19 @@ begin
     returning id into v_task;
   if (select team_id from public.project_tasks where id = v_task)
      is distinct from (select team_id from public.projects where id = v_project) then
-    raise exception 'Caso 16 falhou: tarefa nasceu em outra equipe';
+    raise exception 'Caso 17 falhou: tarefa nasceu em outra equipe';
   end if;
   if (select owner_id from public.project_tasks where id = v_task)
      is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
-    raise exception 'Caso 16 falhou: o autor da tarefa não é quem inseriu';
+    raise exception 'Caso 17 falhou: o autor da tarefa não é quem inseriu';
   end if;
   perform public.reorder_project_tasks(v_project, array[v_task]);
 end $$;
 reset role;
-rollback to savepoint t16;
+rollback to savepoint t17;
 
--- Caso 17: usuário autenticado sem equipe recebe a mensagem de equipe inativa, não um erro opaco
-savepoint t17;
+-- Caso 18: usuário autenticado sem equipe recebe a mensagem de equipe inativa, não um erro opaco
+savepoint t18;
 insert into public.auth_users_seed_probe (id) values ('a0000000-0000-4000-8000-000000000009');
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000009', true);
@@ -2457,15 +2555,15 @@ do $$
 begin
   begin
     perform public.create_client(jsonb_build_object('name', 'Cliente sem equipe'));
-    raise exception 'Caso 17 falhou: create_client deveria ter bloqueado sem equipe';
+    raise exception 'Caso 18 falhou: create_client deveria ter bloqueado sem equipe';
   exception when insufficient_privilege then
     if sqlerrm not like 'Equipe não ativa%' then
-      raise exception 'Caso 17 falhou: mensagem inesperada "%"', sqlerrm;
+      raise exception 'Caso 18 falhou: mensagem inesperada "%"', sqlerrm;
     end if;
   end;
 end $$;
 reset role;
-rollback to savepoint t17;
+rollback to savepoint t18;
 ```
 
 O `insert into public.auth_users_seed_probe` reutiliza o mesmo truque dos casos 1-6: o harness da
@@ -2473,14 +2571,19 @@ Task 3 já cria um `auth_users` sintético para os três UUIDs; reutilize essa h
 UUID em vez de inserir em `auth.users` diretamente. Se a Task 3 nomeou a helper de outra forma,
 ajuste este caso para o nome real — o requisito é só existir um usuário sem `team_members`.
 
-- [ ] **Step 2: Rodar o harness e confirmar que os casos 13-17 falham**
+- [ ] **Step 2: Rodar o harness e confirmar que os casos 14-18 falham**
 
 ```bash
-psql "$SUPABASE_DB_URL" -f supabase/tests/etapa3_teams.sql 2>&1 | tail -30
+psql "$SUPABASE_DB_URL" -f supabase/tests/etapa3_teams.sql > .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t5-harness.log 2>&1; echo "harness exit=$?"
+grep -a "ERROR" .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t5-harness.log
 ```
 
-Expected: `ERROR: Caso 13 falhou: update_client do membro 2 não persistiu` (e 14/15/16/17
-fallham na mesma razão). Se o ambiente local não tem PostgreSQL sem Docker, registre a
+Não pipe o `psql` para `tail`: num pipe o `echo "exit=$?"` devolve o código do `tail`, não o do
+`psql`, e as 30 últimas linhas cortam justamente o primeiro erro — que é o único que o caso RED
+precisa mostrar. Redirecione para log e leia com `grep -a`.
+
+Expected: `ERROR: Caso 14 falhou: update_client do membro 2 não persistiu` (e 15/16/17/18
+falham na mesma razão). Se o ambiente local não tem PostgreSQL sem Docker, registre a
 execução como pendente do gate remoto autorizado — como nas Tasks 3 e 4 — mas **não**
 marque a task como verificada.
 
@@ -2607,8 +2710,8 @@ replace`. Só `resolve_expense_client_id` precisa do par novo (item 2 acima).
 `with (security_invoker = true)`. O isolamento dos relatórios sempre veio da RLS, então as
 policies da Task 4 já bastam para a fronteira. O que **quebra** são os 13 joins `x.owner_id =
 y.owner_id` (0010:189, 190, 197, 247, 269, 292, 293, 294, 437, 449, 461, 472, 1109): com dois
-autores na equipe, um `INNER JOIN` desses **descarta dinheiro** (caso 14) e um `LEFT JOIN`
-silencia o cliente (caso 15).
+autores na equipe, um `INNER JOIN` desses **descarta dinheiro** (caso 15) e um `LEFT JOIN`
+silencia o cliente (caso 16).
 
 ```sql
 -- ===========================================================================
@@ -2689,7 +2792,8 @@ git commit -m "feat: reescrever RPCs e relatórios para a fronteira de equipe"
 
 **Files:**
 - Modify: `supabase/migrations/0011_etapa3_teams.sql` (acrescentar Seção 11)
-- Create: `supabase/tests/etapa3_teams.sql` (casos 18 a 22 — acrescentar ao arquivo existente)
+- Create: `supabase/tests/etapa3_teams.sql` (casos 19 a 23 — acrescentar ao arquivo existente; a
+  numeração original 18-22 subiu uma casa com o `t13` da Task 4)
 - Create: `src/lib/duplicate-checks.ts`, `src/lib/duplicate-checks.test.ts`
 
 **Interfaces:**
@@ -3111,11 +3215,11 @@ formulário chama uma única vez com três campos e o `id is distinct from new.i
 equivalente sem um quarto parâmetro. Quem consome descarta `lead_id === leadId` na Task 11 — assim
 editar o próprio telefone continua permitido, exatamente como o trigger permite.
 
-- [ ] **Step 10: Testes SQL (casos 18 a 22)**
+- [ ] **Step 10: Testes SQL (casos 18 a 22 do plano → `t19`–`t23` no harness)**
 
 ```sql
--- Caso 18: membro 2 cadastra o mesmo telefone (com formatacao diferente) do membro 1
-savepoint t18;
+-- Caso 19: membro 2 cadastra o mesmo telefone (com formatacao diferente) do membro 1
+savepoint t19;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
 do $$
@@ -3128,18 +3232,18 @@ begin
   perform public.accept_team_invite(v_invite ->> 'token');
   begin
     insert into public.leads (name, phone) values ('Barbearia Norte Nova', '+55 (21) 98888-0000');
-    raise exception 'Caso 18 falhou: duplicidade de telefone nao foi bloqueada';
+    raise exception 'Caso 19 falhou: duplicidade de telefone nao foi bloqueada';
   exception when unique_violation then
     if sqlerrm not like 'Lead duplicado na equipe: phone%' then
-      raise exception 'Caso 18 falhou: mensagem de conflito inesperada "%"', sqlerrm;
+      raise exception 'Caso 19 falhou: mensagem de conflito inesperada "%"', sqlerrm;
     end if;
   end;
 end $$;
 reset role;
-rollback to savepoint t18;
+rollback to savepoint t19;
 
--- Caso 19: mesmo telefone em EQUIPES diferentes continua permitido (isolamento nao virou global)
-savepoint t19;
+-- Caso 20: mesmo telefone em EQUIPES diferentes continua permitido (isolamento nao virou global)
+savepoint t20;
 insert into public.teams (id, name, founder_user_id)
 values ('c0000000-0000-4000-8000-000000000010', 'Equipe C', 'b0000000-0000-4000-8000-000000000001');
 insert into public.team_members (team_id, user_id, role)
@@ -3151,10 +3255,10 @@ begin
   insert into public.leads (name, phone) values ('Outra Barbearia Norte', '+55 21 98888-0000');
 end $$;
 reset role;
-rollback to savepoint t19;
+rollback to savepoint t20;
 
--- Caso 20: canonical_instagram normaliza @, URL e maiusculas; find_lead_conflict enxerga
-savepoint t20;
+-- Caso 21: canonical_instagram normaliza @, URL e maiusculas; find_lead_conflict enxerga
+savepoint t21;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
 do $$
@@ -3164,21 +3268,21 @@ begin
   insert into public.leads (name, instagram) values ('Studio Pilates', 'https://instagram.com/StudioPilates/');
   if (select instagram_canonical from public.leads
       where name = 'Studio Pilates') is distinct from 'studiopilates' then
-    raise exception 'Caso 20 falhou: canonical_instagram nao normalizou a URL';
+    raise exception 'Caso 21 falhou: canonical_instagram nao normalizou a URL';
   end if;
   v_found := public.find_lead_conflict(null, null, '@studiopilates');
   if jsonb_array_length(v_found) <> 1 then
-    raise exception 'Caso 20 falhou: find_lead_conflict nao encontrou o handle (got %)', v_found;
+    raise exception 'Caso 21 falhou: find_lead_conflict nao encontrou o handle (got %)', v_found;
   end if;
   if v_found -> 0 ->> 'field' <> 'instagram' then
-    raise exception 'Caso 20 falhou: campo reportado errado';
+    raise exception 'Caso 21 falhou: campo reportado errado';
   end if;
 end $$;
 reset role;
-rollback to savepoint t20;
+rollback to savepoint t21;
 
--- Caso 21: CNPJ e categoria de gasto agora colidem por equipe
-savepoint t21;
+-- Caso 22: CNPJ e categoria de gasto agora colidem por equipe
+savepoint t22;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
 do $$
@@ -3197,7 +3301,7 @@ begin
   exception when others then null;
   end;
   if (select count(*) from public.clients where cnpj_digits = v_cnpj) <> 1 then
-    raise exception 'Caso 21 falhou: CNPJ repetido na equipe criou % clientes',
+    raise exception 'Caso 22 falhou: CNPJ repetido na equipe criou % clientes',
       (select count(*) from public.clients where cnpj_digits = v_cnpj);
   end if;
   begin
@@ -3206,14 +3310,14 @@ begin
   end;
   if (select count(*) from public.expense_categories
         where lower(btrim(name)) = 'hospedagem') <> 1 then
-    raise exception 'Caso 21 falhou: categoria repetida na equipe foi aceita';
+    raise exception 'Caso 22 falhou: categoria repetida na equipe foi aceita';
   end if;
 end $$;
 reset role;
-rollback to savepoint t21;
+rollback to savepoint t22;
 
--- Caso 22: editar o proprio lead nao gera falso positivo (spec 11.1)
-savepoint t22;
+-- Caso 23: editar o proprio lead nao gera falso positivo (spec 11.1)
+savepoint t23;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
 do $$
@@ -3228,7 +3332,7 @@ begin
   -- o proprio update se denuncia e a edicao e abortada.
   update public.leads set name = 'Barbearia Norte Ltda' where id = v_lead;
   if (select name from public.leads where id = v_lead) <> 'Barbearia Norte Ltda' then
-    raise exception 'Caso 22 falhou: edicao do proprio lead foi bloqueada';
+    raise exception 'Caso 23 falhou: edicao do proprio lead foi bloqueada';
   end if;
   -- A guarda e por linha, nao por autor: outro membro tambem edita o mesmo registro
   -- sem se denunciar (e nao por isso o conflito deixa de existir para uma outra linha).
@@ -3236,24 +3340,24 @@ begin
   perform public.accept_team_invite(v_invite ->> 'token');
   update public.leads set name = 'Barbearia Norte Ltda ME' where id = v_lead;
   if (select name from public.leads where id = v_lead) <> 'Barbearia Norte Ltda ME' then
-    raise exception 'Caso 22 falhou: membro 2 nao conseguiu editar o lead do membro 1';
+    raise exception 'Caso 23 falhou: membro 2 nao conseguiu editar o lead do membro 1';
   end if;
   begin
     insert into public.leads (name, phone) values ('Clone', '5521988880000');
-    raise exception 'Caso 22 falhou: a guarda por linha abriu espaco para duplicidade real';
+    raise exception 'Caso 23 falhou: a guarda por linha abriu espaco para duplicidade real';
   exception when unique_violation then
     if sqlerrm not like 'Lead duplicado na equipe: phone%' then
-      raise exception 'Caso 22 falhou: mensagem de conflito inesperada "%"', sqlerrm;
+      raise exception 'Caso 23 falhou: mensagem de conflito inesperada "%"', sqlerrm;
     end if;
   end;
 end $$;
 reset role;
-rollback to savepoint t22;
+rollback to savepoint t23;
 ```
 
 Os dois `exception when others then null` são deliberados e não deixam o teste mudo: a asserção que
 importa vem **depois** deles, contando as linhas. Levantar a exceção dentro do bloco interno a faria
-ser capturada pelo próprio handler — por isso nenhum `raise exception 'Caso 21 falhou'` vive dentro
+ser capturada pelo próprio handler — por isso nenhum `raise exception 'Caso 22 falhou'` vive dentro
 dos `begin ... exception` acima.
 
 - [ ] **Step 11: Gate e commit (após autorização)**
@@ -7074,14 +7178,26 @@ projeto `nuzjlizqdldhygsliwwc`, ou `psql "$SUPABASE_DB_URL" -f supabase/migratio
 depois rode o harness inteiro:
 
 ```bash
-psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_teams.sql 2>&1 | tail -40; echo "exit=$?"
+psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_teams.sql > .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t16-harness.log 2>&1; echo "harness exit=$?"
+grep -ac "^savepoint t" supabase/tests/etapa3_teams.sql; grep -ac "^rollback to savepoint t" supabase/tests/etapa3_teams.sql
+grep -a "ERROR\|ROLLBACK" .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t16-harness.log
 ```
 
-Expected: `exit=0`, nenhuma linha com `ERROR:` e a última resposta do psql sendo `ROLLBACK`. O harness
-**não** emite `raise notice` por caso (diferente de `supabase/tests/etapa3_clients.sql`): não trate a
-ausência de mensagens de sucesso como falha. O sinal positivo é o `ON_ERROR_STOP=1` — ele faz o psql parar
-no primeiro erro, então `exit=0` prova que os 24 blocos (`t1`…`t22`, `t4b`, `t6b`) executaram sem que
-nenhum `raise exception 'Caso N falhou'` disparasse. O arquivo termina em `rollback;`, portanto **nenhuma
+Não pipe o `psql` para `tail`: `echo "exit=$?"` logo depois de um pipe imprime o código do `tail`
+(sempre 0), nunca o do `psql`, e as últimas 40 linhas escondem o primeiro `ERROR:` — que é justamente
+o veredito. Redirecione para log, imprima o exit do `psql` e leia o log com `grep -a`.
+
+Expected: `harness exit=0`, nenhuma linha com `ERROR:` e o log terminando com `ROLLBACK`. Os dois
+`grep -c` têm de dar o **mesmo número** (um `savepoint tN` e um `rollback to savepoint tN` por caso).
+O harness **não** emite `raise notice` por caso (diferente de `supabase/tests/etapa3_clients.sql`): não
+trate a ausência de mensagens de sucesso como falha. O sinal positivo é o `ON_ERROR_STOP=1` — ele faz o
+psql parar no primeiro erro, então `exit=0` prova que os 27 blocos (`t1`…`t23`, `t4b`, `t6b`, `t6c`,
+`t6d`) executaram sem que nenhum `raise exception 'Caso N falhou'` disparasse. Se `exit` for diferente
+de zero, o log diz onde: a Regra de leitura do cabeçalho do harness **não** afirma o que um cliente faz
+depois do primeiro `raise` não tratado (ele pode parar ali ou seguir até o `rollback to savepoint` do
+caso, e os casos físicos seguintes podem nunca executar) — **esta sessão é onde esse comportamento fica
+estabelecido e tem de ser registrado no relatório da Task 16**, porque é ele que limita a leitura de
+"t13 verde" e de qualquer outro caso depois do primeiro RED. O arquivo termina em `rollback;`, portanto **nenhuma
 linha do harness pode persistir**: confira no dashboard que `auth.users` não ganhou `membro1@test.ber`.
 Se `psql` não estiver disponível, cole o arquivo no SQL Editor e confirme que o último statement
 executou sem banner de erro; registre no relatório qual dos dois caminhos foi usado (não afirme "psql"
@@ -7097,13 +7213,24 @@ se foi o editor).
 ```bash
 grep -c "security definer" supabase/migrations/0011_etapa3_teams.sql
 grep -c "set search_path = ''" supabase/migrations/0011_etapa3_teams.sql
-grep -n "owner_id = auth.uid()" supabase/migrations/0011_etapa3_teams.sql
+grep -n "owner_id = auth.uid()" supabase/migrations/0011_etapa3_teams.sql | grep -v "^[0-9]*:--"
+grep -n "using (auth.uid()\|with check (auth.uid()" supabase/migrations/0011_etapa3_teams.sql | grep -v "^[0-9]*:--"
 grep -n "placeholder\|TBD" supabase/migrations/0011_etapa3_teams.sql
 ```
 
 Expected: todo `security definer` tem `set search_path = ''` (as duas contagens conferem com a lista de
-funções), nenhuma policy nova usa `owner_id = auth.uid()` em tabela de negócio, e a última busca não
-retorna nada. Registre as contagens no relatório.
+funções), **as duas buscas da fórmula de dono devolvem zero linha**, e a última busca não retorna nada.
+Registre as contagens no relatório.
+
+O sufixo `grep -v "^[0-9]*:--"` não é cosmético: o `0011` **cita** a fórmula antiga em comentários de
+documentação, e sem excluir linhas de comentário o gate é insatisfaçável por construção. No estado deste
+plano após o fix round 2 da Task 4 as ocorrências reais são **3** de `owner_id = auth.uid()`, todas em
+comentário — cabeçalho do arquivo (`0011:9`), escopo das tabelas que ficam fora do swap (`0011:959`) e o
+mapa de continuação contratual do fim do arquivo (`0011:1212`) — mais **2** de
+`with check (auth.uid() = owner_id)`, também em comentário — o preâmbulo de `is_team_member_of`
+(`0011:144`) e a decisão da Seção 7.2 (`0011:998`). Recalcule essas linhas na hora de executar (cada
+edição do arquivo desloca âncoras) e anote no relatório o que sobreviveu à exclusão dos comentários:
+se sobreviver alguma linha, é policy de verdade e o swap está incompleto.
 
 - [ ] **Step 4: Smoke autenticado com duas contas reais (sem Docker)**
 

@@ -391,12 +391,13 @@ reset role;
 rollback to savepoint t6d;
 
 -- ---------------------------------------------------------------------------
--- Casos 7 a 12 (Task 4): team_id, autoria compartilhada e integridade re-keyada.
+-- Casos 7 a 13 (Task 4): team_id, autoria compartilhada e integridade re-keyada.
 -- Ordem de execucao deliberada: primeiro os casos que ficam VERDES com as Secoes
--- 5 a 8.5 desta Task (7, 8, 9, 11); por ultimo os que dependem das RPCs da Task 5
+-- 5 a 8.5 desta Task (7, 8, 9, 11, 13); por ultimo os que dependem das RPCs da Task 5
 -- (10, 12). Um ERRO nao tratado dentro de uma transacao aborta o bloco e todas as
 -- statements seguintes, entao caso vermelho na frente significa o resto da bateria
--- nao executada.
+-- nao executada (leia a Regra de leitura no cabecalho: qual dos dois efeitos vale
+-- depende do cliente e e estabelecido na Task 16).
 -- ---------------------------------------------------------------------------
 
 -- Caso 7: inserção sem equipe ativa é bloqueada
@@ -438,8 +439,17 @@ do $$
 declare v_lead uuid; v_team uuid; v_invite jsonb;
 begin
   v_team := public.create_own_team('Ber Studio');
-  insert into public.leads (name, phone) values ('Barbearia Teste', '5521999990000')
+  -- updated_at entra com carimbo sentinel de proposito. leads_set_updated_at (0002:79) e
+  -- `before update`, entao o insert preserva o valor escrito e o update do caso tem de troca-lo.
+  -- Sem sentinel a assercao seria vacua: now() e o timestamp da transacao e a bateria inteira
+  -- roda dentro de uma unica transacao, entao "antes" e "depois" seriam o mesmo instante.
+  insert into public.leads (name, phone, updated_at)
+    values ('Barbearia Teste', '5521999990000', '2000-01-01T00:00:00+00')
     returning id into v_lead;
+  if (select updated_at from public.leads where id = v_lead)
+     is distinct from '2000-01-01T00:00:00+00'::timestamptz then
+    raise exception 'Caso 8 falhou: updated_at nao veio preenchido no insert';
+  end if;
   if (select team_id from public.leads where id = v_lead) is distinct from v_team then
     raise exception 'Caso 8 falhou: team_id nao preenchido pelo default ou pelo trigger de carimbo (a SQL nao distingue as origens)';
   end if;
@@ -457,6 +467,10 @@ begin
   if (select updated_by from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
     raise exception 'Caso 8 falhou: updated_by nao registra quem editou (default ou trigger de carimbo; a SQL nao distingue as origens)';
+  end if;
+  if (select updated_at from public.leads where id = v_lead)
+     is not distinct from '2000-01-01T00:00:00+00'::timestamptz then
+    raise exception 'Caso 8 falhou: o update nao reescreveu updated_at, ou seja, leads_set_updated_at (0002:79) nao disparou';
   end if;
   if (select owner_id from public.leads where id = v_lead)
      is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
@@ -557,6 +571,13 @@ rollback to savepoint t11;
 -- assercao 1 e o proprio ataque do C1: a policy de insert de 7.2 deixa passar, porque so olha
 -- is_team_member(team_id) da linha nova -- e team_id vem do default/trigger, sempre a equipe do
 -- chamador. Barreira 23503, nao 42501: aceitar 42501 aqui seria falso verde sobre o fix.
+-- Cada handler de 23503 qualifica o constraint_name: o caso prova que a FK que barrou e a
+-- lead_digital_checks_lead_team_fk criada em 6.5.4, nao "uma FK qualquer".
+-- Criterio das assercoes: so ficam as que podem falhar por motivo proprio. Um `if not
+-- v_barrado` logo abaixo de um handler e inalcancavel -- o unico caminho que nao passa pelo
+-- handler e o raise interno, que ja encerra o caso -- e um `if exists` sobre linha que nunca foi
+-- gravada e vacuo pela mesma razao. O que resta sao os dois bloqueios qualificados e o estado
+-- da linha que o controle positivo (insert legitimo) efetivamente grava.
 savepoint t13;
 -- Fixture em uuids literais (mesmo padrao dos teams de t9 e t11, criados no papel dono da
 -- migration): equipe A com o seu lead, equipe B com o seu, e um check legitimo da equipe B para
@@ -578,24 +599,21 @@ set local role authenticated;
 select set_config('request.jwt.claim.sub', 'b0000000-0000-4000-8000-000000000001', true);
 do $$
 declare
-  v_ataque_barrado boolean := false;
-  v_repoint_barrado boolean := false;
+  v_con text;
 begin
-  -- 1) Ataque: membro da equipe B cria check sobre lead da equipe A.
+  -- 1) Ataque: membro da equipe B cria check sobre lead da equipe A. owner_id (default
+  -- auth.uid()) e team_id (default current_user_team_id()) sao os dois do atacante, entao as
+  -- duas clauses da policy de insert de 7.2 sao satisfeitas: quem barra e a FK de 6.5.4.
   begin
     insert into public.lead_digital_checks (lead_id, item)
       values ('d0000000-0000-4000-8000-000000000101', 'instagram');
     raise exception 'Caso 13 falhou: insert cross-team de filho de lead foi aceito (C1 aberto)';
   exception when foreign_key_violation then
-    v_ataque_barrado := true; -- esperado (23503)
+    get stacked diagnostics v_con = constraint_name;
+    if v_con is distinct from 'lead_digital_checks_lead_team_fk' then
+      raise exception 'Caso 13 falhou: o 23503 do ataque veio da FK errada (%)', v_con;
+    end if;
   end;
-  if not v_ataque_barrado then
-    raise exception 'Caso 13 falhou: o insert cross-team nao devolveu 23503';
-  end if;
-  if exists (select 1 from public.lead_digital_checks
-             where lead_id = 'd0000000-0000-4000-8000-000000000101') then
-    raise exception 'Caso 13 falhou: sobrou check gravado sobre o lead da equipe A';
-  end if;
   -- 2) Repoint: mover o check legitimo da equipe B para o lead da equipe A.
   begin
     update public.lead_digital_checks
@@ -603,27 +621,24 @@ begin
      where id = 'd0000000-0000-4000-8000-000000000901';
     raise exception 'Caso 13 falhou: repoint cross-team de filho de lead foi aceito';
   exception when foreign_key_violation then
-    v_repoint_barrado := true; -- esperado (23503)
+    get stacked diagnostics v_con = constraint_name;
+    if v_con is distinct from 'lead_digital_checks_lead_team_fk' then
+      raise exception 'Caso 13 falhou: o 23503 do repoint veio da FK errada (%)', v_con;
+    end if;
   end;
-  if not v_repoint_barrado then
-    raise exception 'Caso 13 falhou: o repoint nao devolveu 23503';
-  end if;
-  if (select lead_id from public.lead_digital_checks
-       where id = 'd0000000-0000-4000-8000-000000000901')
-     is distinct from 'd0000000-0000-4000-8000-000000000201'::uuid then
-    raise exception 'Caso 13 falhou: o check da equipe B trocou de lead apesar da FK';
-  end if;
   -- 3) Controle positivo: o mesmo insert mirando lead da PROPRIA equipe tem de gravar. Se ele
   -- falhar, a FK de 6.5.4 foi escrita errada (team_id no par errado) e a bateria precisa gritar.
   insert into public.lead_digital_checks (lead_id, item)
     values ('d0000000-0000-4000-8000-000000000201', 'instagram');
-  if not exists (
-    select 1 from public.lead_digital_checks
-    where lead_id = 'd0000000-0000-4000-8000-000000000201'
-      and item = 'instagram'
-      and team_id = 'd0000000-0000-4000-8000-000000000020'
-  ) then
-    raise exception 'Caso 13 falhou: o insert legitimo da propria equipe nao gravou';
+  if (select team_id from public.lead_digital_checks
+       where lead_id = 'd0000000-0000-4000-8000-000000000201' and item = 'instagram')
+     is distinct from 'd0000000-0000-4000-8000-000000000020'::uuid then
+    raise exception 'Caso 13 falhou: o controle positivo gravou com team_id de outra equipe';
+  end if;
+  if (select owner_id from public.lead_digital_checks
+       where lead_id = 'd0000000-0000-4000-8000-000000000201' and item = 'instagram')
+     is distinct from 'b0000000-0000-4000-8000-000000000001'::uuid then
+    raise exception 'Caso 13 falhou: o controle positivo gravou com owner_id de outro usuario';
   end if;
 end $$;
 reset role;
@@ -713,8 +728,11 @@ end $$;
 reset role;
 rollback to savepoint t12;
 
--- Casos 14 a 22 (renomear equipe, guards de duplicidade na UI e o resto da bateria)
--- são anexados nas Tasks 5 e 6.
+-- Casos 14 a 23 (renomear equipe, guards de duplicidade na UI e o resto da bateria)
+-- sao anexados nas Tasks 5 e 6. A numeracao comeca no 14 porque o 13 deste arquivo ja esta
+-- ocupado pelo caso de fechamento do C1 acima: os blocos da Task 5 e da Task 6 do plano, que
+-- estao escritos como 13-17 e 18-22, entram aqui como t14..t18 e t19..t23 (renumere tambem os
+-- cabecalhos "-- Caso N" e as mensagens "Caso N falhou" ao colar).
 
 reset role;
 rollback;
