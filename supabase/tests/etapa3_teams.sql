@@ -7,7 +7,9 @@
 --
 -- Com as Seções 5 a 8.5 deste mesmo arquivo aplicadas (Task 4), o isolamento das 16 tabelas de
 -- negocio ja e por team_id: a Seção 7 derruba as 4 policies de leads de 0002_etapa2.sql:74-77 e
--- as outras 29 das tabelas de negocio e as recria sobre public.is_team_member(team_id). Os
+-- as outras 29 das tabelas de negocio e as recria sobre public.is_team_member(team_id); nos seis
+-- ramos de insert a policy exige ainda public.is_team_member_of(team_id, owner_id), o substituto do
+-- `auth.uid() = owner_id` legado (a garantia de que o autor e da equipe da linha). Os
 -- unicos estados alcancaveis desta bateria sao entao (1) 0011 NAO aplicada -- os casos que citam
 -- team_id abortam com "column team_id does not exist" e inutilizam o resto da sessao -- e
 -- (2) 0011 aplicada ate a Seção 8.5 -- t3, t4b, t7, t8, t9, t11 e t13 devem passar; t10 e t12
@@ -55,8 +57,10 @@
 --   t13  GREEN com a Seção 6.5.4 deste arquivo - filho de lead de equipe B apontando para
 --                      lead da equipe A e barrado com 23503 pela FK composta
 --                      (team_id, lead_id) -> leads (team_id, id). A policy de insert de 7.2
---                      NAO barra (so olha is_team_member da propria linha, que e a equipe do
---                      chamador): quem barra e exclusivamente a constraint. Sem a Seção 6.5.4 a
+--                      NAO barra: as duas clausulas dela (is_team_member da propria linha e
+--                      is_team_member_of(team_id, owner_id)) sao satisfeitas quando o atacante
+--                      carimba a propria equipe e se declara autor dela -- quem barra e
+--                      exclusivamente a constraint. Sem a Seção 6.5.4 a
 --                      assercao 1 do caso e exatamente o ataque do C1 da revisao - ela passa a
 --                      falhar com "insert aceito", porque a garantia era a policy
 --                      owns_lead(lead_id) derrubada em 7.1. O caso e escrito **antes** de t10 e

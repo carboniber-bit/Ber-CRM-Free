@@ -137,6 +137,34 @@ $$;
 revoke all on function public.is_team_member(uuid) from public, anon;
 grant execute on function public.is_team_member(uuid) to authenticated;
 
+-- is_team_member_of: a garantia de AUTORIA que a Seção 7.2 exige no INSERT. Motivo de existir:
+-- as 6 policies legadas de insert traziam `with check (auth.uid() = owner_id)` (0002:75, 0002:129,
+-- 0002:211, 0002:239, 0008:61, 0008:66), e o loop de 7.1 derruba todas elas sem repor a formula.
+-- A formula antiga nao pode voltar: `log_lead_status_change` (0002:138-182) e
+-- `log_followup_completion` (0004:75-96) inserem lead_activities com `owner_id = new.owner_id`, ou
+-- seja, o DONO DO PAI, e os dois triggers sao `security invoker` -- o membro B que muda o status do
+-- lead de A grava linha com owner_id = A != auth.uid() = B, e o WCO antigo barraria o audit trail.
+-- A regra que fecha a falsificacao de autoria sem quebrar esses inserts e "o autor tem de ser
+-- membro da equipe da linha". Null em qualquer lado e falso: linha sem equipe ou sem autor nao e
+-- aceita, entao o ramo insert nunca passa por uma clausula vacua.
+create or replace function public.is_team_member_of(p_team_id uuid, p_user_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select p_team_id is not null and p_user_id is not null and exists (
+    select 1
+    from public.team_members as member
+    where member.team_id = p_team_id
+      and member.user_id = p_user_id
+  )
+$$;
+
+revoke all on function public.is_team_member_of(uuid, uuid) from public, anon;
+grant execute on function public.is_team_member_of(uuid, uuid) to authenticated;
+
 drop policy if exists teams_team_select on public.teams;
 create policy teams_team_select on public.teams
   for select to authenticated using (public.is_team_member(id));
@@ -944,6 +972,32 @@ begin
 end $$;
 
 -- 7.2 Recria as policies pelo critério de equipe.
+-- O que esta troca repoe, e o que ela deliberadamente nao repoe:
+--   * PERTENCA + AUTORIA no insert. Cada ramo de insert passa a exigir
+--     `is_team_member(team_id) and is_team_member_of(team_id, owner_id)`. A primeira clausula e o
+--     criterio de equipe; a segunda e o substituto do `with check (auth.uid() = owner_id)` legado
+--     (0002:75, 129, 211, 239; 0008:61, 66) que 7.1 derruba. Nao e a mesma formula, e nao pode ser:
+--     os triggers de audit trail escrevem com o owner_id do pai (ver o comentario da funcao
+--     is_team_member_of na Seção 3). Sem a segunda clausula, um membro forjaria o autor de
+--     qualquer linha da propria equipe -- e autor e o dado que a UI de autoria exibe.
+--   * O ramo UPDATE NAO recebe a clausula, de decisao, e nao por esquecimento:
+--     `guard_team_immutable` (Seção 8) ja impede alterar owner_id
+--     (`new.owner_id is distinct from old.owner_id`), entao num UPDATE o valor testado e sempre o
+--     da propria linha -- ou ele ja passou pelo WCO de insert, ou veio do backfill da Seção 6, que
+--     carimba `team_id = m.team_id where m.user_id = row.owner_id`, o que faz "autor e da equipe da
+--     linha" valer por construcao para todo dado legado. Somar a clausula ao update custaria um
+--     lookup em team_members por UPDATE sem barrar nada de novo, e passaria a impedir a edicao de
+--     linhas cujo autor saiu da equipe (as Tasks 5/6 tratam remocao de membro). Terceiro motivo,
+--     de evidence: o caso t9 do harness ataca exatamente esse update
+--     (`set owner_id = <outro membro>` esperado em 42501) e atribui a rejeicao ao GUARD; com a
+--     clausula no update, o mesmo 42501 passaria a poder vir das duas fontes e o caso deixaria de
+--     provar o objeto que afirma provar. O ponto unico de entrada e o insert: quem entra, entra com
+--     autor da equipe; quem edita, nao troca de autor.
+--   * Nada disso vale para o DONO DA MESA: RLS nao se aplica ao owner da tabela, entao os RPCs
+--     `security definer` (que escrevem com o dono do pai) e o `set local role postgres` do harness
+--     continuam gravando owner_id literal. E por isso a garantia entrou na policy, nao num trigger
+--     `before insert` -- trigger de usuario dispara ate para o postgres e quebraria a bateria
+--     inteira, que cria fixture com autoridades fora de qualquer equipe criada por RPC.
 -- A matriz de operacoes espelha os grants fisicos de cada tabela (leads e as tres tabelas
 -- filhas de lead + project_tasks tem select/insert/update/delete; project_revisions tem
 -- grant select, insert, update em 0008:58 e por isso nao ganha delete; as outras dez sao
@@ -986,7 +1040,7 @@ begin
         'drop policy if exists %I on public.%I', v_row.tbl || '_team_insert', v_row.tbl);
       execute format(
         'create policy %I on public.%I for insert to authenticated '
-        'with check (public.is_team_member(team_id))',
+        'with check (public.is_team_member(team_id) and public.is_team_member_of(team_id, owner_id))',
         v_row.tbl || '_team_insert', v_row.tbl);
     end if;
     if pg_catalog.position('update' in v_row.ops) > 0 then
@@ -1020,7 +1074,10 @@ end $$;
 -- (grant em 0002:101) sem nenhuma politica dependendo dela.
 -- O substituto estrutural daquela garantia e a FK composta de 6.5.4: sem ela o revoke deixaria
 -- as tres tabelas filhas de lead sem nada impedindo filho de equipe A apontar para lead de
--- equipe B (a policy nova so olha is_team_member(team_id) da propria linha). Ver t13 do harness.
+-- equipe B. A clausula de autoria que a policy de insert ganhou em 7.2
+-- (is_team_member_of(team_id, owner_id)) nao cobre este buraco: ela compara o autor com a equipe da
+-- PROPRIA linha, nunca com a equipe do pai, entao o atacante que carimba a equipe e se declara
+-- autor dela passa nas duas clausulas e e barrou pela constraint. Ver t13 do harness.
 revoke all on function public.owns_lead(uuid) from public, anon, authenticated;
 
 -- ===========================================================================
