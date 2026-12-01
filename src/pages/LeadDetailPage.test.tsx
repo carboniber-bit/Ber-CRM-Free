@@ -130,10 +130,9 @@ describe('LeadDetailPage links externos', () => {
     }))
     renderPage()
 
-    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
-    expect(screen.getByText('Bernardo')).toBeTruthy()
-    expect(screen.getByText('Última alteração por')).toBeTruthy()
-    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+    const criado = await screen.findByText('Cadastrado por')
+    expect(criado.parentElement?.lastElementChild?.textContent).toBe('Bernardo')
+    expect(screen.getByText('Última alteração por').parentElement?.lastElementChild?.textContent).toBe('irmao@ber.dev')
   })
 
   it('usa o rótulo genérico quando o autor saiu da equipe', async () => {
@@ -143,9 +142,9 @@ describe('LeadDetailPage links externos', () => {
     }))
     renderPage()
 
-    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
-    expect(screen.getByText('Autor anterior')).toBeTruthy()
-    expect(screen.getByText('Última alteração por')).toBeTruthy()
+    const saiu = await screen.findByText('Cadastrado por')
+    expect(saiu.parentElement?.lastElementChild?.textContent).toBe('Autor anterior')
+    expect(screen.getByText('Última alteração por').parentElement?.lastElementChild?.textContent).toBe('—')
   })
 
   it('não diz que houve alteração quando quem alterou é quem cadastrou', async () => {
