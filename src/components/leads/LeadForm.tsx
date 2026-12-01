@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle } from 'lucide-react'
+import { AlertTriangle, UsersRound } from 'lucide-react'
 import { createLead, findDuplicateCandidates, updateLead } from '../../services/leadService'
+import { findLeadConflict } from '../../services/teamService'
 import { getSettings } from '../../services/settingsService'
+import { DUPLICATE_FIELD_LABELS } from '../../lib/duplicate-checks'
+import { UNKNOWN_AUTHOR_LABEL } from '../../lib/teams'
+import type { LeadConflict } from '../../types/team'
 import {
   emptyLeadDraft,
   LEAD_STATUSES,
@@ -36,6 +40,8 @@ interface LeadFormProps {
   onCancel: () => void
 }
 
+const CONFLICT_DEBOUNCE_MS = 400
+
 const sectionTitle = 'font-display text-sm font-semibold text-ink'
 
 export function LeadForm({ initial, leadId, financialFieldsLocked = false, onSaved, onCancel }: LeadFormProps) {
@@ -46,6 +52,8 @@ export function LeadForm({ initial, leadId, financialFieldsLocked = false, onSav
   const [saveError, setSaveError] = useState<string | null>(null)
   const [duplicates, setDuplicates] = useState<Lead[]>([])
   const [duplicateLookupFailed, setDuplicateLookupFailed] = useState(false)
+  const [conflicts, setConflicts] = useState<LeadConflict[]>([])
+  const conflictSeqRef = useRef(0)
   const [prices, setPrices] = useState<ServicePrices | null>(null)
   const mountedRef = useRef(true)
   const requestRef = useRef(0)
@@ -67,6 +75,33 @@ export function LeadForm({ initial, leadId, financialFieldsLocked = false, onSav
     )
     return () => { active = false }
   }, [])
+
+  useEffect(() => {
+    const phone = draft.phone?.trim() ?? ''
+    const email = draft.email?.trim() ?? ''
+    const instagram = draft.instagram?.trim() ?? ''
+    if (!phone && !email && !instagram) {
+      conflictSeqRef.current += 1
+      setConflicts([])
+      return
+    }
+    const request = ++conflictSeqRef.current
+    const timer = window.setTimeout(() => {
+      void findLeadConflict({ phone, email, instagram }).then(
+        (rows) => {
+          if (!mountedRef.current || request !== conflictSeqRef.current) return
+          // O RPC não recebe o id do lead em edição (Task 6); descartar o próprio registro aqui.
+          setConflicts(rows.filter((row) => row.lead_id !== leadId))
+        },
+        () => {
+          if (!mountedRef.current || request !== conflictSeqRef.current) return
+          // A pré-checagem é informativa: o bloqueio real é o trigger, cujo erro já é traduzido.
+          setConflicts([])
+        },
+      )
+    }, CONFLICT_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [draft.phone, draft.email, draft.instagram, leadId])
 
   const set = <K extends keyof LeadWrite,>(key: K, value: LeadWrite[K]) => {
     setDraft((current) => ({ ...current, [key]: value }))
@@ -236,6 +271,28 @@ export function LeadForm({ initial, leadId, financialFieldsLocked = false, onSav
         </div>
         <Textarea disabled={busy} label="Observações" value={draft.notes ?? ''} onChange={setText('notes')} />
       </section>
+
+      {conflicts.length > 0 && (
+        <div className="rounded-xl border border-pink/40 bg-pink/5 p-4" role="alert">
+          <div className="flex items-center gap-2 text-sm font-medium text-pink">
+            <UsersRound className="h-4 w-4" /> Este contato já está na equipe
+          </div>
+          <p className="mt-1 text-xs text-muted">
+            Um telefone, e-mail ou Instagram idêntico já foi cadastrado por outra pessoa da equipe. O
+            cadastro será bloqueado — edite o registro existente:
+          </p>
+          <ul className="mt-2 flex flex-col gap-1">
+            {conflicts.map((conflict) => (
+              <li key={`${conflict.field}-${conflict.lead_id}`}>
+                <Link to={`/leads/${conflict.lead_id}`} className="text-sm text-accent hover:underline">
+                  {conflict.lead_name} · {DUPLICATE_FIELD_LABELS[conflict.field]} ·{' '}
+                  {conflict.owner_name ?? UNKNOWN_AUTHOR_LABEL}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {duplicateLookupFailed && (
         <div className="rounded-xl border border-danger/40 bg-danger/5 p-4" role="alert">

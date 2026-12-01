@@ -1,4 +1,5 @@
 import { requireSupabase, throwDbError } from '../lib/db'
+import { duplicateErrorMessage, parseDuplicateError } from '../lib/duplicate-checks'
 import { computeOpportunity } from '../lib/opportunity'
 import { localDayBoundary, onlyDigits } from '../lib/format'
 import { normalizePhoneForComparison } from '../lib/whatsapp'
@@ -24,6 +25,15 @@ function normalizeDraft(draft: LeadWrite): LeadWrite {
   }
   cleaned.name = cleaned.name.trim()
   return cleaned
+}
+
+// Só createLead e updateLead podem violar o trigger de unicidade por equipe (0011);
+// nos demais caminhos a tradução genérica de throwDbError continua correta.
+function throwLeadError(error: { message: string } | null): void {
+  if (!error) return
+  const duplicate = parseDuplicateError(error.message)
+  if (duplicate) throw new Error(duplicateErrorMessage(duplicate))
+  throwDbError(error)
 }
 
 function withOpportunity(draft: LeadWrite) {
@@ -143,7 +153,7 @@ export async function getLead(id: string): Promise<Lead> {
 export async function createLead(draft: LeadWrite): Promise<Lead> {
   const client = requireSupabase()
   const { data, error } = await client.from('leads').insert(withOpportunity(draft)).select().single()
-  throwDbError(error)
+  throwLeadError(error)
   return data as Lead
 }
 
@@ -158,7 +168,7 @@ export async function updateLead(id: string, draft: LeadWrite): Promise<Lead> {
     .eq('id', id)
     .select()
     .single()
-  throwDbError(error)
+  throwLeadError(error)
   return data as Lead
 }
 

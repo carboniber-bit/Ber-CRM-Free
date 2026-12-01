@@ -3,14 +3,17 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptyLeadDraft, type Lead, type LeadWrite } from '../../types/lead'
+import type { LeadConflict } from '../../types/team'
 
-const { createLead, updateLead, findDuplicateCandidates, getSettings } = vi.hoisted(() => ({
+const { createLead, updateLead, findDuplicateCandidates, findLeadConflict, getSettings } = vi.hoisted(() => ({
   createLead: vi.fn(),
   updateLead: vi.fn(),
   findDuplicateCandidates: vi.fn(),
+  findLeadConflict: vi.fn(),
   getSettings: vi.fn(),
 }))
 vi.mock('../../services/leadService', () => ({ createLead, updateLead, findDuplicateCandidates }))
+vi.mock('../../services/teamService', () => ({ findLeadConflict }))
 vi.mock('../../services/settingsService', () => ({ getSettings }))
 
 import { LeadForm } from './LeadForm'
@@ -60,6 +63,7 @@ beforeEach(() => {
   createLead.mockReset()
   updateLead.mockReset().mockResolvedValue(lead)
   findDuplicateCandidates.mockReset().mockResolvedValue([])
+  findLeadConflict.mockReset().mockResolvedValue([])
   getSettings.mockReset().mockResolvedValue({
     owner_id: 'owner-1',
     service_prices: { site: 0, landing: 0, cardapio: 0, catalogo: 0, outros: 0 },
@@ -182,6 +186,89 @@ describe('LeadForm', () => {
       await pending.promise
     })
 
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  it('avisa que o contato já pertence à equipe enquanto o usuário digita', async () => {
+    const conflict: LeadConflict = {
+      field: 'phone',
+      lead_id: 'lead-9',
+      lead_name: 'Barbearia Norte',
+      status: 'novo',
+      owner_id: 'uu-2',
+      owner_name: 'Carlos',
+    }
+    findLeadConflict.mockResolvedValue([conflict])
+    renderForm()
+
+    fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11 99999-0000' } })
+
+    const link = await screen.findByRole('link', { name: /Barbearia Norte/ })
+    expect(link.getAttribute('href')).toBe('/leads/lead-9')
+    expect(screen.getByText(/Este contato já está na equipe/)).toBeTruthy()
+    expect(link.textContent).toContain('Carlos')
+    expect(link.textContent).toContain('Telefone ou WhatsApp')
+  })
+
+  it('descarta a resposta de uma consulta mais antiga', async () => {
+    const stale = deferred<LeadConflict[]>()
+    const current = deferred<LeadConflict[]>()
+    findLeadConflict.mockReturnValueOnce(stale.promise).mockReturnValueOnce(current.promise)
+    renderForm()
+
+    fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990000' } })
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1))
+    fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990001' } })
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(2))
+
+    await act(async () => {
+      current.resolve([])
+      await current.promise
+    })
+    await act(async () => {
+      stale.resolve([{
+        field: 'phone', lead_id: 'lead-9', lead_name: 'Barbearia Norte',
+        status: 'novo', owner_id: 'uu-2', owner_name: 'Carlos',
+      }])
+      await stale.promise
+    })
+
+    expect(screen.queryByText(/Este contato já está na equipe/)).toBeNull()
+    expect(findLeadConflict).toHaveBeenLastCalledWith({
+      phone: '11999990001', email: '', instagram: '',
+    })
+  })
+
+  it('ignora o conflito que é o próprio lead em edição', async () => {
+    const pending = deferred<LeadConflict[]>()
+    findLeadConflict.mockReturnValue(pending.promise)
+    renderForm({ leadId: lead.id })
+
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ber@exemplo.com' } })
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1))
+
+    await act(async () => {
+      pending.resolve([{
+        field: 'email', lead_id: lead.id, lead_name: lead.name,
+        status: 'novo', owner_id: 'uu-1', owner_name: 'Bernardo',
+      }])
+      await pending.promise
+    })
+
+    expect(screen.queryByText(/Este contato já está na equipe/)).toBeNull()
+  })
+
+  it('mostra a mensagem do banco quando o cadastro é bloqueado', async () => {
+    createLead.mockRejectedValue(new Error(
+      'Já existe um lead com este Instagram: "Studio Pilates" (cadastrado por Ana). ' +
+        'Edite o registro existente em vez de criar um novo.',
+    ))
+    const { onSaved } = renderForm()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cadastrar lead' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Studio Pilates')
     expect(onSaved).not.toHaveBeenCalled()
   })
 })

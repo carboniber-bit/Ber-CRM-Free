@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { requireSupabase } from '../lib/db'
 import { emptyLeadDraft, NICHES, NICHE_LABELS, type Lead } from '../types/lead'
-import { findDuplicateCandidates, listLeads, updateLead } from './leadService'
+import { createLead, findDuplicateCandidates, listLeads, updateLead } from './leadService'
 
 vi.mock('../lib/db', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/db')>()
@@ -82,6 +82,11 @@ class FakeQuery implements PromiseLike<QueryResult> {
   }
 
   update(values: Record<string, unknown>): this {
+    this.client.updates.push(values)
+    return this
+  }
+
+  insert(values: Record<string, unknown>): this {
     this.client.updates.push(values)
     return this
   }
@@ -481,5 +486,30 @@ describe('findDuplicateCandidates', () => {
 
     await expect(findDuplicateCandidates({ ...noIdentifiers, phone: '(11) 98888-7777' }))
       .rejects.toThrow('Sem permissão no banco. Verifique se a migration foi executada (grants/RLS).')
+  })
+})
+
+describe('duplicidade de equipe no save', () => {
+  it('traduz a mensagem do trigger em aviso acionável com autor', async () => {
+    client = new FakeSupabase([])
+    client.error = {
+      message: 'Lead duplicado na equipe: phone já cadastrado como "Barbearia Norte" por Carlos.',
+    }
+    vi.mocked(requireSupabase).mockReturnValue(client as unknown as SupabaseClient)
+
+    await expect(createLead({ ...emptyLeadDraft(), name: 'Barbearia Norte' })).rejects.toThrow(
+      'Já existe um lead com este Telefone ou WhatsApp: "Barbearia Norte" (cadastrado por Carlos). ' +
+        'Edite o registro existente em vez de criar um novo.',
+    )
+  })
+
+  it('mantém a tradução genérica para erros que não são duplicidade', async () => {
+    client = new FakeSupabase([])
+    client.error = { message: 'permission denied for table leads' }
+    vi.mocked(requireSupabase).mockReturnValue(client as unknown as SupabaseClient)
+
+    await expect(updateLead('lead-1', { ...emptyLeadDraft(), name: 'Barbearia Norte' })).rejects.toThrow(
+      'Sem permissão no banco. Verifique se a migration foi executada (grants/RLS).',
+    )
   })
 })
