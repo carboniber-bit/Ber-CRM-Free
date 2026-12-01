@@ -14,7 +14,7 @@ import { Textarea } from '../components/ui/Textarea'
 
 export function SettingsPage() {
   const { user } = useAuth()
-  const { team, members } = useTeamContext()
+  const { team, members, loading: teamLoading, error: teamError } = useTeamContext()
   const { toast } = useToast()
   const [fullName, setFullName] = useState('')
   const [prices, setPrices] = useState<ServicePrices>({ ...DEFAULT_SETTINGS.service_prices })
@@ -100,7 +100,8 @@ export function SettingsPage() {
           <>
             <p className="text-sm text-ink">{team.name}</p>
             <p className="mt-1 text-xs text-muted">
-              {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'} compartilham estes cadastros:
+              {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'}
+              {' '}{members.length === 1 ? 'compartilha' : 'compartilham'} estes cadastros:
               {' '}{members.map((member) => member.full_name ?? member.email ?? 'sem nome').join(', ')}.
             </p>
             <Link
@@ -111,6 +112,8 @@ export function SettingsPage() {
               Gerenciar equipe
             </Link>
           </>
+        ) : teamLoading || teamError ? (
+          <p className="text-sm text-muted">Ainda não foi possível confirmar a equipe desta conta.</p>
         ) : (
           <p className="text-sm text-muted">
             Sua conta ainda não tem equipe.{' '}

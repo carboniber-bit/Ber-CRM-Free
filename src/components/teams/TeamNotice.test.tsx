@@ -32,6 +32,8 @@ describe('TeamNotice', () => {
     renderNotice()
     const notice = screen.getByRole('status')
     expect(notice.textContent).toContain('ainda não pertence a uma equipe')
+    expect(notice.textContent).toContain('Crie uma equipe ou aceite um convite')
+    expect(notice.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
     expect(notice.querySelector('a')?.getAttribute('href')).toBe('/equipe')
   })
 

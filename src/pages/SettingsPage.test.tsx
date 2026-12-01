@@ -265,6 +265,7 @@ describe('SettingsPage carregamento e perfil', () => {
 
   it('resume a equipe atual com os membros e leva para a página de equipe', async () => {
     await renderLoaded(teamValue)
+    expect(screen.getByRole('heading', { name: 'Equipe' })).toBeTruthy()
     expect(screen.getByText('Ber Studio')).toBeTruthy()
     expect(screen.getByText(/2 pessoas compartilham estes cadastros/)).toBeTruthy()
     expect(screen.getByText(/Ana, bruno@exemplo\.com/)).toBeTruthy()
@@ -275,6 +276,37 @@ describe('SettingsPage carregamento e perfil', () => {
     await renderLoaded()
     expect(screen.getByText(/Sua conta ainda não tem equipe/)).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Criar equipe' }).getAttribute('href')).toBe('/equipe')
+  })
+
+  it('não afirma que a conta não tem equipe enquanto a equipe carrega', async () => {
+    await renderLoaded({ ...noTeamValue, loading: true })
+    expect(screen.queryByText(/Sua conta ainda não tem equipe/)).toBeNull()
+    expect(screen.getByText(/Ainda não foi possível confirmar a equipe/)).toBeTruthy()
+  })
+
+  it('não afirma que a conta não tem equipe quando a carga da equipe falhou', async () => {
+    await renderLoaded({ ...noTeamValue, error: 'Não foi possível concluir a operação. Tente novamente.' })
+    expect(screen.queryByText(/Sua conta ainda não tem equipe/)).toBeNull()
+    expect(screen.getByText(/Ainda não foi possível confirmar a equipe/)).toBeTruthy()
+  })
+
+  it('usa o singular quando a equipe tem uma pessoa', async () => {
+    await renderLoaded({
+      ...teamValue,
+      members: [teamValue.members[0]],
+      snapshot: { ...teamValue.snapshot!, members: [teamValue.members[0]] },
+    })
+    expect(screen.getByText(/1 pessoa compartilha estes cadastros/)).toBeTruthy()
+  })
+
+  it('usa o fallback "sem nome" quando o membro não tem nome nem e-mail', async () => {
+    const anonimo = { ...teamValue.members[1], email: null }
+    await renderLoaded({
+      ...teamValue,
+      members: [teamValue.members[0], anonimo],
+      snapshot: { ...teamValue.snapshot!, members: [teamValue.members[0], anonimo] },
+    })
+    expect(screen.getByText(/sem nome/).textContent).toContain('sem nome')
   })
 })
 
