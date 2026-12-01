@@ -8455,6 +8455,9 @@ ser por usuário e passou a ser por equipe:
   no cadastro, e o formulário diz quem já cadastrou. O CSV de importação mantém o bloqueio sem duplicar.
 - Autor desconhecido (registro anterior à equipe ou pessoa que saiu) aparece como **Autor anterior**; no CSV
   de exportação a célula fica vazia.
+- Numa conta **sem equipe ativa** a lista de leads não mostra a coluna **Cadastrado por** nem o filtro por
+  autor, enquanto o CSV continua exportando `criado_por` (vazio). É comportamento aceito desta versão: a
+  coluna depende do roster da equipe para traduzir o autor em nome.
 - Os dados existentes foram movidos para a equipe do titular da conta. `updated_by` fica nulo nos registros
   anteriores à equipe — ausência de edição registrada, não ausência de autor.
 ```
