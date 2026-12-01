@@ -4605,7 +4605,7 @@ export function TeamPage() {
       <div>
         <h1 className="font-display text-xl font-bold text-ink">Equipe</h1>
         <p className="mt-1 text-sm text-muted">
-          {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'} compartilham os mesmos cadastros.
+          {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'} {members.length === 1 ? 'compartilha' : 'compartilham'} os mesmos cadastros.
         </p>
       </div>
 
@@ -4741,7 +4741,8 @@ Notas de decisão:
 - [ ] **Step 4: Rodar e confirmar GREEN**
 
 Run: `npm test src/pages/TeamPage.test.tsx`
-Expected: PASS — 11 testes.
+Expected: PASS — 14 testes (os 11 desta task, mais os 3 que a `task-8-fix2-brief.md` acrescentou: 2 do
+portão `loading && !team` (N-5) e 1 do singular em `:179` (N-6)).
 
 - [ ] **Step 5: Registrar rota e item de navegação**
 
@@ -5049,10 +5050,36 @@ Caso novo, dentro de `describe('SettingsPage carregamento e perfil', …)`:
   })
 ```
 
+Os dois casos abaixo são o que a revisão da task exigiu depois (`task-9-rev1.md`, I-1): sem eles o card
+afirma "não tem equipe" exatamente no estado em que toda conta está enquanto a `0011` não é aplicada —
+falha de leitura e conta-sem-equipe publicam o mesmo `team === null`, e só `error`/`loading` os distingue.
+
+```tsx
+  it('não afirma que a conta não tem equipe enquanto a equipe carrega', async () => {
+    await renderLoaded({ ...noTeamValue, loading: true })
+    expect(screen.queryByText(/Sua conta ainda não tem equipe/)).toBeNull()
+    expect(screen.getByText(/Ainda não foi possível confirmar a equipe/)).toBeTruthy()
+  })
+
+  it('não afirma que a conta não tem equipe quando a carga da equipe falhou', async () => {
+    await renderLoaded({ ...noTeamValue, error: 'Não foi possível concluir a operação. Tente novamente.' })
+    expect(screen.queryByText(/Sua conta ainda não tem equipe/)).toBeNull()
+    expect(screen.getByText(/Ainda não foi possível confirmar a equipe/)).toBeTruthy()
+  })
+```
+
+E três asserções que a revisão pinou no caso de resumo (elas não criam caso novo, criam poder de morte):
+o heading `screen.getByRole('heading', { name: 'Equipe' })` (o `Card` renderiza o título como `<h2>`,
+`src/components/ui/Card.tsx:19`), um caso de **um** membro asertando `/1 pessoa compartilha estes cadastros/`
+(o plural fixo em `:103` era agramatical no singular — medido em `t9fix1-*`), e a queda para `'sem nome'`
+com um membro sem `full_name` **e** sem `email` (`src/types/team.ts:15` admite `email: string | null`).
+
 - [ ] **Step 7: Rodar e confirmar a falha**
 
 Run: `npm test src/pages/SettingsPage.test.tsx`
-Expected: FAIL nos dois casos novos — `Unable to find an element with the text: Ber Studio` e `Unable to find an element with the text: /Sua conta ainda não tem equipe/`. Os 12 casos anteriores continuam passando.
+Expected: FAIL nos quatro casos novos — `Unable to find an element with the text: Ber Studio`,
+`Unable to find an element with the text: /Sua conta ainda não tem equipe/` e os dois
+`expected <p…>Sua conta ainda não tem equipe…</p> to be null`. Os 12 casos anteriores continuam passando.
 
 - [ ] **Step 8: Implementar o card**
 
@@ -5063,14 +5090,15 @@ import { Link } from 'react-router-dom'
 import { Save, UsersRound } from 'lucide-react'
 import { useTeamContext } from '../hooks/useTeamContext'
 // ...
-  const { team, members } = useTeamContext()
+  const { team, members, loading: teamLoading, error: teamError } = useTeamContext()
 // ...
       <Card title="Equipe" dot="pink">
         {team ? (
           <>
             <p className="text-sm text-ink">{team.name}</p>
             <p className="mt-1 text-xs text-muted">
-              {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'} compartilham estes cadastros:
+              {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'}
+              {' '}{members.length === 1 ? 'compartilha' : 'compartilham'} estes cadastros:
               {' '}{members.map((member) => member.full_name ?? member.email ?? 'sem nome').join(', ')}.
             </p>
             <Link
@@ -5081,6 +5109,8 @@ import { useTeamContext } from '../hooks/useTeamContext'
               Gerenciar equipe
             </Link>
           </>
+        ) : teamLoading || teamError ? (
+          <p className="text-sm text-muted">Ainda não foi possível confirmar a equipe desta conta.</p>
         ) : (
           <p className="text-sm text-muted">
             Sua conta ainda não tem equipe.{' '}
@@ -5093,10 +5123,13 @@ import { useTeamContext } from '../hooks/useTeamContext'
       </Card>
 ```
 
+Não pôr `role="status"` no ramo neutro: o banner site-wide da mesma task já é a região viva, e dois
+`role="status"` por tela é ruído para leitor de tela.
+
 - [ ] **Step 9: Rodar e confirmar GREEN**
 
 Run: `npm test src/pages/SettingsPage.test.tsx`
-Expected: PASS — os 12 casos atuais mais os 2 novos (14 no arquivo).
+Expected: PASS — os 12 casos atuais mais os 4 novos (18 no arquivo).
 
 - [ ] **Step 10: Gate da task**
 
