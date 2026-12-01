@@ -3044,9 +3044,11 @@ o fechado, não um piso — a aritmética está no inventário acima:
   mortas de `update_client`.
 - `0` em `owner_id = v_owner`: qualquer resíduo é predicado de isolamento antigo vivo.
 - `25` = 23 mensagens `Equipe não ativa` lançadas de fato (18 do sed + 5 à mão) + 2 citações em
-  comentário (`0011:553` e `0011:1276`). As RPCs de equipe da Seção 5 usam outra mensagem.
+  comentário (`0011:552` e `0011:1285`). As RPCs de equipe da Seção 5 usam outra mensagem.
 - `21` = os 21 `v_team::text`; nada em 9.1/10 usa `hashtextextended`.
-- `50` = 12 funções das Seções 1-8.5 + 26 da Seção 9 + 3 da Seção 9.1 + 9 da Seção 10. As 5 views da
+- `50` = 12 funções das Seções 1-8.5 + 26 da Seção 9 + 3 da Seção 9.1 + 9 da Seção 10. É o total ao fim
+  desta task: a Seção 11 da Task 6 acrescenta `canonical_email`, `canonical_instagram`,
+  `team_author_label`, `block_lead_duplicate` e `find_lead_conflict`, e leva o arquivo a 55. As 5 views da
   Seção 10 não contam (são `create or replace view`).
 - `0` igualdade de autor entre aliases e `0` `p_owner`: resíduo puro. O `1` de
   `owner_id = (old|new)\.owner_id` é a linha `0011:147`, que é prosa sobre o audit trail legado — se
@@ -7698,9 +7700,15 @@ Relatório do WP4, no mesmo formato usado nos WPs anteriores, contendo no mínim
 ponto de backup; as contagens do Step 3; o resultado caso a caso do Step 2; o smoke do Step 4 com
 passou/falhou/pendente; o filtro de autor agregado de Relatórios que ficou **adiado** de propósito (as 8
 funções de agregação têm ~1.450 linhas de corpo e `create or replace` não muda lista de argumentos —
-doc `0010:393-1836`); as 16 igualdades de autor entre aliases re-keyed pelas Seções 9, 9.1 e 10 (13 de
-`0010` na Seção 10, `0009:1486` na Seção 9, `0008:135`/`0008:136` na Seção 9.1; as duas últimas contam
-uma vez cada porque `0008:136` casa tanto na regra de join quanto na de trigger); `team_author_label` existir
+doc `0010:393-1836`); as **15** igualdades de autor entre aliases re-keyed pelas Seções 9, 9.1 e 10 (13 de
+`0010` na Seção 10, `0009:1486` na Seção 9, `0008:135` na Seção 9.1) mais as **5** igualdades
+`owner_id = old.owner_id` / `owner_id = new.owner_id` — `0008:136` pertence só ao segundo balde, porque é
+predicado `where` contra `old`/`new` e não join entre aliases, embora o regex de alias o conte; os **8**
+joins de autoria re-keyed na Seção 10 que o harness **não** asserta precisam ser exercitados na sessão
+remota com duas contas da mesma equipe e autores distintos, e são eles: 4 em `get_report_prospecting`
+(`0011:3855`, `3867`, `3879`, `3890`), 1 em `get_report_financial` (`0011:4503`, o join de alocação de
+`financial_payment_allocations`) e 3 em `enforce_contract_project_allocation` (dos 8 joins entre
+`0011:3575` e `0011:3678`, só 5 caem nos caminhos que os casos hoje percorrem); `team_author_label` existir
 porque `profiles` permanece pessoal; a escolha do rótulo "Cadastrado por" (colisão com `responsible_name`) e
 o custo de harness (~40 pontos de `render`); e os arquivos de documentação que **não** existem no
 repositório (`docs/supabase-schema.md`, `docs/TEST-PLAN.md`) — por isso a documentação foi para o README.
