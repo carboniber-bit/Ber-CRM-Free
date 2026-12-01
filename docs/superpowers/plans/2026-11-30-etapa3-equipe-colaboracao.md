@@ -1258,8 +1258,9 @@ token serializa duas abas no *mesmo* convite, e nada mais. Duas abas da mesma co
 e a segunda morre no índice único `team_members_one_team_idx` com 23505 cru, que nenhum mapper de `src/`
 conhece. O lock por usuário fecha isso no mesmo namespace usado por `create_own_team` acima
 (`:create_team`/`:accept`). Medido na migration: token lock `0011:491-493`, nota `0011:494`, usuário lock
-`0011:495-497`; o lock de `create_own_team` está em `0011:215-217` (a nota de `0011:494` cita
-"210-212", que são os guards de sessão e de nome — referência deficiente, corrigida aqui).
+`0011:495-497`; o lock de `create_own_team` está em `0011:215-217`, e a nota de `0011:494` já cita esse
+par — os "+5" que defasaram as duas referências internas vinham da própria nota de cinco linhas que o
+fix inseriu logo acima, e foram reapontados em `b8f4499` (comentário, linha neutro).
 
 - [ ] **Step 5: Completar os casos 3 a 6c do teste SQL**
 
