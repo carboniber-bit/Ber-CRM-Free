@@ -5104,11 +5104,12 @@ git commit -m "feat: sinalizar conta sem equipe e resumir equipe nas configuraç
 - Test: `src/pages/TeamInvitationPage.test.tsx`
 - Test: `src/pages/SignupPage.test.tsx`
 - Modify: `src/services/authService.ts:6-18` (`translateAuthError` + `signUp`)
-- Test: `src/services/authService.test.ts` (novo — `translateAuthError` como função pura; é o único serviço
-  de `src/services/` sem arquivo de teste hoje)
+- Test: `src/services/authService.test.ts` (novo — `translateAuthError` como função pura. É um dos **dois**
+  serviços de `src/services/` sem arquivo de teste hoje; o outro é `digitalCheckService`, fora deste escopo —
+  medido por `for f in src/services/*.ts; do [ -f "${f%.ts}.test.ts" ] || echo "$f"; done`)
 - Modify: `src/pages/LoginPage.tsx:1-18` (links e `?next=`) e `:86-88` (cópia)
 - Modify: `src/routes/AppRoutes.tsx:31-33` (rotas públicas)
-- Modify: `src/routes/AppRoutes.test.tsx:33-43` (mocks) e `:129-137` (casos públicos)
+- Modify: `src/routes/AppRoutes.test.tsx:33`+ (bloco de `vi.mock('../pages/…')`, que começa na 33 e hoje passa da 45 porque a Task 8 acrescentou `TeamPage` na 44) e `:131-139` (o `it.each` das rotas públicas — `/login` na 132, `/status` na 133, fechamento `])` na 134; re-medido em `t10-anchors.log`, o intervalo `129-137` contava o `})` do teste anterior)
 
 **Interfaces:**
 - Consumes: `previewTeamInvite(token): Promise<InvitePreview>` e `acceptTeamInvite(token): Promise<string>` (Task 7); `formatInviteExpiry`, `teamInviteUrl` (Task 1); `useAuth()` → `{ session, user, loading, signOut }`; `useTeamContext().refresh` (Task 7); `AuthContext` de `src/components/auth/authContext.ts`.
@@ -5801,8 +5802,9 @@ import { TeamInvitationPage } from '../pages/TeamInvitationPage'
       </Route>
 ```
 
-Em `src/routes/AppRoutes.test.tsx`, mockar as páginas (depois da linha 33) e ampliar a lista de
-rotas públicas (linhas 129-137):
+Em `src/routes/AppRoutes.test.tsx`, mockar as páginas no bloco de `vi.mock('../pages/…')` que começa na linha
+33 (hoje passa da 45 — a Task 8 pôs `TeamPage` na 44) e ampliar a lista de
+rotas públicas do `it.each` (linhas 131-139: `/login` na 132, `/status` na 133):
 
 ```tsx
 vi.mock('../pages/SignupPage', () => ({ SignupPage: () => <h1>Criar conta</h1> }))
