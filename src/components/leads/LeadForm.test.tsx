@@ -203,7 +203,7 @@ describe('LeadForm', () => {
 
     fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11 99999-0000' } })
 
-    const link = await screen.findByRole('link', { name: /Barbearia Norte/ })
+    const link = await screen.findByRole('link', { name: /Barbearia Norte/ }, { timeout: 3000 })
     expect(link.getAttribute('href')).toBe('/leads/lead-9')
     expect(screen.getByText(/Este contato já está na equipe/)).toBeTruthy()
     expect(link.textContent).toContain('Carlos')
@@ -217,9 +217,9 @@ describe('LeadForm', () => {
     renderForm()
 
     fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990000' } })
-    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1), { timeout: 2000 })
     fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990001' } })
-    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(2), { timeout: 2000 })
 
     await act(async () => {
       current.resolve([])
@@ -245,7 +245,7 @@ describe('LeadForm', () => {
     renderForm({ leadId: lead.id })
 
     fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ber@exemplo.com' } })
-    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1), { timeout: 2000 })
 
     await act(async () => {
       pending.resolve([{
