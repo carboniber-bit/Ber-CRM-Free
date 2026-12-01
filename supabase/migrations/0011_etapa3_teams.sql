@@ -150,6 +150,13 @@ grant execute on function public.is_team_member(uuid) to authenticated;
 -- A regra que fecha a falsificacao de autoria sem quebrar esses inserts e "o autor tem de ser
 -- membro da equipe da linha". Null em qualquer lado e falso: linha sem equipe ou sem autor nao e
 -- aceita, entao o ramo insert nunca passa por uma clausula vacua.
+-- O primeiro `and public.is_team_member(p_team_id)` nao e redundancia com a policy que chama a
+-- funcao: ela e `security definer` + executavel por `authenticated`, entao `POST /rpc/is_team_member_of`
+-- responderia a sonda de associacao de QUALQUER par (equipe, usuario) -- um oraculo de quem esta em
+-- qual equipe, que e justo o que o `is_team_member(team_id)` de um argumento nunca foi (so fala do
+-- proprio chamador). Com o guard, a funcao continua respondendo true/false para a equipe do chamador
+-- (caso unico que o WCO de 7.2 exercita, porque la a primeira clausula ja exige a mesma condicao) e
+-- passa a responder false para equipe alheia, sem que nenhum chamador legitimo veja diferenca.
 create or replace function public.is_team_member_of(p_team_id uuid, p_user_id uuid)
 returns boolean
 language sql
@@ -157,7 +164,9 @@ stable
 security definer
 set search_path = ''
 as $$
-  select p_team_id is not null and p_user_id is not null and exists (
+  select p_team_id is not null and p_user_id is not null
+    and public.is_team_member(p_team_id)
+    and exists (
     select 1
     from public.team_members as member
     where member.team_id = p_team_id

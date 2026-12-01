@@ -110,8 +110,9 @@ lead cujo tenant era garantido por `owns_lead`. A formulação correta não é "
 `team_id`", e sim: **nenhuma FK entre duas das 16 tabelas de negócio pode continuar dependendo de
 policy para impor a equipe**. É isso que a Seção 6.5.4 faz e que a auditoria 6.5.6 da migration
 assevera no instante da aplicação (`array_length(conkey, 1) = 1` sobre as 16 tabelas com pai nas 16);
-o harness prova o comportamento com o caso `t13` (ataque, repoint e controle positivo, todos com
-23503). Sem o re-key, a Seção 7 troca a única barreira dessas três tabelas por
+o harness prova o comportamento com o caso `t13` (ataque e repoint barrados com 23503; o controle
+positivo não tem asserção de propósito — o sinal dele é qualquer erro não tratado abortar o bloco antes
+do `reset role`). Sem o re-key, a Seção 7 troca a única barreira dessas três tabelas por
 `is_team_member(team_id)` da própria linha — que é sempre a equipe do chamador — e abre
 `lead_digital_checks` para filho cross-team, travando o membro legítimo da outra equipe no
 `unique (lead_id, item)` de `0002:230` com 23505.
@@ -823,6 +824,12 @@ grant execute on function public.is_team_member(uuid) to authenticated;
 -- linha com `owner_id = A != auth.uid() = B` e o WCO antigo quebraria o audit trail. A regra que fecha
 -- a falsificação de autoria sem quebrar esses inserts é "o autor tem de ser membro da equipe da
 -- linha". Null em qualquer lado é falso, então o ramo insert nunca passa por uma cláusula vazia.
+-- O `and public.is_team_member(p_team_id)` do meio não repete a policy à toa: a função é
+-- `security definer` e executável por `authenticated`, então `POST /rpc/is_team_member_of` responderia
+-- a sonda de associação de qualquer par (equipe, usuário) — um oráculo de quem está em qual equipe, que
+-- o `is_team_member(team_id)` de um argumento nunca foi porque só fala do próprio chamador. Com o guard
+-- a função segue respondendo para a equipe do chamador (único caso que o WCO de 7.2 exercita, já que a
+-- primeira cláusula exige a mesma condição) e passa a responder `false` para equipe alheia.
 create or replace function public.is_team_member_of(p_team_id uuid, p_user_id uuid)
 returns boolean
 language sql
@@ -830,7 +837,9 @@ stable
 security definer
 set search_path = ''
 as $$
-  select p_team_id is not null and p_user_id is not null and exists (
+  select p_team_id is not null and p_user_id is not null
+    and public.is_team_member(p_team_id)
+    and exists (
     select 1
     from public.team_members as member
     where member.team_id = p_team_id
@@ -1426,6 +1435,61 @@ end $$;
 reset role;
 rollback to savepoint t6c;
 
+-- Caso 6d: os dois unicos pontos que a re-visao da Task 3 cobrou e que o resto do
+-- arquivo nunca afirmou. (a) 'expired' E DERIVADO em SQL (status='pending' AND
+-- expires_at <= now()) e nunca gravado -- sem envelhecer o convite nem ler a derivacao,
+-- nenhuma assercao exercita esse case. (b) is_mine = false so estava provado para anon
+-- (t6c); um autenticado que nao e o convidado tem de receber false igualmente.
+-- Envelhecer o convite exige trocar de papel: a Seção 3 deixa so SELECT para
+-- authenticated (mesmo padrao de t5 e de etapa3_reports.sql:772-778).
+savepoint t6d;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_prev jsonb; v_snap jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+
+  -- (b) autenticado logado, e-mail diferente do convidado: is_mine false e pending.
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000003', true);
+  v_prev := public.preview_team_invite(v_invite ->> 'token');
+  if (v_prev -> 'is_mine') is distinct from 'false'::jsonb then
+    raise exception 'Caso 6d falhou: is_mine verdadeiro para autenticado nao convidado: ' || v_prev::text;
+  end if;
+  if (v_prev ->> 'status') is distinct from 'pending' then
+    raise exception 'Caso 6d falhou: preview deveria dizer pending: ' || v_prev::text;
+  end if;
+
+  -- (a) vencido no papel de dono da migration; a derivacao tem de aparecer no preview.
+  set local role postgres;
+  update public.team_invites
+     set expires_at = pg_catalog.now() - interval '1 minute'
+     where id = (v_invite ->> 'invite_id')::uuid;
+  if (select status from public.team_invites
+       where id = (v_invite ->> 'invite_id')::uuid) is distinct from 'pending' then
+    raise exception 'Caso 6d falhou: gravar expired em vez de derivar (storage mudou)';
+  end if;
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000003', true);
+  v_prev := public.preview_team_invite(v_invite ->> 'token');
+  if (v_prev ->> 'status') is distinct from 'expired' then
+    raise exception 'Caso 6d falhou: preview nao derivou expired: ' || v_prev::text;
+  end if;
+  if (v_prev -> 'is_mine') is distinct from 'false'::jsonb then
+    raise exception 'Caso 6d falhou: is_mine verdadeiro apos expiracao: ' || v_prev::text;
+  end if;
+
+  -- (c) a mesma derivacao vale para o admin no snapshot da pagina de equipe.
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+  v_snap := public.list_team_snapshot();
+  if (v_snap -> 'invites' -> 0 ->> 'status') is distinct from 'expired' then
+    raise exception 'Caso 6d falhou: snapshot nao derivou expired: ' || v_snap::text;
+  end if;
+end $$;
+reset role;
+rollback to savepoint t6d;
+
 reset role;
 rollback;
 ```
@@ -1502,8 +1566,24 @@ begin
   begin
     insert into public.leads (name) values ('Sem equipe');
     raise exception 'Caso 7 falhou: insert sem equipe foi aceito';
-  exception when insufficient_privilege then null; -- esperado (42501)
+  exception
+    -- Duas portas recusam a linha e nenhuma delas grava nada: a policy de insert
+    -- (42501) e o not null de team_id (23502), que o default current_user_team_id()
+    -- devolve nulo para quem nao tem equipe. A ordem relativa das duas nao e
+    -- documentada pelo PostgreSQL, entao as duas sao aceitas aqui; a assercao de
+    -- ausencia de linha abaixo e o que realmente fecha o caso.
+    when insufficient_privilege then null; -- esperado (42501)
+    when not_null_violation then null;     -- esperado (23502)
   end;
+end $$;
+-- Confirma na tabela, pelo papel dono e portanto imune ao RLS, que nenhuma linha entrou:
+-- como authenticated sem equipe nao enxerga nada, a mesma checagem seria verde por vacuidade.
+set local role postgres;
+do $$
+begin
+  if exists (select 1 from public.leads where name = 'Sem equipe') then
+    raise exception 'Caso 7 falhou: a linha sem equipe foi gravada';
+  end if;
 end $$;
 reset role;
 rollback to savepoint t7;
@@ -2281,8 +2361,13 @@ A segunda cláusula existe **só no ramo INSERT**: é nela que `owner_id` é val
 conferiria. No UPDATE o `owner_id` testado é sempre o da própria linha — ou já passou por este WCO, ou
 veio do backfill da Seção 6, que carimba `team_id = m.team_id where m.user_id = row.owner_id` — e o
 `guard_team_immutable` da Seção 8 impede trocar de autor. Acrescentar a cláusula ao update custaria um
-lookup em `team_members` por escrita sem barrar nada de novo, e ainda passaria a reprovar o audit trail
-(`log_lead_status_change` insere `lead_activities` com o autor do pai quando outro membro muda o status).
+lookup em `team_members` por escrita **sem barrar nada de novo**, e teria dois efeitos ruins: passaria a
+impedir a edição de linhas cujo autor não é mais da equipe (hipótese que não existe neste WP — remover
+membro não está implementado; ver `0011:1003-1015`) e tiraria do `t9` a assinatura dele, já que o mesmo
+42501 poderia vir do guard ou da policy. Não confundir com o audit trail: `with check` de UPDATE vale
+para a linha nova da tabela que está sendo atualizada, então o insert de `lead_activities` que
+`log_lead_status_change` faz é governado pelo WCO de **INSERT** daquela tabela, não pelo de UPDATE em
+`leads` — é por isso que o `t8` asserta a linha de auditoria e não uma cláusula de update.
 O ponto único de entrada é o insert: quem entra, entra com autor da equipe; quem edita, não troca de autor.
 
 - [ ] **Step 5: Seção 8 — triggers de carimbo e imutabilidade**

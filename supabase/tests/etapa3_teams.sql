@@ -48,7 +48,10 @@
 --                      pela policy legacy (owner_id = auth.uid()). Verde a partir da
 --                      Secao 7 (policy de insert por equipe) + Secao 6 (not null).
 --   t8   RED  hoje   - team_id default, updated_by e a leitura compartilhada so
---                      existem com as Secoes 6, 7 e 8.
+--                      existem com as Secoes 6, 7 e 8. Exercita tambem o audit trail de
+--                      status: o update nomeia `status` para disparar
+--                      leads_log_status_change e asserta a linha de lead_activities com
+--                      owner_id do pai e user_id do outro membro (o WCO legado nao passaria).
 --   t9   RED  hoje   - o guard de imutabilidade nasce na Secao 8; hoje o update passa.
 --   t11  VERDE VACUO hoje / GREEN depois da Secao 7 - hoje o lead da equipe C e
 --                      invisivel porque e de outro owner_id, nao porque exista
