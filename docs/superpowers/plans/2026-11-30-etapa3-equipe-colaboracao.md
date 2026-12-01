@@ -8045,7 +8045,7 @@ decidir no fechamento do WP4.
 Item 3 do *Amendment de escopo*. Só a exportação de leads (`src/pages/LeadsPage.tsx:101` — era `:97` antes do
 change — é a única chamada de
 `leadsToCsv` em produção — verificado por grep: `src/lib/csv.test.ts`, `src/lib/csv.ts:33`,
-`src/pages/LeadsPage.tsx:18`). Os exports de Relatórios têm `CSV_*` próprios e ficam para o gate da Task 16
+`src/pages/LeadsPage.tsx:20`). Os exports de Relatórios têm `CSV_*` próprios e ficam para o gate da Task 16
 como checagem de regressão, não como mudança.
 
 **Regra de conteúdo:** autor desconhecido (saiu da equipe ou dado anterior à equipe) exporta **vazio**, nunca
@@ -8214,15 +8214,18 @@ nome (um `full_name` começando com `=` sai neutro no arquivo).
 - [x] **Step 6: Rodar o GREEN focado**
 
 Run: `npm test src/lib/csv.test.ts src/pages/LeadsPage.test.tsx`
-Expected: **PASS**. O caso `'roundtrip export → import preserva dados essenciais'` (`src/lib/csv.test.ts:291-301`)
+Expected: **PASS**. O caso `'roundtrip export → import preserva dados essenciais'` (`src/lib/csv.test.ts:321-331`)
 continua verde sem edição: `parseLeadsCsv` usa `header: true` com `transformHeader` e só lê chaves
-conhecidas, e o erro `TooManyFields` (caso em `src/lib/csv.test.ts:194-201`, regra em `src/lib/csv.ts:228-229`) dispara apenas quando a **linha** tem mais campos que o
+conhecidas, e o erro `TooManyFields` (caso em `src/lib/csv.test.ts:224-231`, regra em `src/lib/csv.ts:229-231`) dispara apenas quando a **linha** tem mais campos que o
 **cabeçalho** — como os dois crescem juntos, um export com `criado_por` volta a importar normalmente.
 
-- [x] **Step 7: Gate completo da suíte**
+- [x] **Step 7: Gate focado da task**
 
-Run: `npm test && npm run build && npm run lint`
-Expected: **PASS** nos três. Verifique `git grep -n "CSV_HEADERS" src/` antes de rodar: se algum outro
+Run: `npx vitest run src/lib/csv.test.ts src/pages/LeadsPage.test.tsx`
+Expected: **PASS** nos dois arquivos. A suíte inteira, o build e `npx oxlint src supabase/tests` são gate do
+**controlador** na Task 16 — `npm test && npm run build && npm run lint` não é o gate desta repo (`&&` esconde
+qual dos três falhou, `npm run lint` é `oxlint` sem argumentos e a contagem fica incomparável com o baseline,
+e duas suítes Vitest concorrentes deadlockam aqui: R8 do ledger). Verifique `git grep -n "CSV_HEADERS" src/` antes de rodar: se algum outro
 módulo indexar `CSV_HEADERS` por posição (não é o caso hoje — os consumidores usam `at(-1)` e spread), a
 coluna nova exigiria ajuste no mesmo commit.
 
@@ -8236,9 +8239,14 @@ git commit -m "feat: registrar quem cadastrou cada lead no CSV de exportação"
 **Fix round 1 (2026-12-01, revisão `task-15-review.md`) — o que a task tem além do texto acima.**
 - `src/lib/csv.test.ts`: caso `escreve o autor de cada linha, não o primeiro do mapa` — duas linhas e mapa com a
   segunda chave declarada primeiro, mais `expect(parsed.data[1]).toHaveLength(32)`. Sem ele, o atalho
-  `Object.values(authorNames)[0]` passava verde nas 88 asserções do arquivo (sonda `c15-mut-M11.log`).
-- `src/pages/LeadsPage.test.tsx`: pins do caminho de download (Blob recebido, texto do Blob, `click` da âncora,
-  `revokeObjectURL`). Antes, apagar os dois stubs de `URL` deixava o arquivo verde (`c15-mut-P2.log`).
+  `Object.values(authorNames)[0]` passava verde nos 88 casos do arquivo (sonda `c15-mut-M11.log`; 89 depois deste).
+- `src/pages/LeadsPage.test.tsx`: pins do caminho de download — o `Blob` recebido por `createObjectURL`, o
+  `type` dele (`text/csv;charset=utf-8`), o texto do Blob, o `download` da âncora (`leads.csv`), o `click` e o
+  `revokeObjectURL`. Antes, apagar os dois stubs de `URL` deixava o arquivo verde (`c15-mut-P2.log`); com os
+  pins, cada atalho tem sonda vermelha: sem stubs **1 falho** (`c15-mut-P2-r2.log`), `new Blob(...)` sem charset
+  com `download = 'leads.txt'` **1 falho** no pin de `type` (`c15-mut-P3-dl.log`) e só o nome trocado **1 falho**
+  no pin de `download` (`c15-mut-P4-dlname.log`), e a inversão
+  dos dois `beforeEach` — que o revisor mediu verde — **1 falho** (`c15-mut-P1-invert-r2.log`).
 - `src/components/leads/CsvImportModal.tsx`: a lista de colunas aceitas nomeia `criado_por` como aceita e
   ignorada — honesto, porque o import atribui a autoria a quem importa (`0002:10` default + policy de insert).
 - Gate da task: **2 arquivos / 94** casos → **2 arquivos / 95**.
@@ -8279,7 +8287,9 @@ pendência desde a Etapa 2) e a documentação do novo modelo de isolamento. Sem
   self-join de `public.team_members` dentro do `exists` de `team_author_label`, não um join a `auth.users`.
 - Esta task também decide o park herdado: extrair `AuthorshipRows` (3 cópias em `LeadDetailPage.tsx:389-395`,
   `ClientDetailPage.tsx:309-315`, `ProjectDetailPage.tsx:345-355`), a cópia `· por <nome>` do `ExpensePanel`, e
-  as filas #350/#353/#355 do ledger. Stop obrigatório antes dos Steps 1, 2 e 4: banco de produção e as contas
+  as filas #350/#353/#355 do ledger, e o M-5 da task 15 (conta sem equipe: sem a coluna "Cadastrado por" e sem o
+  filtro de autor na tela, enquanto o CSV mantém `criado_por` vazio — aceito sem mudança de código, registrar no
+  README). Stop obrigatório antes dos Steps 1, 2 e 4: banco de produção e as contas
   reais do usuário; sem eles, `DONE_WITH_CONCERNS` com as pendências declaradas — nunca "aplicado" por inferência.
 
 **Files:**
