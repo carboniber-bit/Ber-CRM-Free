@@ -5,7 +5,15 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project, ProjectDetail } from '../types/project'
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
-import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, memberFixtures, teamValueFixture } from '../test/teamFixtures'
+import type { TeamMember } from '../types/team'
+
+// Terceira pessoa da equipe real (usuário, irmão, amigo). Serve só a um caso: com dois membros, uma das
+// linhas de autoria é sempre `members[0]`, então o atalho `members[0]` sobrevive em uma das duas linhas.
+const THIRD_MEMBER: TeamMember = {
+  user_id: '00000000-0000-0000-0000-000000000203', email: 'amigo@ber.dev', full_name: null,
+  role: 'admin', joined_at: '2026-11-22T12:00:00Z',
+}
 
 const { getProject, updateProject, setProjectStatus, deliverProject, listProjectFormOptions } = vi.hoisted(() => ({
   getProject: vi.fn(), updateProject: vi.fn(), setProjectStatus: vi.fn(), deliverProject: vi.fn(), listProjectFormOptions: vi.fn(),
@@ -552,6 +560,16 @@ describe('ProjectDetailPage', () => {
     expect(criado.parentElement?.querySelector('dd')?.textContent).toBe('irmao@ber.dev')
     expect(screen.getByText('Última alteração por').parentElement?.querySelector('dd')?.textContent)
       .toBe('Bernardo')
+  })
+
+  it('pareia as duas linhas de autoria sem deixar nenhuma na primeira posição da equipe', async () => {
+    getProject.mockResolvedValue({ ...project, owner_id: SECOND_MEMBER_ID, updated_by: THIRD_MEMBER.user_id })
+    renderPage(teamValueFixture({ members: [...memberFixtures, THIRD_MEMBER] }))
+
+    const criado = await screen.findByText('Cadastrado por')
+    expect(criado.parentElement?.querySelector('dd')?.textContent).toBe('irmao@ber.dev')
+    expect(screen.getByText('Última alteração por').parentElement?.querySelector('dd')?.textContent)
+      .toBe('amigo@ber.dev')
   })
 
   it('marca com traço o projeto anterior à migration de equipe', async () => {
