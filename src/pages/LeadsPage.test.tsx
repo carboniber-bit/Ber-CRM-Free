@@ -123,7 +123,17 @@ describe('LeadsPage tabela responsiva', () => {
 
     expect(screen.queryByLabelText('Cadastrado por')).toBeNull()
     expect(screen.queryByRole('columnheader', { name: 'Cadastrado por' })).toBeNull()
-    expect(screen.getAllByRole('cell')).toHaveLength(8)
+    // Contar oito células não segurava nada: o número saía igual se a coluna do autor sumisse do
+    // cabeçalho e continuasse no corpo, se duas colunas trocassem de lugar, ou se a linha perdesse
+    // um dado e ganhasse outro. A ordem do cabeçalho e o conteúdo de cada célula é que são o assert.
+    expect(screen.getAllByRole('columnheader').map((th) => th.textContent)).toEqual([
+      'Estabelecimento', 'Nicho', 'Cidade', 'Status', 'Pontuação', 'Valor est.', 'Cadastro', 'Ações',
+    ])
+    const cells = screen.getAllByRole('cell')
+    expect(cells).toHaveLength(8)
+    expect(cells.map((cell) => cell.textContent?.replace(/\u00a0/g, ' ').trim())).toEqual([
+      'Estabelecimento de teste', '—', '—', 'Novo', '50', 'R$ 0,00', '25/11/2026', '',
+    ])
     expect(container.querySelector('.md\\:hidden')?.textContent).not.toContain('Autor anterior')
   })
 

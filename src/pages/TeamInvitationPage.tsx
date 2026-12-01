@@ -6,7 +6,7 @@ import { Card } from '../components/ui/Card'
 import { Skeleton } from '../components/ui/Skeleton'
 import { useAuth } from '../hooks/useAuth'
 import { useTeamContext } from '../hooks/useTeamContext'
-import { formatInviteExpiry } from '../lib/teams'
+import { formatTeamDateTime } from '../lib/teams'
 import { acceptTeamInvite, previewTeamInvite } from '../services/teamService'
 import { TEAM_INVITE_STATUS_LABELS, type InvitePreview } from '../types/team'
 
@@ -94,7 +94,7 @@ export function TeamInvitationPage() {
             {' '}para a equipe <span className="font-medium">{preview.team_name}</span>.
           </p>
           <p className="mt-2 text-xs text-muted">
-            Expira em {formatInviteExpiry(preview.expires_at)}. Todos os membros são administradores: veem e editam
+            Expira em {formatTeamDateTime(preview.expires_at)}. Todos os membros são administradores: veem e editam
             os mesmos cadastros.
           </p>
           <div className="mt-4 flex flex-col gap-2">

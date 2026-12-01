@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS, SERVICE_LABELS, type ServicePrices } from '../types/s
 import { useAuth } from '../hooks/useAuth'
 import { useTeamContext } from '../hooks/useTeamContext'
 import { useToast } from '../hooks/useToast'
+import { UNKNOWN_MEMBER_LABEL } from '../lib/teams'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
 import { Input } from '../components/ui/Input'
@@ -102,7 +103,8 @@ export function SettingsPage() {
             <p className="mt-1 text-xs text-muted">
               {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'}
               {' '}{members.length === 1 ? 'compartilha' : 'compartilham'} estes cadastros:
-              {' '}{members.map((member) => member.full_name ?? member.email ?? 'sem nome').join(', ')}.
+              {/* Mesmo rótulo da página Equipe, vindo de lib/teams: duas telas, uma falta só. */}
+              {' '}{members.map((member) => member.full_name ?? member.email ?? UNKNOWN_MEMBER_LABEL).join(', ')}.
             </p>
             <Link
               to="/equipe"

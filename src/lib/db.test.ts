@@ -102,6 +102,75 @@ describe('translateDbError - ramos que já existiam', () => {
   })
 })
 
+// Sentinelas de máquina do lead convertido: `raise exception 'CONVERTED_LEAD_*' using errcode =
+// '23514'` nasce em 0006:27,30 e é copiado literal em 0011:1319,1322. O banco escreve o
+// IDENTIFICADOR, nunca uma frase — quem deve devolver texto pt-BR ao usuário é este mapper, e é por
+// isso que a correção foi no front: trocar o texto no SQL de um dos dois arquivos deixaria duas
+// mensagens para a mesma constraint. Os dois pares abaixo são byte-idênticos aos de `src/lib/db.ts`.
+const CONTRACT_SENTINEL = 'CONVERTED_LEAD_CONTRACT_LOCKED'
+const RECEIVED_SENTINEL = 'CONVERTED_LEAD_RECEIVED_LOCKED'
+const CONTRACT_PHRASE = 'Este lead já foi convertido: o valor contratado se edita no cliente.'
+const RECEIVED_PHRASE = 'Este lead já foi convertido: os recebimentos se lançam no cliente.'
+
+describe('translateDbError - sentinelas do lead convertido', () => {
+  // Frase afirmada, não "qualquer coisa menos o genérico": o genérico também satisfaz um
+  // `not.toBe(GENERIC)` mal escrito se a frase mudar de lado.
+  it('traduz a sentinela do valor contratado', () => {
+    expect(translateDbError(CONTRACT_SENTINEL)).toBe(CONTRACT_PHRASE)
+    expect(translateDbError(CONTRACT_SENTINEL)).not.toBe(GENERIC)
+    expect(translateDbError(CONTRACT_SENTINEL)).not.toBe(CONTRACT_SENTINEL)
+  })
+
+  it('traduz a sentinela do recebimento', () => {
+    expect(translateDbError(RECEIVED_SENTINEL)).toBe(RECEIVED_PHRASE)
+    expect(translateDbError(RECEIVED_SENTINEL)).not.toBe(GENERIC)
+    expect(translateDbError(RECEIVED_SENTINEL)).not.toBe(RECEIVED_SENTINEL)
+  })
+
+  // Par negativo pedido pela revisão: a sentinela não pode ser engolida por nenhum dos quatro ramos
+  // anteriores. `duplicate key` é o ramo que o mesmo UPDATE de lead convertido chamaria se o guard
+  // virasse um índice único, e RLS é o ramo que a escrita direta sem equipe vinha ocupando.
+  it('não cai no duplicate key nem no ramo de RLS', () => {
+    for (const sentinel of [CONTRACT_SENTINEL, RECEIVED_SENTINEL]) {
+      expect(translateDbError(sentinel)).not.toBe('Registro duplicado.')
+      expect(translateDbError(sentinel)).not.toBe('Acesso negado pelas regras de segurança (RLS).')
+      expect(translateDbError(sentinel)).not.toBe('Sem permissão no banco. Verifique se a migration foi executada (grants/RLS).')
+      expect(translateDbError(sentinel)).not.toBe('Falha de conexão com o Supabase. Verifique sua internet.')
+    }
+  })
+
+  // As duas sentinelas compartilham o prefixo 'CONVERTED_LEAD_' e o sufixo '_LOCKED': um ramo único
+  // que devolvesse uma frase só para as duas passaria verde em tudo acima e mentiria no produto.
+  it('não colapsa as duas sentinelas na mesma frase', () => {
+    expect(translateDbError(CONTRACT_SENTINEL)).not.toBe(translateDbError(RECEIVED_SENTINEL))
+  })
+
+  // Precedência declarada, como o caso de cima faz com os marcadores: o ramo das sentinelas entra
+  // depois dos quatro ramos, então uma mensagem que também diga 'duplicate key' continua no ramo
+  // do banco. Sem este par, mover o laço para o topo da função era um mutante invisível.
+  it('declara a precedência dos quatro ramos sobre as sentinelas', () => {
+    const mixed = `duplicate key value violates unique constraint "leads_pkey": ${CONTRACT_SENTINEL}`
+    expect(translateDbError(mixed)).toBe('Registro duplicado.')
+    expect(translateDbError(mixed)).not.toBe(CONTRACT_PHRASE)
+  })
+
+  // Embrulho realista de um raise vindo de trigger (SQLSTATE 23514) no PostgREST. Limitação
+  // conhecida e declarada: a forma exata que o cliente recebe só é observável com a 0011 aplicada,
+  // e se o Postgres devolver o NOME da constraint em vez do texto do raise o mapper não casa —
+  // ver wp4final-report.md, item F5.
+  it('traduz a sentinela embrulhada no texto do check constraint', () => {
+    const wrapped = `new row for relation "leads" violates check constraint "leads_contracted_value_range": ${CONTRACT_SENTINEL}`
+    expect(translateDbError(wrapped)).toBe(CONTRACT_PHRASE)
+    expect(translateDbError(wrapped)).not.toBe(wrapped)
+    expect(translateDbError(wrapped)).not.toBe(GENERIC)
+  })
+
+  it('throwDbError repõe a frase humana da sentinela no Error lançado', () => {
+    expect(thrownMessage(() => throwDbError({ message: RECEIVED_SENTINEL }))).toBe(RECEIVED_PHRASE)
+    expect(thrownMessage(() => throwDbError({ message: RECEIVED_SENTINEL }))).not.toBe(GENERIC)
+  })
+})
+
 describe('requireSupabase / throwDbError', () => {
   it('requireSupabase devolve o cliente configurado', () => {
     expect(requireSupabase()).toBe(stubSupabase as unknown as SupabaseClient)

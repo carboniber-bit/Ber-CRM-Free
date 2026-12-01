@@ -299,14 +299,28 @@ describe('SettingsPage carregamento e perfil', () => {
     expect(screen.getByText(/1 pessoa compartilha estes cadastros/)).toBeTruthy()
   })
 
-  it('usa o fallback "sem nome" quando o membro não tem nome nem e-mail', async () => {
+  it('usa o rótulo cheio "Membro sem nome" quando o membro não tem nome nem e-mail', async () => {
     const anonimo = { ...teamValue.members[1], email: null }
     await renderLoaded({
       ...teamValue,
       members: [teamValue.members[0], anonimo],
       snapshot: { ...teamValue.snapshot!, members: [teamValue.members[0], anonimo] },
     })
-    expect(screen.getByText(/sem nome/).textContent).toContain('sem nome')
+    const linha = screen.getByText(/compartilham estes cadastros/)
+    // O assert antigo era `/sem nome/` visto por `toContain('sem nome')`: tautologia, e ela deixava
+    // as duas telas com rótulos diferentes ('Membro sem nome' em Equipe, 'sem nome' aqui). Agora é o
+    // texto cheio, e o par negativo fecha as duas saídas que o regex aceitaria calado: o rótulo
+    // curto de antes e o rótulo de autor ausente, que é outra coisa.
+    expect(linha.textContent).toContain('Ana, Membro sem nome')
+    expect(linha.textContent).not.toContain('Ana, sem nome')
+    expect(linha.textContent).not.toContain('Autor anterior')
+  })
+
+  it('não dá o rótulo de sem nome a quem tem nome ou e-mail', async () => {
+    await renderLoaded(teamValue)
+    const linha = screen.getByText(/compartilham estes cadastros/)
+    expect(linha.textContent).toContain('Ana, bruno@exemplo.com')
+    expect(linha.textContent).not.toContain('Membro sem nome')
   })
 })
 

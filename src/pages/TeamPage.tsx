@@ -9,9 +9,10 @@ import { useTeamContext } from '../hooks/useTeamContext'
 import { useToast } from '../hooks/useToast'
 import {
   buildInviteEmailDraft,
-  formatInviteExpiry,
+  formatTeamDateTime,
   inviteDisplayStatus,
   teamInviteUrl,
+  UNKNOWN_MEMBER_LABEL,
 } from '../lib/teams'
 import {
   createOwnTeam,
@@ -50,6 +51,8 @@ export function TeamPage() {
 
   if (loading && !team) return <Skeleton className="h-96" />
 
+  // O gate exige `! team` porque a tela de erro abaixo substitui tudo: quando já existe equipe
+  // carregada, o aviso vive junto do snapshot (bloco em 189) em vez de jogar o snapshot fora.
   if (error && !team) {
     return (
       <div className="flex flex-col gap-5">
@@ -180,6 +183,19 @@ export function TeamPage() {
         </p>
       </div>
 
+      {/* Falha de `refresh()` com equipe na tela: o snapshot antigo continua listando (é o que a
+          pessoa já viu), mas ele deixou de ser garantia de novidade — sem este aviso a página fica
+          muda e o membro removido ou o convite revogado seguem aparecendo como vivos. Mesmo card do
+          ramo de erro sem equipe, por baixo do cabeçalho e sem sumir com o resto. */}
+      {error ? (
+        <Card className="border-danger/40" role="alert">
+          <p className="text-sm text-danger">{error}</p>
+          <Button variant="outline" className="mt-3" onClick={() => void refresh()}>
+            Tentar novamente
+          </Button>
+        </Card>
+      ) : null}
+
       <Card title="Equipe" dot="mint">
         <p className="text-sm text-ink">{team.name}</p>
         <form onSubmit={(e) => void rename(e)} className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end" noValidate>
@@ -204,7 +220,7 @@ export function TeamPage() {
           {members.map((member) => (
             <li key={member.user_id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
               <div>
-                <p className="text-sm text-ink">{member.full_name ?? member.email ?? 'Membro sem nome'}</p>
+                <p className="text-sm text-ink">{member.full_name ?? member.email ?? UNKNOWN_MEMBER_LABEL}</p>
                 {/* Sem full_name o rótulo já é o e-mail; repetir a linha duplicaria o mesmo texto. */}
                 {member.full_name ? (
                   <p className="text-xs text-muted">{member.email ?? 'e-mail indisponível'}</p>
@@ -213,7 +229,7 @@ export function TeamPage() {
               <span className="text-xs text-muted">
                 {member.user_id === team.founder_user_id ? 'Fundador · ' : ''}
                 {member.user_id === user?.id ? 'você · ' : ''}
-                entrou em {formatInviteExpiry(member.joined_at)}
+                entrou em {formatTeamDateTime(member.joined_at)}
               </span>
             </li>
           ))}
@@ -243,7 +259,7 @@ export function TeamPage() {
           <div className="mt-4 rounded-2xl border border-lime/30 bg-lime/5 p-4" role="status">
             <p className="text-sm font-medium text-ink">Convite para {lastInvite.email}</p>
             <p className="mt-1 text-xs text-muted">
-              Expira em {formatInviteExpiry(lastInvite.expires_at)} e só pode ser usado uma vez, pelo e-mail
+              Expira em {formatTeamDateTime(lastInvite.expires_at)} e só pode ser usado uma vez, pelo e-mail
               convidado. O Ber CRM não envia e-mails: copie o link ou abra o rascunho abaixo.
             </p>
             <Input
@@ -276,7 +292,7 @@ export function TeamPage() {
                   <div>
                     <p className="text-sm text-ink">{invite.email}</p>
                     <p className="text-xs text-muted">
-                      {TEAM_INVITE_STATUS_LABELS[status]} · expira em {formatInviteExpiry(invite.expires_at)}
+                      {TEAM_INVITE_STATUS_LABELS[status]} · expira em {formatTeamDateTime(invite.expires_at)}
                     </p>
                   </div>
                   {status === 'pending' && (

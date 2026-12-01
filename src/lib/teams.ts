@@ -7,6 +7,12 @@ import {
 } from '../types/team'
 
 export const UNKNOWN_AUTHOR_LABEL = 'Autor anterior'
+// Fallback de *membro exibido na tela*, não de autor ausente da lista: as duas telas que listam
+// membros — Equipe e Configurações — usam o mesmo desempate `full_name ?? email` e têm que cair na
+// mesma corda; duas faltas diferentes para o mesmo dado vazio é o que a duplicata
+// `'Membro sem nome'` / `'sem nome'` produzia. Não mora em cada página porque não pode haver
+// segunda fonte do texto.
+export const UNKNOWN_MEMBER_LABEL = 'Membro sem nome'
 
 export function teamInviteUrl(baseUrl: string, token: string): string {
   return `${baseUrl.replace(/\/+$/, '')}/convite/${encodeURIComponent(token)}`
@@ -34,7 +40,11 @@ export function inviteDisplayStatus(
   return invite.status
 }
 
-export function formatInviteExpiry(iso: string): string {
+// Nome antigo `formatInviteExpiry`: a função nunca formatou só expiração de convite — a página de
+// equipe também carimba com ela o `joined_at` de cada membro ("entrou em ...") e o prazo do convite
+// recém-gerado. É só formatação de data/hora em pt-BR, sem comportamento novo: o que mudou foi o
+// nome, para cobrir os dois usos que já existiam.
+export function formatTeamDateTime(iso: string): string {
   return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(
     new Date(iso),
   )

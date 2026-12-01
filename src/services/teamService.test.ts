@@ -95,4 +95,44 @@ describe('teamService', () => {
     await expect(renameTeam('Novo')).rejects.toThrow('Nenhuma equipe ativa para esta conta.')
     expect(db.rpc).toHaveBeenCalledWith('rename_team', { p_name: 'Novo' })
   })
+
+  it('repassa o convite pendente em vez do "Registro duplicado." do 23505', async () => {
+    // O raise de 0011:371 sai com errcode 23505, então o `code` que chega aqui é de unique violation.
+    // Sem a frase em TEAM_DOMAIN_ERRORS (teamService.ts:17) o erro escapa para o tradutor genérico e a
+    // pessoa lê "Registro duplicado." num convite que apenas já está pendente — e nada no 23505 diz
+    // isso. É o par negativo do assert de cima, não um enfeite.
+    db.rpc.mockResolvedValue({
+      data: null,
+      error: {
+        message: 'Já existe um convite pendente para esse e-mail.',
+        details: null,
+        hint: null,
+        code: '23505',
+      },
+    })
+    await expect(createTeamInvite('irmao@ber.dev')).rejects.toThrow(
+      'Já existe um convite pendente para esse e-mail.',
+    )
+    await expect(createTeamInvite('irmao@ber.dev')).rejects.not.toThrow('Registro duplicado.')
+    await expect(createTeamInvite('irmao@ber.dev')).rejects.not.toThrow('permissão de acesso.')
+    expect(db.rpc).toHaveBeenCalledWith('create_team_invite', { p_email: 'irmao@ber.dev' })
+  })
+
+  it('traduz a frase do convite pendente mesmo embrulhada no texto do índice', async () => {
+    // O `includes` do match é o que segura o payload real do Postgres, que costuma vir com detalhe
+    // de índice/chave junto da mensagem levantada pela RPC.
+    db.rpc.mockResolvedValue({
+      data: null,
+      error: {
+        message: 'Já existe um convite pendente para esse e-mail.',
+        details: 'Key (team_id, email)=(aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa, irmao@ber.dev) still has a pending row.',
+        hint: null,
+        code: '23505',
+      },
+    })
+    await expect(createTeamInvite('  irmao@ber.dev  ')).rejects.toThrow(
+      'Já existe um convite pendente para esse e-mail.',
+    )
+    expect(db.rpc).toHaveBeenCalledWith('create_team_invite', { p_email: 'irmao@ber.dev' })
+  })
 })

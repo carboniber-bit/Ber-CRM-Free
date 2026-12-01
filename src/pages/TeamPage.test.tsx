@@ -106,6 +106,18 @@ describe('TeamPage', () => {
     expect(screen.getByText('Bernardo')).toBeTruthy()
   })
 
+  it('avisa o erro do refresh sem esconder a equipe carregada', () => {
+    // O gate `error && !team` só avisava quando não havia nada na tela: com equipe carregada, um
+    // refresh que falhava não deixava sinal nenhum e a pessoa continuava lendo um snapshot velho
+    // como se fosse novo. Os dois lados são o produto: o aviso aparece E a lista continua embaixo.
+    renderPage(contextValue({ error: 'Não foi possível carregar a equipe.' }))
+    expect(screen.getByRole('alert').textContent).toContain('Não foi possível carregar a equipe.')
+    expect(screen.getByRole('button', { name: 'Tentar novamente' })).toBeTruthy()
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+    expect(screen.getByText(/2 pessoas compartilham os mesmos cadastros/)).toBeTruthy()
+  })
+
   it('cria a equipe com o nome digitado e recarrega o snapshot', async () => {
     const value = contextValue({ team: null, snapshot: null, members: [], invites: [] })
     vi.mocked(createOwnTeam).mockResolvedValue('team-1')
@@ -128,6 +140,23 @@ describe('TeamPage', () => {
     expect(screen.getByText(/Expirado · expira em/)).toBeTruthy()
     expect(screen.getAllByRole('button', { name: /^Revogar convite para/ }).length).toBe(1)
     expect(screen.getByText(/2 pessoas compartilham os mesmos cadastros/)).toBeTruthy()
+  })
+
+  it('usa o rótulo único de membro sem nome quando não há nome nem e-mail', () => {
+    // Mesma corda que a Configurações passou a usar: as duas telas divergiam ('Membro sem nome'
+    // aqui, 'sem nome' lá), e o texto é produto — quem lê a lista não pode ver duas faltas
+    // diferentes para o mesmo dado ausente.
+    renderPage(contextValue({
+      members: [
+        { user_id: 'u1', email: 'eu@ber.dev', full_name: 'Bernardo', role: 'admin', joined_at: '2026-11-20T12:00:00Z' },
+        { user_id: 'u3', email: null, full_name: null, role: 'admin', joined_at: '2026-11-22T12:00:00Z' },
+      ],
+    }))
+    expect(screen.getByText('Membro sem nome')).toBeTruthy()
+    // Sem full_name a linha de e-mail nem aparece (bloqueio do duplicado, linha 224), então o que se
+    // cobra aqui é o outro lado: o rótulo único não pode virar o texto curto de antes.
+    expect(screen.queryByText('e-mail indisponível')).toBeNull()
+    expect(screen.queryByText(/^sem nome$/)).toBeNull()
   })
 
   it('concorda o verbo quando a equipe tem uma só pessoa', () => {
