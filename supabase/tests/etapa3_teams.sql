@@ -50,7 +50,10 @@
 --                      antes dos casos da Task 4.
 --   t7   RED  hoje   - sem a coluna team_id nao ha o que bloquear; o insert é aceito
 --                      pela policy legacy (owner_id = auth.uid()). Verde a partir da
---                      Secao 7 (policy de insert por equipe) + Secao 6 (not null).
+--                      Secao 7 (policy de insert por equipe) + Secao 6 (not null), e a
+--                      partir do carimbo da Secao 8 o caso asserta tambem a FRASE humana
+--                      ('Equipe não ativa: ...', 42501) e nao só o codigo: o trigger
+--                      BEFORE decide a ordem, a incognita de planner saiu do contrato.
 --   t8   RED  hoje   - team_id default, updated_by e a leitura compartilhada so
 --                      existem com as Secoes 6, 7 e 8. Exercita tambem o audit trail de
 --                      status: o update nomeia `status` para disparar
@@ -413,19 +416,33 @@ savepoint t7;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000003', true);
 do $$
+declare
+  v_state text;
+  v_msg text;
 begin
   begin
     insert into public.leads (name) values ('Sem equipe');
     raise exception 'Caso 7 falhou: insert sem equipe foi aceito';
   exception
-    -- Duas portas recusam a linha e nenhuma delas grava nada: a policy de insert
-    -- (42501) e o not null de team_id (23502), que o default current_user_team_id()
-    -- devolve nulo para quem nao tem equipe. A ordem relativa das duas nao e
-    -- documentada pelo PostgreSQL, entao as duas sao aceitas aqui; a assercao de
-    -- ausencia de linha abaixo e o que realmente fecha o caso.
-    when insufficient_privilege then null; -- esperado (42501)
-    when not_null_violation then null;     -- esperado (23502)
+    -- Quem recusa a linha e quando recusa mudou de dono: o carimbo stamp_team_columns (Seção 8)
+    -- levanta a frase humana com 42501, e como trigger BEFORE roda antes do check de NOT NULL e
+    -- antes do WITH CHECK da policy, a ordem deixou de ser incognita do planner. Os dois `when`
+    -- ficam como defesa, nao como alternativa: se alguma porta mais rapida voltar a ganhar (o
+    -- default de team_id cai, o trigger e desativado), o SQLSTATE muda mas a assercao de frase
+    -- abaixo continua exigindo a mensagem humana -- o caso falha por frase, que e o produto.
+    when insufficient_privilege then      -- esperado (42501), agora vindo do carimbo
+      v_state := returned_sqlstate; v_msg := sqlerrm;
+    when not_null_violation then          -- defesa (23502), inalcancavel com o carimbo ativo
+      v_state := returned_sqlstate; v_msg := sqlerrm;
   end;
+  -- Guard de vacuidade, nao redundancia: com v_msg nulo, `v_msg not like ...` da NULL e o IF abaixo
+  -- nao dispara -- o caso ficaria verde sem nenhuma recusa observada.
+  if v_msg is null then
+    raise exception 'Caso 7 falhou: nenhuma recusa capturada (SQLSTATE?)';
+  end if;
+  if v_msg not like '%Equipe não ativa: crie sua equipe ou aceite um convite.%' then
+    raise exception 'Caso 7 falhou: recusa % sem a frase humana: "%"', v_state, v_msg;
+  end if;
 end $$;
 -- Confirma na tabela, pelo papel dono e portanto imune ao RLS, que nenhuma linha entrou:
 -- como authenticated sem equipe nao enxerga nada, a mesma checagem seria verde por vacuidade.

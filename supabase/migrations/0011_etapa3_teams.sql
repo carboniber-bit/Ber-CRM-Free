@@ -98,9 +98,14 @@ alter table public.teams enable row level security;
 alter table public.team_members enable row level security;
 alter table public.team_invites enable row level security;
 
-revoke all on public.teams from anon, authenticated;
-revoke all on public.team_members from anon, authenticated;
-revoke all on public.team_invites from anon, authenticated;
+-- Os tres revokes nomeiam `public`, como 0009:150-154 e como as funcoes deste arquivo (121, 139,
+-- 176, 526): se o default privileges do schema vier TO public, a ACL traz a linha `=/` e o
+-- privilegio vale para todo papel -- revoke de anon e authenticated sozinho e no-op, a linha `=/`
+-- continua la e o anon segue podendo escrever na tabela, segurado só pela RLS. Retirar `public` e
+-- o que da fundo a frase de baixo na ACL, e nao so no policy.
+revoke all on public.teams from public, anon, authenticated;
+revoke all on public.team_members from public, anon, authenticated;
+revoke all on public.team_invites from public, anon, authenticated;
 grant select on public.teams to authenticated;
 grant select on public.team_members to authenticated;
 grant select on public.team_invites to authenticated;
@@ -486,6 +491,10 @@ begin
   perform pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(coalesce(p_token, 'none'), 0)
   );
+  -- Corrida do team_members_one_team_idx: o lock por token nao serializa duas abas da mesma conta com convites diferentes; trava por usuario no mesmo namespace de create_own_team (210-212).
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(v_user::text || ':accept', 0)
+  );
 
   select i.id, i.team_id, i.email, i.status, i.expires_at, i.invited_by
     into v_invite
@@ -543,14 +552,16 @@ grant execute on function public.preview_team_invite(text) to anon, authenticate
 --
 -- CONTRATO DE ERRO da UI (o que o usuario ve quando nao tem equipe). Depois do
 -- `set not null` + `set default public.current_user_team_id()` da Seção 6, um usuario
--- autenticado SEM equipe que gravar direto pela anon key recebe:
---   * 23502 (null_value) -- "null value in column \"team_id\" ... violates not-null constraint", ou
---   * 42501 (insufficient_privilege) -- da policy `with check (is_team_member(team_id))`.
--- A ORDEM nao e contratual: depende de o planner avaliar o NOT NULL antes do WithCheckOption da
--- policy. O harness reconhece os dois (supabase/tests/etapa3_teams.sql, caso t7, aceita 42501 ou
--- 23502 com justificativa). A mensagem humana combinada para os dois casos e:
---   "Equipe não ativa: crie sua equipe ou aceite um convite."
--- Escrita direta afetada hoje (front-end que inserta/updateia sem RPC). Lista revalidada com
+-- autenticado SEM equipe que gravar direto pela anon key recebe o raise do carimbo da Seção 8:
+--   * 42501 (insufficient_privilege) com a frase "Equipe não ativa: crie sua equipe ou aceite um convite."
+-- A resposta e deterministica porque um trigger BEFORE roda antes do check de NOT NULL (23502) e
+-- antes do WITH CHECK da policy `with check (is_team_member(team_id))` -- ordem documentada do
+-- PostgreSQL, nao observacao de planner: quem decide a ordem e o carimbo, e a antiga incognita de
+-- "qual das duas portas chega primeiro" saiu do contrato. As duas portas continuam recusando a
+-- linha (o default devolve nulo e a policy continua la), por isso o harness nao descartou os dois
+-- `when`: eles viraram defesa, e o caso t7 (supabase/tests/etapa3_teams.sql) passou a assertar a
+-- frase alem do codigo. Escrita direta afetada hoje (front-end que inserta/updateia sem RPC).
+-- Lista revalidada com
 -- `grep -n ".insert(\|.update(\|.delete(\|.upsert(" src/services/*.ts` cruzado com as 16 tabelas:
 --   src/services/leadService.ts:145 (insert), :155-160 e :176 (update), :167 (delete);
 --   src/services/projectTaskService.ts:47 (insert), :55 (update), :62 (delete);
@@ -562,9 +573,11 @@ grant execute on function public.preview_team_invite(text) to anon, authenticate
 -- lead_digital_checks) e na tabela de controle (leads) e faltavam na lista do round 1, que era a
 -- base do mapper de erro das Tasks 7-10. settingsService.ts:38 e :46 ficam fora de proposito:
 -- profiles e user_settings continuam pessoais e nao ganham team_id.
--- O MAPPER desses SQLSTATEs para a mensagem acima AINDA NAO EXISTE: grep de 23502/42501/23505 em
--- src/ devolve zero ocorrencias. Ele e requisito da task de frontend que consumir a pagina
--- /equipe (Task 7-10 do WP4), nao desta task, que e de escopo SQL. Nao criar nada em src/ aqui.
+-- QUEM COBRE A FRASE HOJE: nenhum mapper de SQLSTATE e necessario, e nao vai existir. O raise do
+-- carimbo devolve o texto dele mesmo no `message`, e `'Equipe não ativa'` ja esta em
+-- PASSTHROUGH_MARKERS de `src/lib/db.ts:20` (resolucao do item #353), entao a frase chega inteira
+-- ao toast de qualquer uma das 12 escritas. Mapear 23502/42501 por codigo no front criaria a
+-- segunda fonte de texto para a mesma condicao, que e justamente o que o #353 recusou.
 do $$
 declare
   v_tbl text;
@@ -1125,6 +1138,12 @@ revoke all on function public.owns_lead(uuid) from public, anon, authenticated;
 -- ordenacao alfabetica row-level; citar triggers de statement aqui seria argumento falso.
 -- Esta secao vem DEPOIS do backfill da Seção 6 de proposito: o guard bloquearia o proprio
 -- update de team_id se ja existisse.
+-- O segundo `if` (o raise) e onde mora o CONTRATO DE ERRO reescrito na Seção 5: quem grava direto
+-- sem equipe passa a receber a frase humana com 42501 em vez de um 23502 cru ou do generic RLS,
+-- porque um trigger BEFORE roda antes do check de NOT NULL e antes do WITH CHECK da policy (ordem
+-- documentada do PostgreSQL). Roda em insert e em update (`before insert or update`, loop abaixo):
+-- depois do `set not null` da Seção 6 nao ha linha com team_id nulo, entao o ramo so alcancaria quem
+-- realmente nao tem equipe -- os RPCs da Seção 9/10/11 levantam a mesma frase antes de chegar aqui.
 create or replace function public.stamp_team_columns()
 returns trigger
 language plpgsql
@@ -1134,6 +1153,9 @@ as $$
 begin
   if new.team_id is null then
     new.team_id := public.current_user_team_id();
+  end if;
+  if new.team_id is null then
+    raise exception 'Equipe não ativa: crie sua equipe ou aceite um convite.' using errcode = '42501';
   end if;
   new.updated_by := auth.uid();
   return new;
@@ -2746,6 +2768,16 @@ $$;
 -- Assinatura muda do argumento de autor para p_team: create or replace nao altera
 -- argumentos, entao o overload antigo precisa sair antes. A funcao e auxiliar
 -- de Secao 9) e nao deve ser executavel do cliente.
+-- O revoke logo abaixo do drop NAO tem re-grant de proposito, e e isso que segura a
+-- sentenca do paragrafo anterior. Os quatro chamadores (create_expense, update_expense,
+-- pay_expense, cancel_expense) sao security definer, entao resolvem o EXECUTE pelo papel
+-- do definer e nao pelo do cliente: sem grant nenhum deles perde acesso. O grant devolveria
+-- superficie: a funcao e security definer e le contracts/projects fugindo da RLS, filtrada
+-- apenas por `c.team_id = p_team` / `p.team_id = p_team`, sem conferir p_team contra
+-- current_user_team_id() -- nas maos de um membro viraria oraculo de pertinencia e vazamento
+-- de client_id de equipe alheia. Precedente: 0009:1384 revoga public, anon, authenticated e
+-- nao re-grant, e assim os mesmos quatro chamadores funcionam desde o WP3. Reabrir o grant
+-- e reabrir o C1 da revisao ampla do WP4.
 drop function if exists public.resolve_expense_client_id(uuid, uuid, uuid);
 create or replace function public.resolve_expense_client_id(
   p_team uuid,
@@ -2785,7 +2817,6 @@ begin
 end;
 $$;
 revoke all on function public.resolve_expense_client_id(uuid, uuid, uuid) from public, anon, authenticated;
-grant execute on function public.resolve_expense_client_id(uuid, uuid, uuid) to authenticated;
 create or replace function public.create_expense_category(p_name text)
 returns jsonb
 language plpgsql
