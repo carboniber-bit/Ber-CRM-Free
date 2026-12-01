@@ -6991,12 +6991,27 @@ usuário era evitar repetição no cadastro de leads (a lista de leads é a de a
 - Modify: `src/types/client.ts:40-52` (`Client`)
 - Modify: `src/pages/ClientsPage.tsx:1-17` (imports), `:54-56` (contexto), `:262-275` (bloco `dl` do card)
 - Modify: `src/pages/ClientDetailPage.tsx:1-21` (imports), `:101-103` (`ClientDetailContent`), `:303-304` (linhas de informação)
-- Test: `src/pages/ClientsPage.test.tsx` (12 sítios de render + 2 casos novos)
-- Test: `src/pages/ClientDetailPage.test.tsx:171-180` (harness) e 2 casos novos
+- Test: `src/pages/ClientsPage.test.tsx` (12 sítios de render + 2 casos novos → 14 casos)
+- Test: `src/pages/ClientDetailPage.test.tsx:171-180` (harness) e **3** casos novos → 19 casos
 
 **Interfaces:**
 - Consumes: `useTeamContext()` → `{ members }` (Task 7), `teamMemberName` e `UNKNOWN_AUTHOR_LABEL` (Task 1), `teamValueFixture`/`FIRST_MEMBER_ID` (Task 12).
 - Produces: `Client.team_id?: string | null`, `Client.updated_by?: string | null`, `renderPage(value?: TeamContextValue)` nos dois arquivos de teste. A Task 14 repete o mesmo padrão em Projetos/Despesas.
+
+**Nota de pré-validação (controlador, base `65c2c4a`, medidas feitas na árvore; corrigida na implementação):**
+1. Os 12 sítios de render são exatamente `:91, :104, :120, :136, :151, :166, :175, :187, :204, :222, :238, :262`
+   e `ClientsPage.test.tsx` tem 12 `it(`. Confirmado.
+2. `ClientDetailPage.test.tsx` tem **16** `it(` e um único `renderPage()` em `:171-180`; `ClientFinancePanel`
+   já é mockado em `:53` e `clientService` em `:27`, então não há vazamento de rede ao envolver o provider.
+3. Os mocks de rota estão em `src/routes/AppRoutes.test.tsx:47` (`ClientsPage`) e `:49` (`ClientDetailPage`).
+   Continua válido: nenhuma das duas páginas é renderizada de verdade ali.
+4. `listClients`/`getClient` usam `select('*')` (`src/services/clientService.ts:121,:144`), então
+   `team_id`/`updated_by` chegam sozinhos depois da 0011. **Nenhum serviço muda nesta task.**
+5. `clients` está no loop de colunas da migration (`supabase/migrations/0011_etapa3_teams.sql:572-582`),
+   com o mesmo trigger que carimba `updated_by := auth.uid()` no INSERT — por isso o Step 9 carrega a
+   condição `updated_by !== owner_id` (decisão da Task 12, fix round 1, I-2) e não reabre o defeito.
+6. Referência de forma: `src/pages/LeadDetailPage.tsx:387-395`. Não existe `src/pages/ClientForm.test.tsx`
+   — o formulário mora em `src/components/clients/ClientForm.test.tsx`.
 
 Decisão de escopo: **não** tocar `LeadClientLink` nem `ClientActivity`. `client_activities.created_by`
 já existe (`src/types/client.ts:114`) e a migration 0011 mantém a semântica; exibir "quem registrou
@@ -7162,6 +7177,17 @@ Adicionar os casos ao `describe('ClientDetailPage', …)` existente:
     expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
   })
 
+  it('não diz que houve alteração quando quem alterou é quem cadastrou', async () => {
+    getClient.mockResolvedValue(makeDetail({
+      client: makeClient({ owner_id: FIRST_MEMBER_ID, updated_by: FIRST_MEMBER_ID }),
+    }))
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect(screen.queryByText('Última alteração por')).toBeNull()
+  })
+
   it('não exibe autoria na ficha quando a conta ainda não tem equipe', async () => {
     renderPage(teamValueFixture({ members: [] }))
 
@@ -7171,13 +7197,23 @@ Adicionar os casos ao `describe('ClientDetailPage', …)` existente:
   })
 ```
 
+O caso do meio é o espelho do caso 9 que a Task 12 fechou na fix round 1: `makeClient()` do arquivo tem
+`owner_id: 'owner-1'` e os fixtures pré-existentes não declaram `updated_by`, então **sem a condição do
+Step 9 o caso simplesmente não existe** — é ele que mata o mutante de renderizar a linha sempre. Use os
+dois ids do fixture (`FIRST_MEMBER_ID`/`SECOND_MEMBER_ID`), nunca `'owner-1'`, que viraria 'Autor anterior'.
+
 - [ ] **Step 8: Rodar para confirmar o RED da ficha**
 
 Run: `npx vitest run src/pages/ClientDetailPage.test.tsx`
-Expected: FAIL — os casos existentes passam e o primeiro novo falha com `Unable to find an element with
-the text: Cadastrado por`. Se aparecer `useTeamContext deve ser usado dentro <TeamProvider>` no output
-dos casos existentes, o harness não foi aplicado a algum `renderPage()` — o arquivo só tem um, então a
-correção é no helper.
+Expected: FAIL — os 16 casos existentes passam e **dois** dos novos falham com `Unable to find an element
+with the text: Cadastrado por`: `'mostra quem cadastrou e quem alterou…'` **e** `'não diz que houve
+alteração…'`, porque ambos abrem com `findByText('Cadastrado por')` e a linha só nasce no Step 9. O
+terceiro caso (`'não exibe autoria na ficha…'`) já passa antes do Step 9 e é guarda de regressão contra o
+mutante do gate `members.length > 0` — registre assim, não como RED. (Correção da implementação: o texto
+original prometia que só o primeiro caso falhava e contava o do meio como guarda.) Se aparecer
+`useTeamContext deve ser usado dentro <TeamProvider>` nos casos existentes, o harness não foi aplicado —
+o arquivo só tem um `renderPage()`, então a correção é no helper. Não ajuste caso pré-existente que quebrar
+ao ganhar o provider: a causa seria a página, não o teste.
 
 - [ ] **Step 9: Implementar as linhas da ficha**
 
@@ -7195,20 +7231,29 @@ Em `ClientDetailContent`, depois de `const { toast } = useToast()` (linha **103*
   const { members } = useTeamContext()
 ```
 
-Inserir as linhas entre **Cadastrado em** e **Convertido em** (`src/pages/ClientDetailPage.tsx:303-304`):
+Inserir as linhas entre **Cadastrado em** e **Convertido em** (`src/pages/ClientDetailPage.tsx:303-304`),
+na mesma forma que a ficha de lead entregou na fix round da Task 12:
 
 ```tsx
                 <InfoRow label="Cadastrado em" value={formatDate(detail.client.created_at)} />
                 {members.length > 0 && (
                   <>
                     <InfoRow label="Cadastrado por" value={teamMemberName(members, detail.client.owner_id)} />
-                    <InfoRow label="Última alteração por" value={detail.client.updated_by ? teamMemberName(members, detail.client.updated_by) : null} />
+                    {/* O trigger 0011 carimba updated_by := auth.uid() no próprio INSERT, então
+                        updated_by === owner_id não registra nenhuma edição: a linha fica ausente.
+                        updated_by nulo (linha anterior à migration) mantém a linha com '—'. */}
+                    {detail.client.updated_by !== detail.client.owner_id && (
+                      <InfoRow label="Última alteração por" value={detail.client.updated_by ? teamMemberName(members, detail.client.updated_by) : null} />
+                    )}
                   </>
                 )}
                 <InfoRow label="Convertido em" value={detail.client.converted_at ? formatDate(detail.client.converted_at) : null} />
 ```
 
-`updated_by` é condicional porque `null` significa "ninguém editou desde a migração", não "autor
+Não usar `updated_by ? ... : null` sozinho: como o trigger carimba `updated_by` no INSERT, um cliente que
+ninguém editou ainda chega com `updated_by === owner_id` e a ficha afirmaria uma alteração que não existiu
+(é exatamente o I-2 que a Task 12 fechou; a ficha de lead em `src/pages/LeadDetailPage.tsx:389-395` é a
+referência). `null` mantém a linha com `—` porque significa "linha anterior à migration", não "autor
 desconhecido". O rótulo **Responsável** já existe na mesma lista
 (`src/pages/ClientDetailPage.tsx:290`, `responsible_name`), então a autoria usa **Cadastrado por** —
 mesma decisão da Task 12.
@@ -7216,22 +7261,41 @@ mesma decisão da Task 12.
 - [ ] **Step 10: Rodar para confirmar o GREEN da ficha**
 
 Run: `npx vitest run src/pages/ClientDetailPage.test.tsx`
-Expected: PASS — todos os casos do arquivo (pré-existentes + 2 novos).
+Expected: PASS — todos os casos do arquivo (16 pré-existentes + 3 novos = 19).
 
-- [ ] **Step 11: Gate da task**
+- [ ] **Step 11: Gate da task (focus — Ruling R8 do ledger)**
 
-Run: `npm test && npm run build && npm run lint`
-Expected: suíte verde, build e lint exit 0. `AppRoutes.test.tsx` não é afetado porque mockeia
-`../pages/ClientsPage` (`src/routes/AppRoutes.test.tsx:45`) e `../pages/ClientDetailPage` (`:47`).
-`ClientFinancePanel.test.tsx` mockeia `../finance/ExpensePanel` (`:33`) e não renderiza Clientes, então
-continua independente do contexto.
+**Não rode `npm test` inteiro** — duas suítes Vitest concorrentes deadlockam neste repo (testes verdes,
+exit 1); a suíte completa é do controlador. Rode só os arquivos que esta task toca, mais os consumidores
+diretos do tipo `Client`:
 
-- [ ] **Step 12: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
+Run: `npx vitest run src/pages/ClientsPage.test.tsx src/pages/ClientDetailPage.test.tsx src/components/clients src/services/clientService.test.ts src/pages/PipelinePage.test.tsx`
+Expected: PASS — 7 arquivos (ClientsPage, ClientDetailPage, PipelinePage, `src/components/clients/ClientForm`,
+`src/components/clients/ClientFinancePanel`, `src/components/clients/ClientHistory` e `clientService`).
+Não existe `src/pages/ClientForm.test.tsx`.
+
+Run: `npm run build`
+Expected: exit 0 (`tsc -b` — imports não usados em `.test.tsx` quebram aqui, `noUnusedLocals`).
+
+Run: `npx oxlint src/pages/ClientsPage.tsx src/pages/ClientDetailPage.tsx src/types/client.ts src/pages/ClientsPage.test.tsx src/pages/ClientDetailPage.test.tsx`
+Expected: exit 0, sem erro novo. A baseline do repo inteiro é do controlador.
+
+`AppRoutes.test.tsx` não é afetado porque mockeia `../pages/ClientsPage`
+(`src/routes/AppRoutes.test.tsx:47`) e `../pages/ClientDetailPage` (`:49`) — nenhuma das duas páginas é
+renderizada ali. `ClientDetailPage.test.tsx` já mockeia `ClientFinancePanel` (`:53`) e `clientService`
+(`:27`), então envolver o provider não abre rede.
+
+- [ ] **Step 12: Commits locais (autorizados pelo dispatch; nunca push)**
 
 ```bash
 git add src/types/client.ts src/pages/ClientsPage.tsx src/pages/ClientsPage.test.tsx src/pages/ClientDetailPage.tsx src/pages/ClientDetailPage.test.tsx
 git commit -m "feat: exibir quem cadastrou cada cliente"
 ```
+
+Depois, se o texto do plano foi corrigido ao implementar (contagem de casos, condição de `updated_by`,
+referências de linha do gate), espelhe em `docs/superpowers/plans/2026-11-30-etapa3-equipe-colaboracao.md`
+e comite à parte: `git commit -m "docs(wp4): espelhar a task 13 no plano"`. Sem git identity configurada,
+prefixe `git -c user.name=… -c user.email=… commit …`.
 
 ---
 
