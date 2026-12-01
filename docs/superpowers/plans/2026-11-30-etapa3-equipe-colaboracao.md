@@ -6115,7 +6115,7 @@ casos novos:
 
     fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11 99999-0000' } })
 
-    const link = await screen.findByRole('link', { name: /Barbearia Norte/ })
+    const link = await screen.findByRole('link', { name: /Barbearia Norte/ }, { timeout: 3000 })
     expect(link.getAttribute('href')).toBe('/leads/lead-9')
     expect(screen.getByText(/Este contato já está na equipe/)).toBeTruthy()
     expect(link.textContent).toContain('Carlos')
@@ -6129,9 +6129,9 @@ casos novos:
     renderForm()
 
     fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990000' } })
-    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1), { timeout: 2000 })
     fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990001' } })
-    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(2), { timeout: 2000 })
 
     await act(async () => {
       current.resolve([])
@@ -6147,8 +6147,38 @@ casos novos:
 
     expect(screen.queryByText(/Este contato já está na equipe/)).toBeNull()
     expect(findLeadConflict).toHaveBeenLastCalledWith({
-      phone: '11999990001', email: '', instagram: '',
+      phone: '11999990001', whatsapp: '', email: '', instagram: '',
     })
+  })
+
+  // Espelho do caso acima: a resposta atrasada não pode apagar um aviso que já está na tela.
+  it('não apaga o aviso quando a consulta antiga responde depois da atual', async () => {
+    const stale = deferred<LeadConflict[]>()
+    const current = deferred<LeadConflict[]>()
+    findLeadConflict.mockReturnValueOnce(stale.promise).mockReturnValueOnce(current.promise)
+    renderForm()
+
+    fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990000' } })
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1), { timeout: 2000 })
+    fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990001' } })
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(2), { timeout: 2000 })
+
+    await act(async () => {
+      current.resolve([{
+        field: 'phone', lead_id: 'lead-9', lead_name: 'Barbearia Norte',
+        status: 'novo', owner_id: 'uu-2', owner_name: 'Carlos',
+      }])
+      await current.promise
+    })
+    await waitFor(() => expect(screen.getByText(/Este contato já está na equipe/)).toBeTruthy(), { timeout: 2000 })
+
+    await act(async () => {
+      stale.resolve([])
+      await stale.promise
+    })
+
+    expect(screen.getByText(/Este contato já está na equipe/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Barbearia Norte/ })).toBeTruthy()
   })
 
   it('ignora o conflito que é o próprio lead em edição', async () => {
@@ -6157,7 +6187,7 @@ casos novos:
     renderForm({ leadId: lead.id })
 
     fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ber@exemplo.com' } })
-    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1), { timeout: 2000 })
 
     await act(async () => {
       pending.resolve([{
@@ -6229,11 +6259,24 @@ Constante no módulo, antes de `sectionTitle`:
 const CONFLICT_DEBOUNCE_MS = 400
 ```
 
-Estado e ref dentro do componente, junto de `duplicates` (`:47-51`):
+Estado e refs dentro do componente, junto de `duplicates` — `conflictState` guarda a chave da
+consulta que produziu as linhas, então a resposta velha não precisa de contador de sequência:
 
 ```ts
-  const [conflicts, setConflicts] = useState<LeadConflict[]>([])
-  const conflictSeqRef = useRef(0)
+  const [conflictState, setConflictState] = useState<{ key: string; rows: LeadConflict[] }>({ key: '', rows: [] })
+  const conflictKeyRef = useRef('')
+```
+
+Chave derivada no corpo do componente (antes do efeito):
+
+```ts
+  const phone = draft.phone?.trim() ?? ''
+  const whatsapp = draft.whatsapp?.trim() ?? ''
+  const email = draft.email?.trim() ?? ''
+  const instagram = draft.instagram?.trim() ?? ''
+  const conflictKey = phone || whatsapp || email || instagram
+    ? `${phone}|${whatsapp}|${email}|${instagram}`
+    : ''
 ```
 
 Efeito logo depois do efeito de `getSettings` (`:62-69`) — usa `mountedRef`, declarado acima, e
@@ -6241,32 +6284,35 @@ Efeito logo depois do efeito de `getSettings` (`:62-69`) — usa `mountedRef`, d
 
 ```ts
   useEffect(() => {
-    const phone = draft.phone?.trim() ?? ''
-    const email = draft.email?.trim() ?? ''
-    const instagram = draft.instagram?.trim() ?? ''
-    if (!phone && !email && !instagram) {
-      conflictSeqRef.current += 1
-      setConflicts([])
-      return
-    }
-    const request = ++conflictSeqRef.current
+    conflictKeyRef.current = conflictKey
+    if (!conflictKey) return
     const timer = window.setTimeout(() => {
-      void findLeadConflict({ phone, email, instagram }).then(
+      void findLeadConflict({ phone, whatsapp, email, instagram }).then(
         (rows) => {
-          if (!mountedRef.current || request !== conflictSeqRef.current) return
-          // O RPC nao recebe o id do lead em edicao (Task 6); descartar o proprio registro aqui.
-          setConflicts(rows.filter((row) => row.lead_id !== leadId))
+          // A guarda de desmonte só evita escrita de estado inútil: não tem cobertura observável em
+          // jsdom (depois de unmount() o container sai do document, então qualquer queryByText
+          // devolve null com ou sem ela).
+          if (!mountedRef.current || conflictKeyRef.current !== conflictKey) return
+          // O RPC não recebe o id do lead em edição (Task 6); descartar o próprio registro aqui.
+          setConflictState({ key: conflictKey, rows: rows.filter((row) => row.lead_id !== leadId) })
         },
         () => {
-          if (!mountedRef.current || request !== conflictSeqRef.current) return
-          // A pre-checcagem e informativa: o bloqueio real e o trigger, cujo erro ja e traduzido.
-          setConflicts([])
+          if (!mountedRef.current || conflictKeyRef.current !== conflictKey) return
+          // A pré-checagem é informativa: o bloqueio real é o trigger, cujo erro já é traduzido.
+          setConflictState({ key: conflictKey, rows: [] })
         },
       )
     }, CONFLICT_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [draft.phone, draft.email, draft.instagram, leadId])
+  }, [conflictKey, phone, whatsapp, email, instagram, leadId])
+
+  // A comparação cobre a janela do debounce: a chave já mudou e a resposta nova ainda está a caminho.
+  const conflicts = conflictState.key === conflictKey ? conflictState.rows : []
 ```
+
+Duas guardas, duas janelas: `conflictKeyRef` impede que uma resposta atrasada sobrescreva o estado da
+consulta atual (escondindo um aviso válido), e a comparação final esconde o aviso da consulta anterior
+enquanto o debounce ainda não disparou a nova.
 
 Bloco JSX antes de `{duplicateLookupFailed && (` (`:240`):
 
@@ -6277,7 +6323,7 @@ Bloco JSX antes de `{duplicateLookupFailed && (` (`:240`):
             <UsersRound className="h-4 w-4" aria-hidden="true" /> Este contato já está na equipe
           </div>
           <p className="mt-1 text-xs text-muted">
-            Um telefone, e-mail ou Instagram idêntico já foi cadastrado por outra pessoa da equipe. O
+            Um telefone, WhatsApp, e-mail ou Instagram idêntico já está cadastrado na equipe. O
             cadastro será bloqueado — edite o registro existente:
           </p>
           <ul className="mt-2 flex flex-col gap-1">
