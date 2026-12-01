@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, type ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -86,6 +86,34 @@ function StateProbe() {
   return <p>{JSON.stringify(publish(value))}</p>
 }
 
+// useLayoutEffect roda no commit, antes do checkpoint de microtasks que antecede o paint — é a única
+// janela em que o frame sujo da troca de conta é observável. `useEffect` do filho não serve: a última
+// gravação sobrescreve o frame da troca. Medido nesta rodada: contra `2a0cd3f` os 13 casos que já
+// existiam passam (as 3 falhas do RED são todas de casos novos), e a sonda de commit pega o frame
+// sujo (`t7fix2-red.log:29` para u1→u2 e `:48` para u1→sessão nula).
+interface CommitFrame {
+  team: string | null
+  hasSnapshot: boolean
+  loading: boolean
+  domHasU1: boolean
+}
+const frames: CommitFrame[] = []
+
+function CommitProbe() {
+  const value = useTeamContext()
+  useLayoutEffect(() => {
+    frames.push({
+      team: value.team?.name ?? null,
+      hasSnapshot: value.snapshot !== null,
+      loading: value.loading,
+      // nome da equipe + e-mail do roster de u1 no DOM daquele commit, exatamente o que a Task 8 pinta
+      domHasU1: document.body.textContent?.includes('Ber Studio') === true
+        || document.body.textContent?.includes('eu@ber.dev') === true,
+    })
+  }, [value])
+  return <p>{JSON.stringify({ team: value.team?.name ?? null, loading: value.loading })}</p>
+}
+
 function sessionTree(session: Session | null, probe: () => ReactNode = () => <Probe />) {
   return (
     <AuthContext.Provider value={{ session, user: session?.user ?? null, loading: false, signOut: vi.fn() }}>
@@ -115,6 +143,7 @@ describe('TeamProvider', () => {
     vi.mocked(getTeamSnapshot).mockReset()
     seen.value = null
     seen.published = null
+    frames.length = 0
   })
 
   it('não consulta o banco sem sessão', async () => {
@@ -227,6 +256,92 @@ describe('TeamProvider', () => {
     expect(screen.queryByText(/Ber Studio/)).toBeNull()
   })
 
+  it('nenhum commit da conta nova contém dado da conta anterior', async () => {
+    const firstCall = deferred()
+    const secondCall = deferred()
+    vi.mocked(getTeamSnapshot)
+      .mockReturnValueOnce(firstCall.promise)
+      .mockReturnValueOnce(secondCall.promise)
+    const view = renderWithSession(session, () => <CommitProbe />)
+    await act(async () => { firstCall.resolve(snapshot) })
+    await waitFor(() => expect(frames.some((frame) => frame.hasSnapshot && frame.team === 'Ber Studio')).toBe(true))
+
+    const switchIndex = frames.length
+    view.rerender(sessionTree(otherSession, () => <CommitProbe />))
+    const afterSwitch = frames.slice(switchIndex)
+
+    // Sem este guarda, as três asserções abaixo seriam satisfeitas por uma sonda que não gravou nada.
+    expect(afterSwitch.length).toBeGreaterThan(0)
+    // I5: nem o snapshot nem o DOM de nenhum commit da conta nova podem trazer a equipe de u1.
+    expect(afterSwitch.some((frame) => frame.hasSnapshot && frame.team === 'Ber Studio')).toBe(false)
+    expect(afterSwitch.some((frame) => frame.domHasU1)).toBe(false)
+    // Gate `loading && !team` da Task 8/9: em todo frame depois da troca, ou há carga em voo, ou não há equipe.
+    expect(afterSwitch.every((frame) => frame.loading || frame.team === null)).toBe(true)
+
+    await act(async () => { secondCall.resolve(otherSnapshot) })
+    expect(frames.at(-1)?.team).toBe('Equipe do Irmão')
+    expect(frames.at(-1)?.loading).toBe(false)
+    expect(frames.slice(switchIndex).some((frame) => frame.domHasU1)).toBe(false)
+  })
+
+  it('sessão que some no mesmo dispositivo não comita dado da conta anterior', async () => {
+    vi.mocked(getTeamSnapshot).mockResolvedValue(snapshot)
+    const view = renderWithSession(session, () => <CommitProbe />)
+    await waitFor(() => expect(frames.some((frame) => frame.hasSnapshot)).toBe(true))
+
+    const switchIndex = frames.length
+    view.rerender(sessionTree(null, () => <CommitProbe />))
+    const afterSwitch = frames.slice(switchIndex)
+
+    expect(afterSwitch.length).toBeGreaterThan(0)
+    expect(afterSwitch.some((frame) => frame.hasSnapshot && frame.team === 'Ber Studio')).toBe(false)
+    expect(afterSwitch.some((frame) => frame.domHasU1)).toBe(false)
+    expect(afterSwitch.every((frame) => frame.loading || frame.team === null)).toBe(true)
+  })
+
+  it('a resposta atrasada não derruba o loading da carga vigente', async () => {
+    const firstCall = deferred()
+    const secondCall = deferred()
+    const thirdCall = deferred()
+    vi.mocked(getTeamSnapshot)
+      .mockReturnValueOnce(firstCall.promise)
+      .mockReturnValueOnce(secondCall.promise)
+      .mockReturnValueOnce(thirdCall.promise)
+    const view = renderWithSession(session, () => <CommitProbe />)
+
+    // Regra 4: no primeiro render de uma identidade nova o `loading` já é true. Sem isso existe um
+    // commit publicado com `loading:false` e `team:null` antes de qualquer resposta.
+    expect(frames[0]?.loading).toBe(true)
+    expect(frames[0]?.hasSnapshot).toBe(false)
+    expect(getTeamSnapshot).toHaveBeenCalledTimes(1)
+
+    const switchIndex = frames.length
+    view.rerender(sessionTree(otherSession, () => <CommitProbe />))
+    expect(frames.slice(switchIndex).every((frame) => frame.loading)).toBe(true)
+
+    // A resposta de u1 chega com a carga de u2 em voo: descartada, sem publicar e sem soltar o loading.
+    await act(async () => { firstCall.resolve(snapshot) })
+    expect(frames.slice(switchIndex).some((frame) => frame.team === 'Ber Studio')).toBe(false)
+    expect(frames.slice(switchIndex).every((frame) => frame.loading)).toBe(true)
+
+    // Voltando para u1, a resposta descartada não pode ter virado o snapshot vigente da conta.
+    const backIndex = frames.length
+    view.rerender(sessionTree(session, () => <CommitProbe />))
+    expect(frames.slice(backIndex).some((frame) => frame.hasSnapshot)).toBe(false)
+    expect(frames.slice(backIndex).every((frame) => frame.loading)).toBe(true)
+
+    // Agora u2 é a resposta atrasada: também não publica nada enquanto u1 está em voo.
+    await act(async () => { secondCall.resolve(otherSnapshot) })
+    expect(frames.slice(backIndex).some((frame) => frame.team === 'Equipe do Irmão')).toBe(false)
+    expect(frames.at(-1)?.loading).toBe(true)
+    expect(frames.at(-1)?.hasSnapshot).toBe(false)
+
+    await act(async () => { thirdCall.resolve(snapshot) })
+    expect(frames.at(-1)?.team).toBe('Ber Studio')
+    expect(frames.at(-1)?.loading).toBe(false)
+    expect(getTeamSnapshot).toHaveBeenCalledTimes(3)
+  })
+
   it('refresh publica loading e limpa o erro sem esperar a resposta', async () => {
     vi.mocked(getTeamSnapshot).mockRejectedValueOnce(
       new Error('Falha de conexão com o Supabase. Verifique sua internet.'),
@@ -251,6 +366,84 @@ describe('TeamProvider', () => {
     expect(seen.published?.loading).toBe(false)
     expect(seen.published?.team).toBe('Ber Studio')
     expect(seen.published?.error).toBeNull()
+  })
+
+  it('refresh mantém o snapshot na tela enquanto recarrega', async () => {
+    vi.mocked(getTeamSnapshot).mockResolvedValueOnce(snapshot)
+    renderWithSession(session, () => <StateProbe />)
+    await waitFor(() => expect(seen.published?.team).toBe('Ber Studio'))
+    expect(seen.published?.hasSnapshot).toBe(true)
+
+    const nextCall = deferred()
+    vi.mocked(getTeamSnapshot).mockReturnValueOnce(nextCall.promise)
+    let inflight!: Promise<void>
+    act(() => { inflight = seen.value!.refresh() })
+
+    // I6: a linha de `hasSnapshot`/`team` é o que falta no caso acima — sem ela, esvaziar a tela em
+    // todo refresh passa (mutante medido na re-revisão em `t7rev2-scratch4.log:98`).
+    expect(seen.published?.loading).toBe(true)
+    expect(seen.published?.hasSnapshot).toBe(true)
+    expect(seen.published?.team).toBe('Ber Studio')
+    expect(seen.published?.members).toBe(1)
+    expect(seen.published?.invites).toBe(0)
+    expect(getTeamSnapshot).toHaveBeenCalledTimes(2)
+
+    await act(async () => { nextCall.resolve(snapshot) })
+    await inflight
+    expect(seen.published?.loading).toBe(false)
+    expect(seen.published?.hasSnapshot).toBe(true)
+    expect(seen.published?.team).toBe('Ber Studio')
+  })
+
+  it('refresh sem sessão não consulta e não publica loading', async () => {
+    vi.mocked(getTeamSnapshot).mockResolvedValue(snapshot)
+    renderWithSession(null, () => <StateProbe />)
+    await waitFor(() => expect(seen.published?.loading).toBe(false))
+    expect(seen.published?.hasSnapshot).toBe(false)
+    expect(getTeamSnapshot).not.toHaveBeenCalled()
+
+    let inflight!: Promise<void>
+    act(() => { inflight = seen.value!.refresh() })
+    await act(async () => { await inflight })
+
+    // I6: é o gate de entrada de `load`. Sem ele a RPC roda sem sessão e a resposta é publicada
+    // (mutante medido na re-revisão em `t7rev2-scratch2.log:95`).
+    expect(getTeamSnapshot).toHaveBeenCalledTimes(0)
+    expect(seen.published?.loading).toBe(false)
+    expect(seen.published?.hasSnapshot).toBe(false)
+    expect(seen.published?.team).toBeNull()
+  })
+
+  // Caracterização do contrato M7 (`refresh` de um `value` capturado antes da troca de sessão),
+  // medida nesta rodada: a chamada roda (3 consultas), não publica nada da conta antiga para a
+  // vigente, e o `inflight` do closure antigo toma o slot — a resposta da carga vigente é
+  // descartada e `loading` continua true. Os quatro `expect` abaixo são o estado atual do
+  // provider, não uma desejabilidade: se o contrato mudar, este caso muda junto.
+  it('refresh de closure antigo consulta e não publica a conta antiga para a vigente', async () => {
+    const firstCall = deferred()
+    const currentCall = deferred()
+    const staleRefreshCall = deferred()
+    vi.mocked(getTeamSnapshot)
+      .mockReturnValueOnce(firstCall.promise)
+      .mockReturnValueOnce(currentCall.promise)
+      .mockReturnValueOnce(staleRefreshCall.promise)
+    const view = renderWithSession(session, () => <StateProbe />)
+    await waitFor(() => expect(seen.published?.loading).toBe(true))
+    const refreshDeU1 = seen.value!.refresh
+
+    view.rerender(sessionTree(otherSession, () => <StateProbe />))
+    expect(seen.published?.loading).toBe(true)
+    expect(seen.published?.team).toBeNull()
+
+    await act(async () => { void refreshDeU1() })
+    expect(getTeamSnapshot).toHaveBeenCalledTimes(3)
+    await act(async () => { staleRefreshCall.resolve(snapshot) })
+    expect(seen.published?.team).toBeNull()
+    expect(seen.published?.hasSnapshot).toBe(false)
+
+    await act(async () => { currentCall.resolve(otherSnapshot) })
+    expect(seen.published?.team).toBeNull()
+    expect(seen.published?.loading).toBe(true)
   })
 
   it('o valor do contexto é estável entre renders sem mudança de dados', async () => {

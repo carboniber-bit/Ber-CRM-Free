@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useAuth } from '../../hooks/useAuth'
 import { isTeamSnapshotReady } from '../../lib/teams'
 import { getTeamSnapshot } from '../../services/teamService'
@@ -11,59 +11,80 @@ const FALLBACK_ERROR = 'Não foi possível carregar a equipe.'
 const NO_MEMBERS: TeamMember[] = []
 const NO_INVITES: TeamInvite[] = []
 
+// O estado carrega o dono dos dados publicados (`ownerId`) e o dono da requisição em voo
+// (`inflight`). Assim não existe estado "sujo" a limpar: publicação é derivada, não escrita.
+// Custo medido do slot único de `inflight`: `refresh()` de um closure capturado antes da troca de
+// sessão toma o slot e a resposta da carga vigente é descartada — caracterizado no caso "refresh de
+// closure antigo consulta e não publica a conta antiga para a vigente" e, contra o código de
+// `2a0cd3f` (onde a mesma chamada era no-op), em `t7fix2-round1-comportamento.log`.
+interface TeamState {
+  ownerId: string | null
+  inflight: string | null
+  snapshot: TeamSnapshot | null
+  error: string | null
+}
+
+const NO_DATA: TeamState = { ownerId: null, inflight: null, snapshot: null, error: null }
+
 export function TeamProvider({ children }: { children: ReactNode }) {
   const { session } = useAuth()
   const userId = session?.user.id ?? null
-  const [snapshot, setSnapshot] = useState<TeamSnapshot | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [state, setState] = useState<TeamState>(NO_DATA)
 
-  const userIdRef = useRef(userId)
-  // Sincronizado no render: a identidade da resposta é a da chamada, não a do `finally`. Uma
-  // resposta atrasada de outra conta é descartada — nada publicado, nada de `loading` preso.
-  // Escrever o ref no render é o único ponto que conhece a sessão *deste* render: sincronizar
-  // no efeito deixaria a microtask da conta anterior escrever antes da limpeza (C1). Sem esta
-  // diretiva o arquivo custa 1 aviso (`react(refs)`), medido 30→29 com ela.
-  // oxlint-disable-next-line react/refs
-  userIdRef.current = userId
+  // Publicação derivada do dono, no render: `mine` compara o dono gravado no estado com a sessão
+  // deste render, então o que outra conta escreveu não chega ao contexto — não há o que limpar em
+  // efeito. Medido no RED desta rodada com sonda de commit (`t7fix2-red.log:29` para u1→u2 e
+  // `:48` para u1→sessão nula): com a limpeza em `useEffect` de `2a0cd3f`, `afterSwitch` tinha frame
+  // com `hasSnapshot:true` e `team` da conta anterior; com a derivação os dois casos fecham.
+  // `loading` sai da mesma derivação, e é isso que faz o primeiro frame de uma identidade nova já
+  // ser `loading:true` (medido como `frames[0]` no caso "a resposta atrasada não derruba o loading
+  // da carga vigente"; o mutante 5, `loading = reloading`, quebra exatamente ali).
+  const mine = state.ownerId === userId
+  const reloading = userId !== null && state.inflight === userId
+  const snapshot = mine ? state.snapshot : null
+  const error = mine && !reloading ? state.error : null
+  const loading = reloading || (userId !== null && state.ownerId !== userId)
 
   const load = useCallback(async () => {
-    // `refresh` pode ser segurado por um filho depois da troca de conta: sair sem escrever é
-    // o que impede o `loading` de u1 de travar o de u2.
-    if (!userId || userIdRef.current !== userId) return
-    setLoading(true)
-    setError(null)
+    // Gate de entrada: sem sessão não se consulta nada. Medido no mutante 1 (`t7fix2-mutants.log:1`):
+    // sem esta linha o caso "refresh sem sessão não consulta e não publica loading" falha em
+    // `toHaveBeenCalledTimes(0)` — a RPC roda 1× sem sessão.
+    if (!userId) return
+    setState((prev) => (prev.inflight === userId ? prev : { ...prev, inflight: userId }))
     try {
       const next = await getTeamSnapshot()
-      if (userIdRef.current !== userId) return
-      // Contrato de `list_team_snapshot`: `team: null` é o estado "conta sem equipe", não um
-      // erro. Publicar só snapshot pronto deixa `snapshot !== null` significando
-      // "equipe ativa carregada" — a mesma leitura que as Tasks 8/9/10 fazem de `team`.
-      setSnapshot(isTeamSnapshotReady(next) ? next : null)
+      // Toda escrita é funcional e gated por `inflight`: a resposta de uma conta que já não é a
+      // carga vigente não muda o estado. Medido no mutante 2 (escrita de sucesso incondicional):
+      // quebra o frame com `hasSnapshot` aberto pelo retorno para u1, no caso "a resposta atrasada
+      // não derruba o loading da carga vigente", e o caso "descarta a resposta atrasada da conta
+      // anterior" — 3 casos vermelhos (`t7fix2-mutant-2.log`).
+      setState((prev) => prev.inflight === userId
+        ? {
+          ownerId: userId,
+          inflight: null,
+          // Contrato de `list_team_snapshot`: `team: null` é o estado "conta sem equipe", não um
+          // erro. Publicar só snapshot pronto deixa `snapshot !== null` significando
+          // "equipe ativa carregada" — a mesma leitura que as Tasks 8/9/10 fazem de `team`.
+          snapshot: isTeamSnapshotReady(next) ? next : null,
+          error: null,
+        }
+        : prev)
     } catch (e) {
-      if (userIdRef.current !== userId) return
-      setSnapshot(null)
-      setError(e instanceof Error ? e.message : FALLBACK_ERROR)
-    } finally {
-      if (userIdRef.current === userId) setLoading(false)
+      setState((prev) => prev.inflight === userId
+        ? { ownerId: userId, inflight: null, snapshot: null, error: e instanceof Error ? e.message : FALLBACK_ERROR }
+        : prev)
     }
   }, [userId])
 
   useEffect(() => {
-    // Troca de conta no mesmo dispositivo, ou sessão que sumiu: o snapshot anterior nunca é
-    // publicado enquanto a nova carga não chega, senão o gate `loading && !team` da Task 8/9
-    // deixa passar a equipe de outra pessoa. `loading` é estado escrito (I1 pede `useState`
-    // síncrono), então a limpeza não pode virar derivação no render e o aviso volta.
-    // Medido em `npx oxlint`: 29 warnings no total, 18 deles react(set-state-in-effect) — os
-    // três arquivos citados pela versão antiga deste comentário somam 4 (ContractPanel 2,
-    // LeadEditPage 1, ExpensePanel 1), não "~10". Suprimido só aqui: o baseline fica em 29.
+    if (!userId) return
+    // O corpo do efeito não escreve estado: só dispara a carga da conta deste render. A regra ancora
+    // na linha do `void load()` porque `load` escreve: medido em `npx oxlint` sem a diretiva
+    // (`t7fix2-lint-nodirective.log`) → 29 warnings, e o único do arquivo é o deste `void load()`.
+    // Com a diretiva → 28 warnings / 0 errors no projeto e 0 em `npx oxlint src/components/teams`
+    // (`t7fix2-lint-final.log`). `react(refs)` é zero neste arquivo: o de `2a0cd3f` tem 2 diretivas
+    // e, sem a de refs, 1 aviso `react(refs)` em `:27:12` (`t7fix2-lint-round1.log`).
     // oxlint-disable-next-line react/set-state-in-effect
-    setSnapshot(null)
-    setError(null)
-    if (!userId) {
-      setLoading(false)
-      return
-    }
     void load()
   }, [userId, load])
 
