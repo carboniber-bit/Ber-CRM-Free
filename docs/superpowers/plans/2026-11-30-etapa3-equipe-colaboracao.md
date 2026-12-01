@@ -34,6 +34,14 @@ Cada task exige implicitamente esta seção inteira.
   `git -c user.name=carboniber-bit -c user.email=carboniber@gmail.com commit`.
 - **Numeração de migrations:** WP4 = `0011_etapa3_teams.sql`. Settings/backup viram `0012`, segurança/auditoria vira `0013`/`0014` (Task 2 trata dos documentos).
 - **Testes:** TDD (RED → GREEN) em todo código de produção; gate de cada task = `npm test`, `npm run build`, `npm run lint` verdes. Cada gate redireciona para um log em `.superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/`, imprime `echo "<nome> exit=$?"` e só então é filtrado com `grep -a` — nunca `| tail` (o exit sairia do `tail`) e nunca encadear gate com `git commit`.
+- **Divisão de gate (convenção que substitui o texto dos passos já medidos):** a task roda **gate focado**
+  (`npx vitest run <arquivos tocados>` + `npx tsc -b` + `npx oxlint` nos arquivos-alvo); a suíte inteira, o
+  `npm run build` e o lint de repo pertencem ao **controlador**, um comando por vez. As linhas
+  `Run: npm test && npm run build && npm run lint` que ficaram em passos das Tasks 3–16 são histórico: `&&`
+  esconde o exit do comando que falhou e há registro de duas suítes do Vitest simultâneas deadlockando
+  nesta máquina (suíte verde, exit 1) — por isso o controlador também nunca despacha duas suítes completas
+  concorrentes. Medido nesta execução: `oxlint src supabase/tests` = 28 warnings / 0 errors é a baseline, e
+  `npm test` = 89 arquivos / 1485 testes.
 
 ---
 
