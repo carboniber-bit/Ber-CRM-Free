@@ -4792,7 +4792,7 @@ git commit -m "feat: adicionar página de equipe com membros e convites"
 **Files:**
 - Create: `src/components/teams/TeamNotice.tsx`
 - Test: `src/components/teams/TeamNotice.test.tsx`
-- Modify: `src/layouts/AppLayout.tsx:255-256` (banner entre `</header>` e `<main>`; medido na árvore sem a Task 8 — depois do item de nav extra da Task 8 o par vira `256-257`, então ancorar pelo conteúdo: a linha `</header>` seguida de `<main className="dot-grid flex-1 p-4 md:p-8">`)
+- Modify: `src/layouts/AppLayout.tsx:256-257` (banner entre `</header>` e `<main>`; re-medido depois do commit da Task 8 — era `255-256` e deslocou +1 com o item de nav `Equipe` em `:42`. Ancorar pelo conteúdo: a linha `</header>` seguida de `<main className="dot-grid flex-1 p-4 md:p-8">`)
 - Modify: `src/layouts/AppLayout.test.tsx:8` (import) e `:23-35` (Provider no harness)
 - Modify: `src/pages/SettingsPage.tsx:1-11` (imports) e `:93` (card depois de Perfil)
 - Test: `src/pages/SettingsPage.test.tsx` (mock do contexto + dois casos)
@@ -4903,7 +4903,7 @@ export function TeamNotice() {
 }
 ```
 
-Em `src/layouts/AppLayout.tsx`, importar junto dos demais componentes (depois da linha 9) e renderizar entre o fechamento do `header` (linha 255) e o `<main>` (linha 256):
+Em `src/layouts/AppLayout.tsx`, importar junto dos demais componentes (depois da linha 9) e renderizar entre o fechamento do `header` (linha 256) e o `<main>` (linha 257):
 
 ```tsx
 import { TeamNotice } from '../components/teams/TeamNotice'
