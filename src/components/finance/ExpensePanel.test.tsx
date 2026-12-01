@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExpenseCategory, FinancialExpense } from '../../types/finance'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, memberFixtures } from '../../test/teamFixtures'
 
 const mocks = vi.hoisted(() => ({
   listExpenses: vi.fn(), listExpensesForClient: vi.fn(), listCategories: vi.fn(), payExpense: vi.fn(), cancelExpense: vi.fn(),
@@ -267,5 +268,33 @@ describe('ExpensePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancelar despesa' }))
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cancelamento' }))
     await waitFor(() => expect(mocks.cancelExpense).toHaveBeenCalledTimes(2))
+  })
+
+  it('pareia despesa e autor no painel', async () => {
+    mocks.listExpenses.mockResolvedValue([
+      { ...expense, owner_id: FIRST_MEMBER_ID },
+      {
+        ...expense, id: 'expense-2', description: 'Luz', category_id: null,
+        expense_date: '2026-11-02', owner_id: SECOND_MEMBER_ID,
+      },
+    ])
+    const { container } = render(<ExpensePanel projects={[]} contracts={[]} members={memberFixtures} />)
+    await screen.findByText('Servidor')
+
+    const pares = Array.from(container.querySelectorAll('article')).map((cartao) => ({
+      despesa: cartao.querySelector('h3')?.textContent?.trim(),
+      linha: cartao.querySelector('p')?.textContent,
+    }))
+    expect(pares).toEqual([
+      { despesa: 'Servidor', linha: 'Hospedagem · 2026-11-01 · por Bernardo' },
+      { despesa: 'Luz', linha: 'Sem categoria · 2026-11-02 · por irmao@ber.dev' },
+    ])
+  })
+
+  it('mantém a linha da despesa intacta sem o prop members', async () => {
+    const { container } = render(<ExpensePanel projects={[]} contracts={[]} />)
+    await screen.findByText('Servidor')
+
+    expect(container.querySelector('article p')?.textContent).toBe('Hospedagem · 2026-11-01')
   })
 })

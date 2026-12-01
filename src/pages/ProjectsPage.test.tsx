@@ -4,6 +4,8 @@ import type { DndContextProps, DragEndEvent } from '@dnd-kit/core'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PROJECT_MOVE_STATUSES, type ProjectFilters, type ProjectListItem } from '../types/project'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
 
 const { listProjects, listProjectsForBoard, setProjectStatus } = vi.hoisted(() => ({
   listProjects: vi.fn(), listProjectsForBoard: vi.fn(), setProjectStatus: vi.fn(),
@@ -50,6 +52,14 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+function renderPage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <TeamContext.Provider value={value}>
+      <MemoryRouter><ProjectsPage /></MemoryRouter>
+    </TeamContext.Provider>,
+  )
+}
+
 afterEach(() => {
   cleanup()
   dnd.props = null
@@ -67,7 +77,7 @@ describe('ProjectsPage', () => {
   })
 
   it('mostra cards com progresso derivado e sem tarefas ativas quando null', async () => {
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     expect((await screen.findByText('Site da Empresa')).textContent).toBe('Site da Empresa')
     expect(screen.getByText('50%').textContent).toBe('50%')
     expect(screen.getByText('1 de 2 tarefas concluídas').textContent).toBe('1 de 2 tarefas concluídas')
@@ -76,13 +86,13 @@ describe('ProjectsPage', () => {
 
   it('mostra Sem tarefas ativas quando progresso é null', async () => {
     listProjects.mockResolvedValue({ projects: [{ ...project, progressPercent: null }], total: 1 })
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     expect((await screen.findByText('Sem tarefas ativas')).textContent).toBe('Sem tarefas ativas')
   })
 
   it('entrega estado vazio com link para cadastro', async () => {
     listProjects.mockResolvedValue({ projects: [], total: 0 })
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     expect((await screen.findByText('Nenhum projeto encontrado.')).textContent)
       .toBe('Nenhum projeto encontrado.')
     expect(screen.getByRole('link', { name: 'Criar projeto' }).getAttribute('href')).toBe('/projetos/novo')
@@ -93,7 +103,7 @@ describe('ProjectsPage', () => {
       ...project, id: `p${index}`, name: `Projeto ${index}`,
     }))
     listProjects.mockResolvedValue({ projects, total: 25 })
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     expect(await screen.findByRole('link', { name: 'Projeto 0' })).toBeTruthy()
     expect(screen.getAllByRole('link', { name: /^Projeto \d+$/ })).toHaveLength(24)
     expect(listProjects).toHaveBeenCalledWith({}, 'name_asc', 0, 24)
@@ -102,7 +112,7 @@ describe('ProjectsPage', () => {
   })
 
   it('aplica filtros de busca, cliente, status, prioridade e prazo', async () => {
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     fireEvent.change(await screen.findByLabelText('Buscar projetos'), { target: { value: 'Site' } })
     await screen.findByRole('option', { name: 'Empresa A' })
     fireEvent.change(screen.getByLabelText('Cliente'), { target: { value: 'client-1' } })
@@ -122,7 +132,7 @@ describe('ProjectsPage', () => {
     listProjects.mockReturnValueOnce(old.promise).mockResolvedValueOnce({
       projects: [{ ...project, id: 'new', name: 'Projeto novo' }], total: 1,
     })
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     fireEvent.change(screen.getByLabelText('Buscar projetos'), { target: { value: 'novo' } })
     fireEvent.click(screen.getByRole('button', { name: 'Aplicar filtros' }))
     expect((await screen.findByText('Projeto novo')).textContent).toBe('Projeto novo')
@@ -135,7 +145,7 @@ describe('ProjectsPage', () => {
   })
 
   it('preserva a lista válida e permite retry quando o refresh falha', async () => {
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     await screen.findByText('Site da Empresa')
     listProjects.mockRejectedValueOnce(new Error('Falha ao atualizar projetos.'))
     fireEvent.click(screen.getByRole('button', { name: 'Atualizar projetos' }))
@@ -148,14 +158,14 @@ describe('ProjectsPage', () => {
 
   it('Kanban carrega até 500 e avisa quando o resultado é parcial', async () => {
     listProjectsForBoard.mockResolvedValue({ projects: [project], partial: true })
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
     expect((await screen.findByText(/até 500 projetos/)).textContent).toMatch(/até 500 projetos/)
     expect(listProjectsForBoard).toHaveBeenCalledWith({})
   })
 
   it('aplica os mesmos filtros da lista ao Kanban e atualiza o recorte ao limpar', async () => {
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     await screen.findByRole('option', { name: 'Empresa A' })
     fireEvent.change(screen.getByLabelText('Buscar projetos'), { target: { value: 'Site' } })
     fireEvent.change(screen.getByLabelText('Cliente'), { target: { value: 'client-1' } })
@@ -176,7 +186,7 @@ describe('ProjectsPage', () => {
   it('mantém falha do board distinta de vazio e faz retry por requestRefresh', async () => {
     listProjectsForBoard.mockRejectedValueOnce(new Error('Falha ao carregar o Kanban.'))
       .mockResolvedValueOnce({ projects: [project], partial: false })
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
     expect((await screen.findByText('Falha ao carregar o Kanban.')).textContent)
       .toBe('Falha ao carregar o Kanban.')
@@ -188,7 +198,7 @@ describe('ProjectsPage', () => {
   })
 
   it('preserve o board anterior em falha de atualização manual', async () => {
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
     await screen.findByText('Site da Empresa')
     listProjectsForBoard.mockRejectedValueOnce(new Error('Falha no refresh do Kanban.'))
@@ -215,7 +225,7 @@ describe('ProjectsPage', () => {
       }
       return Promise.resolve(snapshot)
     })
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
     const selector = await screen.findByLabelText('Status do projeto Site da Empresa') as HTMLSelectElement
     expect(selector.value).toBe('in_development')
@@ -253,7 +263,7 @@ describe('ProjectsPage', () => {
   it('seletor mobile usa exatamente PROJECT_MOVE_STATUSES e move otimisticamente', async () => {
     const pending = deferred<ProjectListItem>()
     setProjectStatus.mockReturnValueOnce(pending.promise)
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
     const selector = await screen.findByLabelText('Status do projeto Site da Empresa') as HTMLSelectElement
     expect(Array.from(selector.options, (option) => option.value)).toEqual([...PROJECT_MOVE_STATUSES])
@@ -276,7 +286,7 @@ describe('ProjectsPage', () => {
   it('drag fora do board não move e falha faz rollback com toast', async () => {
     const pending = deferred<ProjectListItem>()
     setProjectStatus.mockReturnValueOnce(pending.promise)
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
     await screen.findByText('Site da Empresa')
     const outside = { active: { id: 'project:p1' }, over: null } as unknown as DragEndEvent
@@ -300,7 +310,7 @@ describe('ProjectsPage', () => {
     const pendingMove = deferred<ProjectListItem>()
     const pendingBoard = deferred<{ projects: ProjectListItem[]; partial: boolean }>()
     setProjectStatus.mockReturnValueOnce(pendingMove.promise)
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
     const selector = await screen.findByLabelText('Status do projeto Site da Empresa') as HTMLSelectElement
 
@@ -347,12 +357,49 @@ describe('ProjectsPage', () => {
       projects: [project, { ...project, id: 'delivered', name: 'Projeto entregue', status: 'delivered' }],
       partial: false,
     })
-    render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+    renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
     expect((await screen.findByRole('link', { name: 'Projeto entregue' })).textContent)
       .toBe('Projeto entregue')
     expect(screen.getByRole('group', { name: 'Entregue' })).toBeTruthy()
     expect(screen.queryByLabelText('Status do projeto Projeto entregue')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Arrastar Projeto entregue' })).toBeNull()
+  })
+
+  it('pareia projeto e autor em cada linha da lista', async () => {
+    listProjects.mockResolvedValue({
+      projects: [
+        { ...project, id: 'p1', name: 'Projeto Alfa', owner_id: FIRST_MEMBER_ID },
+        { ...project, id: 'p2', name: 'Projeto Beta', owner_id: SECOND_MEMBER_ID },
+      ],
+      total: 2,
+    })
+    const { container } = renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Lista' }))
+
+    const cabecalho = await screen.findByRole('columnheader', { name: 'Cadastrado por' })
+    const celulasDoCabecalho = Array.from(cabecalho.parentElement?.children ?? [])
+    const indice = celulasDoCabecalho.indexOf(cabecalho)
+    const pares = Array.from(container.querySelectorAll('tbody tr')).map((tr) => {
+      const celulas = Array.from(tr.children)
+      return {
+        projeto: celulas[0]?.querySelector('a')?.textContent?.trim(),
+        autor: celulas[indice]?.textContent,
+      }
+    })
+    expect(pares).toEqual([
+      { projeto: 'Projeto Alfa', autor: 'Bernardo' },
+      { projeto: 'Projeto Beta', autor: 'irmao@ber.dev' },
+    ])
+  })
+
+  it('não adiciona a coluna de autoria antes de existir equipe', async () => {
+    listProjects.mockResolvedValue({ projects: [{ ...project, owner_id: FIRST_MEMBER_ID }], total: 1 })
+    renderPage(teamValueFixture({ members: [] }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Lista' }))
+    await screen.findByRole('table')
+
+    expect(screen.queryByRole('columnheader', { name: 'Cadastrado por' })).toBeNull()
+    expect(screen.getAllByRole('columnheader')).toHaveLength(6)
   })
 })

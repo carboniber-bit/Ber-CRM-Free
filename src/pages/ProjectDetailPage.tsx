@@ -16,8 +16,10 @@ import { Modal } from '../components/ui/Modal'
 import { Select } from '../components/ui/Select'
 import { Skeleton } from '../components/ui/Skeleton'
 import { useToast } from '../hooks/useToast'
+import { useTeamContext } from '../hooks/useTeamContext'
 import { formatMoney } from '../lib/money'
 import { calculateProjectProgress } from '../lib/projectProgress'
+import { teamMemberName } from '../lib/teams'
 import { getProject, setProjectStatus } from '../services/projectService'
 import {
   PROJECT_MOVE_STATUSES, type Project, type ProjectDetail, type ProjectMoveStatus, type ProjectTask,
@@ -83,6 +85,7 @@ export function ProjectDetailPage() {
 
 function ProjectDetailContent({ projectId }: { projectId: string }) {
   const { toast } = useToast()
+  const { members } = useTeamContext()
   const [loadState, setLoadState] = useState<ProjectLoadState>({ status: 'loading' })
   const [loading, setLoading] = useState(true)
   const [tab, setTab] = useState<TabKey>('overview')
@@ -339,6 +342,17 @@ function ProjectDetailContent({ projectId }: { projectId: string }) {
                 <div><dt className="text-xs text-muted">Contrato</dt><dd className="mt-1 break-all text-ink">{project.contract_id}</dd></div>
                 <div><dt className="text-xs text-muted">Serviço</dt><dd className="mt-1 text-ink">{project.service}</dd></div>
                 <div><dt className="text-xs text-muted">Responsável</dt><dd className="mt-1 text-ink">{project.responsible_name || 'Não definido'}</dd></div>
+                {members.length > 0 && (
+                  <>
+                    <div><dt className="text-xs text-muted">Cadastrado por</dt><dd className="mt-1 text-ink">{teamMemberName(members, project.owner_id)}</dd></div>
+                    {/* O trigger de 0011 carimba updated_by := auth.uid() no próprio INSERT: updated_by ===
+                        owner_id não registra nenhuma edição, então a linha fica ausente. updated_by nulo é
+                        linha anterior à migration e mantém a linha com '—'. */}
+                    {project.updated_by !== project.owner_id && (
+                      <div><dt className="text-xs text-muted">Última alteração por</dt><dd className="mt-1 text-ink">{project.updated_by ? teamMemberName(members, project.updated_by) : '—'}</dd></div>
+                    )}
+                  </>
+                )}
                 <div><dt className="text-xs text-muted">Início</dt><dd className="mt-1 text-ink">{formatProjectDate(project.start_date)}</dd></div>
                 <div><dt className="text-xs text-muted">Prazo</dt><dd className="mt-1 text-ink">{formatProjectDate(project.due_date)}</dd></div>
               </dl>

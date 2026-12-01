@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project, ProjectDetail } from '../types/project'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
 
 const { getProject, updateProject, setProjectStatus, deliverProject, listProjectFormOptions } = vi.hoisted(() => ({
   getProject: vi.fn(), updateProject: vi.fn(), setProjectStatus: vi.fn(), deliverProject: vi.fn(), listProjectFormOptions: vi.fn(),
@@ -70,17 +72,25 @@ function makeActivity(): ProjectDetail['activities'][number] {
   }
 }
 
-function renderPage() {
-  return render(<MemoryRouter initialEntries={['/projetos/p1']}><Routes><Route path="/projetos/:id" element={<ProjectDetailPage />} /></Routes></MemoryRouter>)
+function renderPage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <TeamContext.Provider value={value}>
+      <MemoryRouter initialEntries={['/projetos/p1']}>
+        <Routes><Route path="/projetos/:id" element={<ProjectDetailPage />} /></Routes>
+      </MemoryRouter>
+    </TeamContext.Provider>,
+  )
 }
 
-function renderNavigablePage() {
+function renderNavigablePage(value: TeamContextValue = teamValueFixture()) {
   return render(
-    <MemoryRouter initialEntries={['/projetos/p1']}>
-      <Routes>
-        <Route path="/projetos/:id" element={<><ProjectDetailPage /><RouteNavigator /></>} />
-      </Routes>
-    </MemoryRouter>,
+    <TeamContext.Provider value={value}>
+      <MemoryRouter initialEntries={['/projetos/p1']}>
+        <Routes>
+          <Route path="/projetos/:id" element={<><ProjectDetailPage /><RouteNavigator /></>} />
+        </Routes>
+      </MemoryRouter>
+    </TeamContext.Provider>,
   )
 }
 
@@ -532,6 +542,44 @@ describe('ProjectDetailPage', () => {
     await waitFor(() => expect((screen.getByLabelText('Status do projeto') as HTMLSelectElement).disabled).toBe(false))
     expect(screen.getByRole('heading', { name: 'Projeto p2' })).toBeTruthy()
     expect(toast).toHaveBeenCalledWith('Status do projeto atualizado.')
+  })
+
+  it('pareia cada rótulo de autoria com o dd da própria linha', async () => {
+    getProject.mockResolvedValue({ ...project, owner_id: FIRST_MEMBER_ID, updated_by: SECOND_MEMBER_ID })
+    renderPage()
+
+    const criado = await screen.findByText('Cadastrado por')
+    expect(criado.parentElement?.querySelector('dd')?.textContent).toBe('Bernardo')
+    expect(screen.getByText('Última alteração por').parentElement?.querySelector('dd')?.textContent)
+      .toBe('irmao@ber.dev')
+  })
+
+  it('marca com traço o projeto anterior à migration de equipe', async () => {
+    getProject.mockResolvedValue({ ...project, owner_id: FIRST_MEMBER_ID, updated_by: null })
+    renderPage()
+
+    await screen.findByText('Cadastrado por')
+    expect(screen.getByText('Última alteração por').parentElement?.querySelector('dd')?.textContent).toBe('—')
+  })
+
+  it('omite a alteração quando quem cadastrou é quem alterou', async () => {
+    getProject.mockResolvedValue({ ...project, owner_id: FIRST_MEMBER_ID, updated_by: FIRST_MEMBER_ID })
+    renderPage()
+
+    await screen.findByText('Cadastrado por')
+    expect(screen.queryByText('Última alteração por')).toBeNull()
+  })
+
+  it('não exibe autoria na ficha antes de existir equipe', async () => {
+    getProject.mockResolvedValue({
+      ...project, owner_id: FIRST_MEMBER_ID, updated_by: SECOND_MEMBER_ID,
+    })
+    renderPage(teamValueFixture({ members: [] }))
+
+    expect((await screen.findByRole('heading', { name: 'Site da Empresa' })).textContent)
+      .toBe('Site da Empresa')
+    expect(screen.queryByText('Cadastrado por')).toBeNull()
+    expect(screen.queryByText('Bernardo')).toBeNull()
   })
 })
 

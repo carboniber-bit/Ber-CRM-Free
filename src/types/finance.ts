@@ -73,6 +73,8 @@ export interface ExpenseCategory {
 export interface FinancialExpense {
   id: string
   owner_id: string
+  team_id?: string | null
+  updated_by?: string | null
   description: string
   category_id: string | null
   amount_cents: number

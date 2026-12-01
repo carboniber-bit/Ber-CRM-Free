@@ -10,6 +10,8 @@ export type ProjectPriority = 'very_high' | 'high' | 'medium' | 'low'
 export interface Project {
   id: string
   owner_id: string
+  team_id?: string | null
+  updated_by?: string | null
   client_id: string
   contract_id: string
   source_link_id: string | null

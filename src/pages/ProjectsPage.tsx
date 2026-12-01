@@ -6,7 +6,9 @@ import { FolderKanban, LayoutGrid, List, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useProjectStatusQueue } from '../hooks/useProjectStatusQueue'
 import { useToast } from '../hooks/useToast'
+import { useTeamContext } from '../hooks/useTeamContext'
 import { formatMoney } from '../lib/money'
+import { teamMemberName } from '../lib/teams'
 import { listClients } from '../services/clientService'
 import { listProjects, listProjectsForBoard } from '../services/projectService'
 import {
@@ -74,6 +76,7 @@ function ProjectEmptyState() {
 
 export function ProjectsPage() {
   const { toast } = useToast()
+  const { members } = useTeamContext()
   const [view, setView] = useState<ViewMode>('cards')
   const [draftFilters, setDraftFilters] = useState(EMPTY_FILTERS)
   const [filters, setFilters] = useState<ProjectFilters>({})
@@ -347,6 +350,7 @@ export function ProjectsPage() {
                         <th className="px-4 py-3">Projeto</th><th className="px-4 py-3">Status</th>
                         <th className="px-4 py-3">Prioridade</th><th className="px-4 py-3">Prazo</th>
                         <th className="px-4 py-3">Valor</th><th className="px-4 py-3">Progresso</th>
+                        {members.length > 0 && <th className="px-4 py-3">Cadastrado por</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -361,6 +365,9 @@ export function ProjectsPage() {
                           <td className="px-4 py-3">{formatProjectDate(project.due_date)}</td>
                           <td className="px-4 py-3">{formatMoney(project.contracted_value_cents)}</td>
                           <td className="px-4 py-3">{project.progressPercent === null ? 'Sem tarefas ativas' : `${project.progressPercent}%`}</td>
+                          {members.length > 0 && (
+                            <td className="px-4 py-3 text-muted">{teamMemberName(members, project.owner_id)}</td>
+                          )}
                         </tr>
                       ))}
                     </tbody>

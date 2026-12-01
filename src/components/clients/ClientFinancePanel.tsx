@@ -8,6 +8,7 @@ import { ExpensePanel } from '../finance/ExpensePanel'
 import { getContractFinancials, listContracts } from '../../services/contractService'
 import { listExpensesForClient } from '../../services/expenseService'
 import { formatMoney } from '../../lib/money'
+import { useTeamContext } from '../../hooks/useTeamContext'
 import type {
   ContractFinancials, ContractListItem, FinancialExpense, InstallmentFinancial,
 } from '../../types/finance'
@@ -56,6 +57,7 @@ export function ClientFinancePanel({ clientId, clientName, refreshToken }: Clien
 }
 
 function ClientFinancePanelContent({ clientId, clientName, refreshToken = 0 }: ClientFinancePanelProps) {
+  const { members } = useTeamContext()
   const [snapshot, setSnapshot] = useState<ClientFinanceSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -159,6 +161,9 @@ function ClientFinancePanelContent({ clientId, clientName, refreshToken = 0 }: C
       </ul>}
     </Card>
     <ContractPanel clientId={clientId} clientName={clientName} contracts={snapshot.contracts} onChanged={refresh} />
-    <ExpensePanel clientId={clientId} onChanged={refresh} />
+    {/* `members` entra por prop, não por contexto dentro do painel: `ExpensePanel` é montado
+        isoladamente em 19 sites do próprio arquivo de teste e é reusado fora de qualquer provider.
+        Quem é dono da equipe (esta página e a página financeira) decide o que exibir. */}
+    <ExpensePanel clientId={clientId} onChanged={refresh} members={members} />
   </section>
 }

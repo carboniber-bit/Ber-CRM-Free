@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   ContractFinancials, ContractListItem, FinancialExpense, InstallmentFinancial,
 } from '../../types/finance'
+import { TeamContext } from '../../components/teams/teamContext'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../../test/teamFixtures'
+import type { TeamMember } from '../../types/team'
 
 const mocks = vi.hoisted(() => ({
   listContracts: vi.fn(),
@@ -31,8 +34,16 @@ vi.mock('../finance/ContractPanel', () => ({
   },
 }))
 vi.mock('../finance/ExpensePanel', () => ({
-  ExpensePanel: ({ clientId, onChanged }: { clientId?: string; onChanged?: () => void | Promise<void> }) => (
-    <div data-testid="expense-panel" data-client-id={clientId}>
+  ExpensePanel: ({ clientId, onChanged, members = [] }: {
+    clientId?: string
+    onChanged?: () => void | Promise<void>
+    members?: TeamMember[]
+  }) => (
+    <div
+      data-testid="expense-panel"
+      data-client-id={clientId}
+      data-members={JSON.stringify(members.map((member) => member.user_id))}
+    >
       Despesas do cliente {clientId}
       <button type="button" onClick={() => void onChanged?.()}>Simular alteração de despesa</button>
     </div>
@@ -81,9 +92,11 @@ function deferred<T>() {
 
 function renderPanel(clientId = 'client-1', clientName = 'Empresa A', refreshToken?: number) {
   return render(
-    <MemoryRouter>
-      <ClientFinancePanel clientId={clientId} clientName={clientName} refreshToken={refreshToken} />
-    </MemoryRouter>,
+    <TeamContext.Provider value={teamValueFixture()}>
+      <MemoryRouter>
+        <ClientFinancePanel clientId={clientId} clientName={clientName} refreshToken={refreshToken} />
+      </MemoryRouter>
+    </TeamContext.Provider>,
   )
 }
 
@@ -344,9 +357,11 @@ describe('ClientFinancePanel', () => {
     const pending = deferred<ContractListItem[]>()
     mocks.listContracts.mockReturnValueOnce(pending.promise)
     rerender(
-      <MemoryRouter>
-        <ClientFinancePanel clientId="client-1" clientName="Empresa A" refreshToken={1} />
-      </MemoryRouter>,
+      <TeamContext.Provider value={teamValueFixture()}>
+        <MemoryRouter>
+          <ClientFinancePanel clientId="client-1" clientName="Empresa A" refreshToken={1} />
+        </MemoryRouter>
+      </TeamContext.Provider>,
     )
 
     expect(mocks.listContracts).toHaveBeenCalledTimes(3)
@@ -368,13 +383,25 @@ describe('ClientFinancePanel', () => {
     await screen.findByText('R$ 1.000,00')
     mocks.listContracts.mockRejectedValue(new Error('Falha de rede'))
     rerender(
-      <MemoryRouter>
-        <ClientFinancePanel clientId="client-2" clientName="Empresa B" />
-      </MemoryRouter>,
+      <TeamContext.Provider value={teamValueFixture()}>
+        <MemoryRouter>
+          <ClientFinancePanel clientId="client-2" clientName="Empresa B" />
+        </MemoryRouter>
+      </TeamContext.Provider>,
     )
     await screen.findByText(/Falha de rede/)
     expect(screen.queryByText('R$ 1.000,00')).toBeNull()
     expect(screen.queryByText('Financeiro de Empresa A')).toBeNull()
     expect(screen.getByRole('alert').textContent).toContain('Não foi possível carregar')
+  })
+
+  it('repassa os membros da equipe para o painel de despesas do cliente', async () => {
+    renderPanel()
+    await screen.findByText('R$ 1.000,00')
+
+    const panel = screen.getByTestId('expense-panel')
+    expect(JSON.parse(panel.getAttribute('data-members') ?? '[]')).toEqual([
+      FIRST_MEMBER_ID, SECOND_MEMBER_ID,
+    ])
   })
 })

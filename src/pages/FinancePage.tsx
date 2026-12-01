@@ -11,6 +11,7 @@ import { getCashFlow, getExpenseCategoryTotals, getFinancialSummary } from '../s
 import { listContracts } from '../services/contractService'
 import { formatMoney } from '../lib/money'
 import { getPeriodRange, getSaoPauloToday, type PeriodPreset } from '../lib/finance'
+import { useTeamContext } from '../hooks/useTeamContext'
 import type { CashFlowBucket, CashFlowGranularity, ContractListItem, ExpenseCategoryTotal, FinancialSummary } from '../types/finance'
 
 export interface FinancialSnapshot {
@@ -31,6 +32,7 @@ function formatMoneyText(value: number): string {
 }
 
 export function FinancePage() {
+  const { members } = useTeamContext()
   const [today] = useState(getSaoPauloToday)
   const [preset, setPreset] = useState<PeriodPreset>('month')
   const [granularity, setGranularity] = useState<CashFlowGranularity>('month')
@@ -153,7 +155,7 @@ export function FinancePage() {
       <FinancialCharts summary={summary} cashFlow={snapshot.cashFlow} monthlyFlow={snapshot.monthlyFlow} categoryTotals={snapshot.categoryTotals} />
     </>}
     {section === 'contracts' && <ContractPanel contracts={snapshot.contracts} onChanged={refresh} />}
-    {section === 'expenses' && <ExpensePanel onChanged={refresh} />}
+    {section === 'expenses' && <ExpensePanel onChanged={refresh} members={members} />}
     {section === 'cashflow' && <><Card title="Fluxo do período"><div className="overflow-x-auto"><table aria-label="Fluxo de caixa do período" className="w-full text-sm"><thead><tr className="text-left text-muted"><th scope="col" className="py-2">Período</th><th scope="col" className="py-2">Recebimentos</th><th scope="col" className="py-2">Despesas</th><th scope="col" className="py-2">Saldo do período</th><th scope="col" className="py-2">Acumulado</th></tr></thead><tbody>
       {snapshot.cashFlow.map((bucket) => <tr key={bucket.label} className="border-t border-line"><td className="py-2">{bucket.label}</td><td>{formatMoneyText(bucket.receiptsCents)}</td><td>{formatMoneyText(bucket.expensesCents)}</td><td>{formatMoneyText(bucket.netCents)}</td><td>{formatMoneyText(bucket.balanceCents)}</td></tr>)}
     </tbody></table>{!snapshot.cashFlow.length && <p className="py-6 text-sm text-muted">Nenhum movimento no período.</p>}</div></Card>

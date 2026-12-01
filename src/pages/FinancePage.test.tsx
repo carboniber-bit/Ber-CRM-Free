@@ -2,6 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CashFlowBucket, ContractListItem, ExpenseCategoryTotal, FinancialSummary } from '../types/finance'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
+import type { TeamMember } from '../types/team'
 
 const mocks = vi.hoisted(() => ({
   getFinancialSummary: vi.fn(), getCashFlow: vi.fn(), getExpenseCategoryTotals: vi.fn(), listContracts: vi.fn(),
@@ -25,7 +28,13 @@ vi.mock('../components/finance/FinancialCharts', () => ({
 vi.mock('../components/finance/ContractPanel', () => ({
   ContractPanel: ({ contracts = [] }: { contracts?: ContractListItem[] }) => <div data-testid="contracts" data-contracts={JSON.stringify(contracts)}>Painel de contratos</div>,
 }))
-vi.mock('../components/finance/ExpensePanel', () => ({ ExpensePanel: () => <div>Painel de despesas</div> }))
+vi.mock('../components/finance/ExpensePanel', () => ({
+  ExpensePanel: ({ members = [] }: { members?: TeamMember[] }) => (
+    <div data-testid="expense-panel" data-members={JSON.stringify(members.map((m) => m.user_id))}>
+      Painel de despesas
+    </div>
+  ),
+}))
 vi.mock('../lib/finance', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/finance')>()
   return { ...actual, getSaoPauloToday: () => '2026-11-25' }
@@ -57,6 +66,14 @@ function chartsData(attribute: string): unknown {
   return JSON.parse(screen.getByTestId('charts').getAttribute(attribute) ?? 'null')
 }
 
+function renderPage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <TeamContext.Provider value={value}>
+      <FinancePage />
+    </TeamContext.Provider>,
+  )
+}
+
 afterEach(cleanup)
 describe('FinancePage', () => {
   beforeEach(() => {
@@ -69,7 +86,7 @@ describe('FinancePage', () => {
 
   it('falha inicial continua erro integral com opção de repetição', async () => {
     mocks.getFinancialSummary.mockRejectedValue(new Error('Falha de rede'))
-    render(<FinancePage />)
+    renderPage()
     expect((await screen.findByRole('alert')).textContent).toContain('Não foi possível carregar os dados financeiros.')
     expect(screen.queryByText('R$ 1.000,00')).toBeNull()
     expect(screen.queryByText('Painel de contratos')).toBeNull()
@@ -77,7 +94,7 @@ describe('FinancePage', () => {
   })
 
   it('falha de refresh preserva o último snapshot e permite retry', async () => {
-    render(<FinancePage />)
+    renderPage()
     await screen.findByText('R$ 1.000,00')
     const displayedPeriod = screen.getByText(/Período exibido:/).textContent
     mocks.getFinancialSummary.mockRejectedValue(new Error('Falha de rede'))
@@ -92,7 +109,7 @@ describe('FinancePage', () => {
   })
 
   it('descarta resposta obsoleta de um filtro anterior', async () => {
-    render(<FinancePage />)
+    renderPage()
     await screen.findByText('R$ 1.000,00')
     const older = deferred<FinancialSummary>()
     const newer = deferred<FinancialSummary>()
@@ -109,7 +126,7 @@ describe('FinancePage', () => {
   })
 
   it('navega entre visão geral, receitas, despesas e fluxo', async () => {
-    render(<FinancePage />)
+    renderPage()
     await screen.findByText('R$ 1.000,00')
     fireEvent.click(screen.getByRole('button', { name: 'Receitas' }))
     expect(await screen.findByText('Painel de contratos')).not.toBeNull()
@@ -122,7 +139,7 @@ describe('FinancePage', () => {
   it('só instala o snapshot depois que todas as requisições paralelas resolvem', async () => {
     const categories = deferred<ExpenseCategoryTotal[]>()
     mocks.getExpenseCategoryTotals.mockReturnValueOnce(categories.promise)
-    render(<FinancePage />)
+    renderPage()
 
     await waitFor(() => expect(mocks.getFinancialSummary).toHaveBeenCalledTimes(1))
     expect(screen.queryByText('R$ 1.000,00')).toBeNull()
@@ -135,7 +152,7 @@ describe('FinancePage', () => {
   })
 
   it('falha de refresh não sobrescreve nenhum campo do snapshot válido', async () => {
-    render(<FinancePage />)
+    renderPage()
     await screen.findByText('R$ 1.000,00')
     const displayedPeriod = screen.getByText(/Período exibido:/).textContent
     const nextSummary = { ...summary, contractedCents: 900000, periodProfitCents: 70000 }
@@ -161,7 +178,7 @@ describe('FinancePage', () => {
   })
 
   it('mantém o fluxo mensal em mês quando o agrupamento visível do caixa muda', async () => {
-    render(<FinancePage />)
+    renderPage()
     await screen.findByText('R$ 1.000,00')
     expect(mocks.getCashFlow).toHaveBeenCalledTimes(1)
     mocks.getCashFlow.mockClear()
@@ -179,7 +196,7 @@ describe('FinancePage', () => {
   })
 
   it('rejeição obsoleta não derruba o snapshot mais novo', async () => {
-    render(<FinancePage />)
+    renderPage()
     await screen.findByText('R$ 1.000,00')
     const older = deferred<FinancialSummary>()
     const newer = deferred<FinancialSummary>()
@@ -199,7 +216,7 @@ describe('FinancePage', () => {
 
   it('repetição após falha inicial volta a carregar o snapshot integral', async () => {
     mocks.getFinancialSummary.mockRejectedValueOnce(new Error('Falha inicial'))
-    render(<FinancePage />)
+    renderPage()
     await screen.findByRole('alert')
 
     fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
@@ -213,7 +230,7 @@ describe('FinancePage', () => {
       ...summary,
       upcoming: [{ contract_id: 'c1', client_id: 'client-1', description: 'Parcela 1', due_date: '2026-12-01', amount_cents: 70000 }],
     })
-    const { container } = render(<FinancePage />)
+    const { container } = renderPage()
     await screen.findByText('R$ 1.000,00')
 
     expect(screen.getByText('R$ 1.000,00').textContent).toBe('R$ 1.000,00')
@@ -223,5 +240,16 @@ describe('FinancePage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Fluxo de caixa' }))
     expect(screen.getByText('R$ 300,00').textContent).toBe('R$ 300,00')
     expect(container.textContent).not.toContain('\u00a0')
+  })
+
+  it('repassa os membros da equipe para o painel de despesas', async () => {
+    renderPage()
+    await screen.findByText('R$ 1.000,00')
+    fireEvent.click(screen.getByRole('button', { name: 'Despesas' }))
+
+    const panel = await screen.findByTestId('expense-panel')
+    expect(JSON.parse(panel.getAttribute('data-members') ?? '[]')).toEqual([
+      FIRST_MEMBER_ID, SECOND_MEMBER_ID,
+    ])
   })
 })

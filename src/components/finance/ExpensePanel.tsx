@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { requireSupabase, throwDbError } from '../../lib/db'
 import { formatMoney } from '../../lib/money'
 import { getSaoPauloToday } from '../../lib/finance'
+import { teamMemberName } from '../../lib/teams'
 import { listContracts } from '../../services/contractService'
 import {
   cancelExpense, listCategories, listExpenses, listExpensesForClient, payExpense,
@@ -9,6 +10,7 @@ import {
 import type { ExpenseFilters } from '../../services/expenseService'
 import type { ContractListItem } from '../../types/finance'
 import type { ExpenseCategory, ExpenseStatus, FinancialExpense } from '../../types/finance'
+import type { TeamMember } from '../../types/team'
 import { CategoryManager } from './CategoryManager'
 import { ExpenseForm } from './ExpenseForm'
 import type { ExpenseContractOption, ExpenseProjectOption } from './ExpenseForm'
@@ -19,6 +21,7 @@ export interface ExpensePanelProps {
   contracts?: ExpenseContractOption[]
   showForm?: boolean
   onChanged?: () => void | Promise<void>
+  members?: TeamMember[]
 }
 const fieldClass = 'w-full rounded-lg border border-line bg-elevated px-3 py-2 text-sm text-ink'
 const saoPauloDateTimeFormatter = new Intl.DateTimeFormat('en-CA', {
@@ -64,7 +67,7 @@ function saoPauloDateToIso(value: string): string {
   return result.toISOString()
 }
 
-export function ExpensePanel({ clientId, projects, contracts, showForm = true, onChanged }: ExpensePanelProps) {
+export function ExpensePanel({ clientId, projects, contracts, showForm = true, onChanged, members }: ExpensePanelProps) {
   const [expenses, setExpenses] = useState<FinancialExpense[]>([])
   const [allCategories, setAllCategories] = useState<ExpenseCategory[]>([])
   const [projectOptions, setProjectOptions] = useState<ExpenseProjectOption[]>(projects ?? [])
@@ -153,7 +156,7 @@ export function ExpensePanel({ clientId, projects, contracts, showForm = true, o
         const category = allCategories.find((item) => item.id === expense.category_id)
         const overdue = expense.status === 'pending' && expense.due_date !== null && expense.due_date < today
         return <article key={expense.id} className="rounded-xl border border-line bg-surface p-4">
-          <div className="flex flex-wrap justify-between gap-3"><div><h3 className="font-semibold text-ink">{expense.description}</h3><p className="text-sm text-muted">{category?.name ?? 'Sem categoria'} · {expense.expense_date}</p></div>
+          <div className="flex flex-wrap justify-between gap-3"><div><h3 className="font-semibold text-ink">{expense.description}</h3><p className="text-sm text-muted">{category?.name ?? 'Sem categoria'} · {expense.expense_date}{members?.length ? <span className="text-xs"> · por {teamMemberName(members, expense.owner_id)}</span> : null}</p></div>
             <div className="text-right"><p className="font-semibold text-ink">{formatMoney(expense.amount_cents)}</p><p className={`text-xs ${overdue ? 'text-danger' : 'text-muted'}`}>{overdue ? 'Vencida' : expense.status === 'paid' ? 'Paga' : expense.status === 'cancelled' ? 'Cancelada' : 'Pendente'}</p></div></div>
           {expense.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-muted">{expense.notes}</p>}
           {expense.status !== 'pending' ? <div className="mt-3"><button type="button" aria-label="Editar notas" className="text-sm text-muted underline" onClick={() => { setEditing(expense); setFormOpen(true) }}>Editar notas</button></div>
