@@ -11,10 +11,10 @@ import { Input } from '../components/ui/Input'
 function internalNext(raw: string | null): string | null {
   if (!raw) return null
   if (!raw.startsWith('/')) return null
-  // O que torna o guard exaustivo é a checagem de origem: o parser WHATWG já remove TAB/LF/CR
-  // e trata "\\" como "/" antes de dar o origin, então "/%09/evil.tld" (decodificado) colapsa em
-  // "//evil.tld" e cai fora. A rejeição explícita de "\\" preserva o contrato antigo
-  // (o WHATWG mapeia "/\evil.tld" para o caminho interno /evil.tld, sem lançar).
+  // O que torna o guard exaustivo é a checagem de origem: o parser WHATWG remove TAB/LF/CR e trata
+  // "\" como separador de caminho antes de dar o origin, então "/\evil.tld" e o TAB já decodificado
+  // em "/<TAB>/evil.tld" colapsam em origem externa (medido: http://evil.tld/) e só "/\" lança, caso
+  // do catch abaixo. Recusar "\" é defesa em profundidade: pega "/a\b" (vira /a/b), que a origem aceitaria.
   if (raw.includes('\\')) return null
   let probe: URL
   try {

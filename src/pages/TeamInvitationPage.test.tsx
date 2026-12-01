@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Session, User } from '@supabase/supabase-js'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { createMemoryRouter, MemoryRouter, RouterProvider, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthContext } from '../components/auth/authContext'
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
@@ -150,5 +150,48 @@ describe('TeamInvitationPage', () => {
     })
     expect(button.disabled).toBe(false)
     expect(acceptTeamInvite).toHaveBeenCalledTimes(1)
+  })
+
+  // G3 (R3, M-1): o observável do flag `active` não é o aviso de setState pós-desmonte — React 19
+  // não warniza, por isso o caso de desmonte acima não mata o mutante. O observável real é a
+  // CORRIDA: em /convite/A -> /convite/B a MESMA instância da página troca o param, o efeito re-roda
+  // e a promessa de A continua pendente. Sem `if (active)`, o preview velho de A pisa o preview de B
+  // na tela. Por isso este caso não reusa o `renderPage` acima (ele fixa initialEntries e não expõe
+  // navigate): aqui é preciso trocar a rota sem desmontar, então a árvore usa createMemoryRouter.
+  it('descarta o preview do token anterior quando a rota muda para outro convite', async () => {
+    const tokenAntigo = 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1'
+    const tokenNovo = 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2'
+    let resolverAntigo: (value: InvitePreview) => void = () => {}
+    vi.mocked(previewTeamInvite).mockImplementation((token: string) => {
+      if (token === tokenAntigo) {
+        return new Promise<InvitePreview>((resolve) => { resolverAntigo = resolve })
+      }
+      return Promise.resolve({ ...pending, team_name: 'Equipe Nova' })
+    })
+    const router = createMemoryRouter(
+      [{ path: '/convite/:token', element: <TeamInvitationPage /> }],
+      { initialEntries: [`/convite/${tokenAntigo}`] },
+    )
+    const teamValue: TeamContextValue = {
+      snapshot: null, team: null, members: [], invites: [],
+      loading: false, error: null, refresh: vi.fn(async () => {}),
+    }
+    render(
+      <AuthContext.Provider value={{ session: null, user: null, loading: false, signOut: vi.fn() }}>
+        <TeamContext.Provider value={teamValue}>
+          <RouterProvider router={router} />
+        </TeamContext.Provider>
+      </AuthContext.Provider>,
+    )
+    await waitFor(() => expect(previewTeamInvite).toHaveBeenCalledWith(tokenAntigo))
+    act(() => { router.navigate(`/convite/${tokenNovo}`) })
+    expect(await screen.findByText('Equipe Nova')).toBeTruthy()
+    await act(async () => {
+      resolverAntigo({ ...pending, team_name: 'Equipe Velha' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.queryByText('Equipe Velha')).toBeNull()
+    expect(screen.getByText('Equipe Nova')).toBeTruthy()
   })
 })

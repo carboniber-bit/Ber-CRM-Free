@@ -7,10 +7,11 @@ O CRM inclui Leads / Prospecção, Oportunidades, Pipeline Kanban, Follow-ups, D
 Configurações, Clientes com contratos, Projetos com tarefas, revisões, histórico e entrega,
 e Financeiro com contratos, parcelas, recebimentos, estornos, despesas, categorias e fluxo de caixa.
 Relatórios continua como placeholder temporário desta Etapa 3 até os planos incrementais de finalização.
-As migrations `0006_etapa3_clients.sql`, `0007_lead_maps_url.sql`, `0008_etapa3_projects.sql`
-e `0009_etapa3_finance.sql` e seus testes SQL estão no repositório. O histórico anterior registra
-as migrations `0001`–`0008` como aplicadas no ambiente Supabase atual; a migration `0009` não foi
-aplicada nem validada autenticadamente nesta tarefa. A validação SQL autenticada completa e o
+As migrations `0006_etapa3_clients.sql`, `0007_lead_maps_url.sql`, `0008_etapa3_projects.sql`,
+`0009_etapa3_finance.sql`, `0010_etapa3_reports.sql` e `0011_etapa3_teams.sql` e seus testes SQL
+estão no repositório. O histórico anterior registra as migrations `0001`–`0008` como aplicadas no
+ambiente Supabase atual; para `0009`, `0010` e `0011` não há registro de aplicação nem de validação
+autenticada nesta tarefa. A validação SQL autenticada completa e o
 isolamento RLS entre dois usuários continuam pendentes até execução real, com evidência registrada.
 
 ## Stack
@@ -67,10 +68,13 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
    [`0006_etapa3_clients.sql`](supabase/migrations/0006_etapa3_clients.sql),
    [`0007_lead_maps_url.sql`](supabase/migrations/0007_lead_maps_url.sql),
    [`0008_etapa3_projects.sql`](supabase/migrations/0008_etapa3_projects.sql) e
-   [`0009_etapa3_finance.sql`](supabase/migrations/0009_etapa3_finance.sql).
+   [`0009_etapa3_finance.sql`](supabase/migrations/0009_etapa3_finance.sql),
+   [`0010_etapa3_reports.sql`](supabase/migrations/0010_etapa3_reports.sql) e
+   [`0011_etapa3_teams.sql`](supabase/migrations/0011_etapa3_teams.sql).
    As migrations criam tabelas privadas, índices, políticas RLS, triggers e RPCs transacionais.
-   A migration `0009` está incluída no schema, mas não há reivindicação de que ela já tenha sido
-   aplicada ou validada autenticadamente no ambiente atual.
+   As migrations `0009`, `0010` e `0011` estão incluídas no schema, mas não há reivindicação de que
+   já tenham sido aplicadas ou validadas autenticadamente no ambiente atual. `0011_etapa3_teams.sql`
+   — que cria as tabelas de equipe e de convites — está explicitamente **não aplicada**.
 4. **Crie seu usuário**: Dashboard → Authentication → Users → *Add user* → informe e-mail e senha,
    **deixe *Auto Confirm User* desligado** e confirme o e-mail pelo link do Supabase. Manter a
    confirmação ligada é parte do desenho da equipe: com ela desligada, `/criar-conta` vira
@@ -82,7 +86,11 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
    [`etapa3_clients.sql`](supabase/tests/etapa3_clients.sql),
    [`etapa3_projects.sql`](supabase/tests/etapa3_projects.sql),
    [`etapa3_task_concurrency.sql`](supabase/tests/etapa3_task_concurrency.sql) e
-   [`etapa3_finance.sql`](supabase/tests/etapa3_finance.sql). Os harnesses com `dblink` só devem
+   [`etapa3_finance.sql`](supabase/tests/etapa3_finance.sql),
+   [`etapa3_reports.sql`](supabase/tests/etapa3_reports.sql) e
+   [`etapa3_teams.sql`](supabase/tests/etapa3_teams.sql) — os dois últimos só fazem sentido depois de
+   aplicar `0010_etapa3_reports.sql` e `0011_etapa3_teams.sql`, o que ainda não foi validado no
+   ambiente atual. Os harnesses com `dblink` só devem
    rodar em um banco Supabase descartável. Só marque a validação de RLS entre dois usuários
    como concluída após testar duas sessões distintas e registrar data, ambiente e resultado.
 
@@ -128,16 +136,18 @@ src/
   utils/          helpers
   routes/         AppRoutes + ProtectedRoute
 supabase/
-  migrations/   0001–0009 (profiles, leads, follow-ups, clientes, projetos e financeiro)
-  tests/        etapa3_clients.sql, etapa3_projects.sql, etapa3_task_concurrency.sql
-               e etapa3_finance.sql
+  migrations/   0001–0011 (profiles, leads, follow-ups, clientes, projetos, financeiro,
+               relatórios e equipe); 0009–0011 sem aplicação/validação autenticada registrada
+  tests/        etapa3_clients.sql, etapa3_projects.sql, etapa3_task_concurrency.sql,
+               etapa3_finance.sql, etapa3_reports.sql e etapa3_teams.sql
 ```
 
 Rotas protegidas: `/` (dashboard) · `/leads` · `/leads/novo` · `/leads/:id` ·
-`/leads/:id/editar` · `/oportunidades` · `/pipeline` · `/followups` · `/configuracoes` ·
-`/clientes` · `/clientes/novo` · `/clientes/:id` · `/projetos` · `/projetos/novo` ·
-`/projetos/:id` · `/financeiro` · `/relatorios`. `/login` e `/status` são públicas;
-rotas desconhecidas exibem a página 404.
+`/leads/:id/editar` · `/oportunidades` · `/pipeline` · `/followups` · `/equipe` ·
+`/configuracoes` · `/clientes` · `/clientes/novo` · `/clientes/:id` · `/projetos` ·
+`/projetos/novo` · `/projetos/:id` · `/financeiro` · `/relatorios`.
+`/login` · `/criar-conta` · `/convite/:token` · `/status` são públicas (mesma lista e ordem de
+`src/routes/AppRoutes.tsx`); rotas desconhecidas exibem a página 404.
 
 ## Fluxo de prospecção
 
