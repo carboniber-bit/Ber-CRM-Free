@@ -55,6 +55,7 @@ describe('teamService', () => {
     await expect(createTeamInvite('irmao@ber.dev')).rejects.toThrow(
       'O servidor retornou uma resposta vazia. Tente novamente.',
     )
+    expect(db.rpc).toHaveBeenCalledWith('create_team_invite', { p_email: 'irmao@ber.dev' })
   })
 
   it('aceita convite passando o token cru', async () => {
@@ -85,10 +86,12 @@ describe('teamService', () => {
       error: null,
     })
     await expect(previewTeamInvite('tok')).resolves.toMatchObject({ team_name: 'Ber Studio' })
+    expect(db.rpc).toHaveBeenCalledWith('preview_team_invite', { p_token: 'tok' })
   })
 
   it('rename propaga erro de equipe inativa', async () => {
     db.rpc.mockResolvedValue({ data: null, error: { message: 'Nenhuma equipe ativa para esta conta.' } })
     await expect(renameTeam('Novo')).rejects.toThrow('Nenhuma equipe ativa para esta conta.')
+    expect(db.rpc).toHaveBeenCalledWith('rename_team', { p_name: 'Novo' })
   })
 })

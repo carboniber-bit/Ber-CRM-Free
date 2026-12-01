@@ -1,62 +1,81 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useAuth } from '../../hooks/useAuth'
 import { isTeamSnapshotReady } from '../../lib/teams'
 import { getTeamSnapshot } from '../../services/teamService'
-import type { TeamSnapshot } from '../../types/team'
+import type { TeamInvite, TeamMember, TeamSnapshot } from '../../types/team'
 import { TeamContext, type TeamContextValue } from './teamContext'
 
 const FALLBACK_ERROR = 'Não foi possível carregar a equipe.'
+// Listas de módulo, não por render: `?? []` novo a cada render daria identidade instável a
+// `members`, e a Task 12 vai colocar `members` num array de dependências.
+const NO_MEMBERS: TeamMember[] = []
+const NO_INVITES: TeamInvite[] = []
 
 export function TeamProvider({ children }: { children: ReactNode }) {
   const { session } = useAuth()
   const userId = session?.user.id ?? null
   const [snapshot, setSnapshot] = useState<TeamSnapshot | null>(null)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // Só escrito na continuação do await: assim `loading` é derivado e o efeito não faz
-  // setState síncrono (react/set-state-in-effect), que custaria um render extra por sessão.
-  const [loadedFor, setLoadedFor] = useState<string | null>(null)
+
+  const userIdRef = useRef(userId)
+  // Sincronizado no render: a identidade da resposta é a da chamada, não a do `finally`. Uma
+  // resposta atrasada de outra conta é descartada — nada publicado, nada de `loading` preso.
+  // Escrever o ref no render é o único ponto que conhece a sessão *deste* render: sincronizar
+  // no efeito deixaria a microtask da conta anterior escrever antes da limpeza (C1). Sem esta
+  // diretiva o arquivo custa 1 aviso (`react(refs)`), medido 30→29 com ela.
+  // oxlint-disable-next-line react/refs
+  userIdRef.current = userId
 
   const load = useCallback(async () => {
-    if (!userId) return
+    // `refresh` pode ser segurado por um filho depois da troca de conta: sair sem escrever é
+    // o que impede o `loading` de u1 de travar o de u2.
+    if (!userId || userIdRef.current !== userId) return
+    setLoading(true)
+    setError(null)
     try {
       const next = await getTeamSnapshot()
+      if (userIdRef.current !== userId) return
       // Contrato de `list_team_snapshot`: `team: null` é o estado "conta sem equipe", não um
       // erro. Publicar só snapshot pronto deixa `snapshot !== null` significando
-      // "equipe ativa carregada" — o mesmo teste que as Tasks 8/9/10 fazem com `team`.
+      // "equipe ativa carregada" — a mesma leitura que as Tasks 8/9/10 fazem de `team`.
       setSnapshot(isTeamSnapshotReady(next) ? next : null)
-      setError(null)
     } catch (e) {
+      if (userIdRef.current !== userId) return
       setSnapshot(null)
       setError(e instanceof Error ? e.message : FALLBACK_ERROR)
     } finally {
-      setLoadedFor(userId)
+      if (userIdRef.current === userId) setLoading(false)
     }
   }, [userId])
 
   useEffect(() => {
-    if (!userId) return
-    // Busca no mount obriga o setState dentro do `load`: é o mesmo padrão de
-    // ContractPanel/LeadEditPage/ExpensePanel, que já somam ~10 avisos no baseline do lint.
-    // Suprime-se só aqui para não crescer o baseline (27 warnings).
+    // Troca de conta no mesmo dispositivo, ou sessão que sumiu: o snapshot anterior nunca é
+    // publicado enquanto a nova carga não chega, senão o gate `loading && !team` da Task 8/9
+    // deixa passar a equipe de outra pessoa. `loading` é estado escrito (I1 pede `useState`
+    // síncrono), então a limpeza não pode virar derivação no render e o aviso volta.
+    // Medido em `npx oxlint`: 29 warnings no total, 18 deles react(set-state-in-effect) — os
+    // três arquivos citados pela versão antiga deste comentário somam 4 (ContractPanel 2,
+    // LeadEditPage 1, ExpensePanel 1), não "~10". Suprimido só aqui: o baseline fica em 29.
     // oxlint-disable-next-line react/set-state-in-effect
+    setSnapshot(null)
+    setError(null)
+    if (!userId) {
+      setLoading(false)
+      return
+    }
     void load()
   }, [userId, load])
 
-  // Sem sessão não há o que publicar: derivar no render, em vez de limpar o estado no
-  // efeito, esconde na hora o snapshot da conta que acabou de sair sem re-renderizar.
-  const published = userId ? snapshot : null
-  const publishedError = userId ? error : null
-  const loading = userId !== null && loadedFor !== userId
-
-  const value: TeamContextValue = {
-    snapshot: published,
-    team: published?.team ?? null,
-    members: published?.members ?? [],
-    invites: published?.invites ?? [],
+  const value = useMemo<TeamContextValue>(() => ({
+    snapshot,
+    team: snapshot?.team ?? null,
+    members: snapshot?.members ?? NO_MEMBERS,
+    invites: snapshot?.invites ?? NO_INVITES,
     loading,
-    error: publishedError,
+    error,
     refresh: load,
-  }
+  }), [snapshot, loading, error, load])
 
   return <TeamContext.Provider value={value}>{children}</TeamContext.Provider>
 }
