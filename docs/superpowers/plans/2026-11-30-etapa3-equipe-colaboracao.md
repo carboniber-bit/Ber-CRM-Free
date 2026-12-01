@@ -5935,7 +5935,7 @@ git commit -m "feat: adicionar convite de equipe público e criação de conta"
 - Test: `src/components/leads/LeadForm.test.tsx` (mock de `teamService` + 4 casos novos)
 
 **Interfaces:**
-- Consumes: `parseDuplicateError`, `duplicateErrorMessage`, `DUPLICATE_FIELD_LABELS` (Task 6, `src/lib/duplicate-checks.ts`); `findLeadConflict(input: { phone?: string | null; email?: string | null; instagram?: string | null }): Promise<LeadConflict[]>` (Task 7, `src/services/teamService.ts:3050-3062`); `LeadConflict` com `owner_name: string | null` (Task 1); `UNKNOWN_AUTHOR_LABEL` (Task 1).
+- Consumes: `parseDuplicateError`, `duplicateErrorMessage`, `DUPLICATE_FIELD_LABELS` (Task 6, `src/lib/duplicate-checks.ts`); `findLeadConflict(input: { phone?: string | null; email?: string | null; instagram?: string | null }): Promise<LeadConflict[]>` (Task 7, `src/services/teamService.ts:72-76`); `LeadConflict` com `owner_name: string | null` (Task 1); `UNKNOWN_AUTHOR_LABEL` (Task 1).
 - Produces: `createLead`/`updateLead` passam a rejeitar com a frase literal
   `Já existe um lead com este <campo>: "<nome>" (cadastrado por <autor>). Edite o registro existente em vez de criar um novo.`
   quando o trigger bloqueia (em vez do genérico `Não foi possível concluir a operação. Tente novamente.`). A cópia do aviso em
@@ -5952,7 +5952,7 @@ import { createLead, findDuplicateCandidates, listLeads, updateLead } from './le
 ```
 
 2. Dentro de `class FakeQuery`, logo depois do método `update(values: …)` (que hoje ocupa as linhas
-   **84-87** — `:186-189` é dentro de `describe`, não do fake), adicionar `insert` — o fake hoje só sabe
+   **83-86** — `:186-189` é o spread de `makeStoredLead`, não do fake), adicionar `insert` — o fake hoje só sabe
    atualizar, e `createLead` chama `.insert(...).select().single()`:
 
 ```ts
@@ -5993,7 +5993,7 @@ describe('duplicidade de equipe no save', () => {
 
 - [ ] **Step 2: Rodar e confirmar o RED**
 
-Run: `npm test src/services/leadService.test.ts`
+Run: `npm test -- src/services/leadService.test.ts`
 Expected: FAIL — hoje `createLead`/`updateLead` chamam `throwDbError`, e como a frase do trigger não
 contém `duplicate key`, o primeiro caso recebe `Não foi possível concluir a operação. Tente novamente.`
 em vez da mensagem acionável. O segundo caso já passa (é regressão de que nada mais mudou).
@@ -6025,7 +6025,7 @@ mudança de status por `setLeadStatus` dispara o trigger `BEFORE UPDATE` e não 
 
 - [ ] **Step 4: Rodar e confirmar o GREEN do serviço**
 
-Run: `npm test src/services/leadService.test.ts`
+Run: `npm test -- src/services/leadService.test.ts`
 Expected: PASS — os 110 casos atuais mais os 2 novos (112 no arquivo).
 
 - [ ] **Step 5: Escrever o RED do formulário**
@@ -6053,8 +6053,9 @@ import { emptyLeadDraft, type Lead, type LeadWrite } from '../../types/lead'
 import type { LeadConflict } from '../../types/team'
 ```
 
-No `beforeEach` (`:59-68`) acrescentar `findLeadConflict.mockReset().mockResolvedValue([])` junto dos
-outros resets. Os 4 casos novos:
+No `beforeEach` (`:59-67`) acrescentar `findLeadConflict.mockReset().mockResolvedValue([])` junto dos
+outros resets (as quatro mocks já estão em `:7-14`, e `emptyLeadDraft` já é importado na linha 4). Os 4
+casos novos:
 
 ```ts
   it('avisa que o contato já pertence à equipe enquanto o usuário digita', async () => {
@@ -6108,14 +6109,20 @@ outros resets. Os 4 casos novos:
   })
 
   it('ignora o conflito que é o próprio lead em edição', async () => {
-    findLeadConflict.mockResolvedValue([{
-      field: 'email', lead_id: lead.id, lead_name: lead.name,
-      status: 'novo', owner_id: 'uu-1', owner_name: 'Bernardo',
-    }])
+    const pending = deferred<LeadConflict[]>()
+    findLeadConflict.mockReturnValue(pending.promise)
     renderForm({ leadId: lead.id })
 
     fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ber@exemplo.com' } })
     await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1))
+
+    await act(async () => {
+      pending.resolve([{
+        field: 'email', lead_id: lead.id, lead_name: lead.name,
+        status: 'novo', owner_id: 'uu-1', owner_name: 'Bernardo',
+      }])
+      await pending.promise
+    })
 
     expect(screen.queryByText(/Este contato já está na equipe/)).toBeNull()
   })
@@ -6137,11 +6144,17 @@ outros resets. Os 4 casos novos:
 
 Os quatro casos vão **dentro** do `describe('LeadForm', …)` existente, antes do fechamento dele — o
 `renderForm()` do harness já devolve `{ onSaved, unmount }` e o `deferred<T>()` auxiliar já existe no
-arquivo.
+arquivo. O terceiro caso **precisa** do `deferred`: com `mockResolvedValue` a asserção negativa seguinte
+seria vazia (o `.then` ainda não tinha rodado quando `queryByText` executesse, então o caso passaria mesmo
+sem o `filter` do Step 7). Resolver dentro de `act` garante que o estado assentou — e aí o caso morre se o
+`filter` sumir. O `renderForm()` sem `initial` já traz `name: lead.name` (linha 48 do arquivo de teste), por
+isso o quarto caso passa na validação do `validateLeadDraft` e chega de fato ao `createLead`; `phone`,
+`email` e `instagram` continuam nulos, então o efeito do Step 7 retorna cedo e não compete com o
+`findByRole('alert')`.
 
 - [ ] **Step 6: Rodar e confirmar o RED do formulário**
 
-Run: `npm test src/components/leads/LeadForm.test.tsx`
+Run: `npm test -- src/components/leads/LeadForm.test.tsx`
 Expected: FAIL — `screen.getByRole('link', { name: /Barbearia Norte/ })` não encontra nada porque o
 formulário ainda não consulta `findLeadConflict`, e o `findByRole('alert')` do último caso retorna o
 alerta vazio de `saveError` sem o nome do lead.
@@ -6243,21 +6256,21 @@ retorna cedo e `conflicts` fica vazio, então `findByRole('alert')` acha só o `
 `role="alert"` no bloco novo (é um bloqueio real, não status) e registrar no relatório que, se algum teste
 futuro unir conflito + erro de save, a consulta tem de ser por texto, não por papel.
 
-**Contagem conferida do gate:** `npm test src/services/leadService.test.ts -- --run` reporta **110**
+**Contagem conferida do gate:** `npm test -- src/services/leadService.test.ts` reporta **110**
 testes hoje (18 blocos, sendo 7 `it.each` — os três de `NICHES` com 16 entradas cada explicam por que o
 arquivo tem quase seis vezes mais casos que blocos). Com os 2 casos novos o Step 4 deve fechar em **112**,
 e a Task 12 parte de 112, não de um número previsto. Medir e escrever o valor observado no relatório.
 
 - [ ] **Step 8: Rodar e confirmar o GREEN do formulário**
 
-Run: `npm test src/components/leads/LeadForm.test.tsx`
+Run: `npm test -- src/components/leads/LeadForm.test.tsx`
 Expected: PASS — os 13 casos atuais mais os 4 novos (17 no arquivo). O debounce de 400 ms é
 observado com timers reais pelos `waitFor`/`findBy` do Testing Library (timeout padrão de 1 s), por
 isso o arquivo não precisa de `vi.useFakeTimers()`.
 
 - [ ] **Step 9: Regressão das páginas que usam o formulário**
 
-Run: `npm test src/pages/LeadEditPage.test.tsx src/pages/LeadDetailPage.test.tsx src/components/leads/CsvImportModal.test.tsx`
+Run: `npm test -- src/pages/LeadEditPage.test.tsx src/pages/LeadDetailPage.test.tsx src/components/leads/CsvImportModal.test.tsx`
 Expected: PASS. `LeadEditPage.test.tsx` não mocka `teamService`, mas com `supabase === null`
 (`src/lib/supabase.ts:13-18`, sem `.env.local` no teste) a chamada rejeita dentro do `async`, cai no
 handler de rejeição do Step 7 e não imprime nada; o cleanup do efeito ainda cancela o timer antes do
@@ -6265,10 +6278,13 @@ unmount, então não há chamada órfã entre testes. Se algum arquivo passar a 
 `Supabase não configurado`, aplicar o mock do Step 5 (`vi.mock('../../services/teamService', …)` com
 `findLeadConflict: vi.fn().mockResolvedValue([])`) e registrar o motivo no relatório da task.
 
-- [ ] **Step 10: Gate da task**
+- [ ] **Step 10: Gate da task (arquivos focados — a suíte completa e o `oxlint` são gate do controlador)**
 
-Run: `npm test && npm run build && npm run lint`
-Expected: suíte verde, build e lint exit 0.
+Run: `npm test -- src/services/leadService.test.ts src/components/leads/LeadForm.test.tsx src/pages/LeadEditPage.test.tsx src/pages/LeadDetailPage.test.tsx src/components/leads/CsvImportModal.test.tsx && npm run build`
+Expected: os cinco arquivos verdes (112 + 17 + 16 = 145 casos medidos, conferir e reportar o observado) e
+build exit 0. **Não rodar `npm test` sem argumentos nem `npm run lint`**: dois Vitests completos
+simultâneos deadlockiam neste projeto (suíte verde, exit 1), então a suíte inteira pertence ao
+controlador.
 
 - [ ] **Step 11: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
 
