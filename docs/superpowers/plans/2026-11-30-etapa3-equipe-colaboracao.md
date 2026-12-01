@@ -8042,7 +8042,8 @@ decidir no fechamento do WP4.
 
 ### Task 15: Coluna `criado_por` no CSV de exportação de leads
 
-Item 3 do *Amendment de escopo*. Só a exportação de leads (`src/pages/LeadsPage.tsx:94` é a única chamada de
+Item 3 do *Amendment de escopo*. Só a exportação de leads (`src/pages/LeadsPage.tsx:101` — era `:97` antes do
+change — é a única chamada de
 `leadsToCsv` em produção — verificado por grep: `src/lib/csv.test.ts`, `src/lib/csv.ts:33`,
 `src/pages/LeadsPage.tsx:18`). Os exports de Relatórios têm `CSV_*` próprios e ficam para o gate da Task 16
 como checagem de regressão, não como mudança.
@@ -8052,8 +8053,8 @@ como checagem de regressão, não como mudança.
 de pessoa inventado no arquivo.
 
 **Files:**
-- Modify: `src/lib/csv.ts:15-22` (`CSV_HEADERS`), `:33-49` (`leadsToCsv`)
-- Modify: `src/pages/LeadsPage.tsx:94` (mapa de autores + chamada)
+- Modify: `src/lib/csv.ts:15-22` (`CSV_HEADERS`), `:33-51` (`leadsToCsv`)
+- Modify: `src/pages/LeadsPage.tsx:97-101` (mapa de autores + chamada)
 - Test: `src/lib/csv.test.ts:36-42` (ajuste do caso "mantém os 31 cabeçalhos") e 2 casos novos em `describe('leadsToCsv', …)`
 - Test: `src/pages/LeadsPage.test.tsx` (stub de `URL.createObjectURL` + spy de `leadsToCsv` + 1 caso)
 
@@ -8063,7 +8064,7 @@ de pessoa inventado no arquivo.
 - Produces: `CSV_HEADERS` com 32 entradas terminando em `'criado_por'` e
   `leadsToCsv(leads: Lead[], authorNames?: Record<string, string>): string`. A Task 16 só consome o gate.
 
-- [ ] **Step 1: Escrever os testes RED em `src/lib/csv.test.ts`**
+- [x] **Step 1: Escrever os testes RED em `src/lib/csv.test.ts`**
 
 Ajuste o caso existente (`:36-42`, o `it('mantém os 31 cabeçalhos e a quebra de linha LF', …)`) — é um refactor de asserção, então ele falha antes da mudança de código:
 
@@ -8100,7 +8101,7 @@ Os casos de `maps_url` (`:44-57`, `parsed.data[1][30]`) **não mudam**: `criado_
 
 `makeLead` (`:7-25`) já fixa `owner_id: '00000000-0000-0000-0000-000000000002'` — é a chave usada acima.
 
-- [ ] **Step 2: Escrever o teste RED da ligação na página**
+- [x] **Step 2: Escrever o teste RED da ligação na página**
 
 `src/pages/LeadsPage.test.tsx` (reescrito na Task 12) mocka apenas `../services/leadService`. Acrescente o
 spy do export, seguindo o padrão já usado em `src/components/reports/ReportComponents.test.tsx:18-46`:
@@ -8138,8 +8139,10 @@ afterEach(() => {
 })
 ```
 
-O `mockReturnValue` fica no `beforeEach` porque o `vi.resetAllMocks()` do arquivo limpa implementações e
-valores — definir dentro do teste também funciona; não dependa do valor, a asserção é nos argumentos.
+O `mockReturnValue` fica no `beforeEach` porque o `vi.resetAllMocks()` do arquivo **limpa o valor retornado**
+aplicado antes dele (sonda do revisor: instalado antes do reset → `expected undefined to be 'valor'`). Definir
+dentro do teste também funciona. A asserção principal é nos argumentos, mas o caso do fix round também depende
+do valor retornado — ver os pins de download abaixo.
 Caso novo (o `lead` do fixture usa `owner_id: FIRST_MEMBER_ID`):
 
 ```tsx
@@ -8152,20 +8155,26 @@ Caso novo (o `lead` do fixture usa `owner_id: FIRST_MEMBER_ID`):
     await waitFor(() => expect(csvLeadsToCsv).toHaveBeenCalledWith([lead], {
       [FIRST_MEMBER_ID]: 'Bernardo', [SECOND_MEMBER_ID]: 'irmao@ber.dev',
     }))
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob)))
+    const [blobArg] = vi.mocked(URL.createObjectURL).mock.calls[0]
+    expect(blobArg).toBeInstanceOf(Blob)
+    expect(await (blobArg as Blob).text()).toContain('criado_por')
+    expect(anchorClick).toHaveBeenCalledTimes(1)
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:leads')
   })
 ```
 
 Importe `SECOND_MEMBER_ID` junto de `FIRST_MEMBER_ID` na linha do `teamFixtures` e acrescente
 `vi.hoisted`/`waitFor` ao import de `@testing-library/react` + `vitest` se ainda não estiverem lá.
 
-- [ ] **Step 3: Rodar para confirmar o RED**
+- [x] **Step 3: Rodar para confirmar o RED**
 
 Run: `npm test src/lib/csv.test.ts src/pages/LeadsPage.test.tsx`
 Expected: **FAIL** em 4 casos — os dois de contagem/conteúdo por `received: 31` e `parsed.data[1][31]` ser
 `undefined`; o da página porque `leadsToCsv` ainda é chamado com **um** argumento
 (`toHaveBeenCalledWith([lead], {...}) → Expected 2, Received 1`).
 
-- [ ] **Step 4: Implementar a coluna em `src/lib/csv.ts`**
+- [x] **Step 4: Implementar a coluna em `src/lib/csv.ts`**
 
 ```ts
 export const CSV_HEADERS = [
@@ -8190,7 +8199,7 @@ export function leadsToCsv(leads: Lead[], authorNames: Record<string, string> = 
 O `unparse` (`:44-46`) não muda — `fields: [...CSV_HEADERS]` já acompanha a lista, e `protectCsvCell` cobre o
 nome (um `full_name` começando com `=` sai neutro no arquivo).
 
-- [ ] **Step 5: Ligar o mapa de autores na página**
+- [x] **Step 5: Ligar o mapa de autores na página**
 
 `src/pages/LeadsPage.tsx`, dentro do handler de exportação. O `members` já vem do contexto desde a Task 12;
 `full_name ?? email ?? ''` é o mesmo desempate de `teamMemberName`, mas devolve `''` em vez de rótulo:
@@ -8202,7 +8211,7 @@ nome (um `full_name` começando com `=` sai neutro no arquivo).
       const blob = new Blob([leadsToCsv(exported, authorNames)], { type: 'text/csv;charset=utf-8' })
 ```
 
-- [ ] **Step 6: Rodar o GREEN focado**
+- [x] **Step 6: Rodar o GREEN focado**
 
 Run: `npm test src/lib/csv.test.ts src/pages/LeadsPage.test.tsx`
 Expected: **PASS**. O caso `'roundtrip export → import preserva dados essenciais'` (`src/lib/csv.test.ts:291-301`)
@@ -8210,19 +8219,29 @@ continua verde sem edição: `parseLeadsCsv` usa `header: true` com `transformHe
 conhecidas, e o erro `TooManyFields` (caso em `src/lib/csv.test.ts:194-201`, regra em `src/lib/csv.ts:228-229`) dispara apenas quando a **linha** tem mais campos que o
 **cabeçalho** — como os dois crescem juntos, um export com `criado_por` volta a importar normalmente.
 
-- [ ] **Step 7: Gate completo da suíte**
+- [x] **Step 7: Gate completo da suíte**
 
 Run: `npm test && npm run build && npm run lint`
 Expected: **PASS** nos três. Verifique `git grep -n "CSV_HEADERS" src/` antes de rodar: se algum outro
 módulo indexar `CSV_HEADERS` por posição (não é o caso hoje — os consumidores usam `at(-1)` e spread), a
 coluna nova exigiria ajuste no mesmo commit.
 
-- [ ] **Step 8: Commitar (exige autorização explícita do usuário; nunca push)**
+- [x] **Step 8: Commitar (exige autorização explícita do usuário; nunca push)**
 
 ```bash
 git add src/lib/csv.ts src/lib/csv.test.ts src/pages/LeadsPage.tsx src/pages/LeadsPage.test.tsx
 git commit -m "feat: registrar quem cadastrou cada lead no CSV de exportação"
 ```
+
+**Fix round 1 (2026-12-01, revisão `task-15-review.md`) — o que a task tem além do texto acima.**
+- `src/lib/csv.test.ts`: caso `escreve o autor de cada linha, não o primeiro do mapa` — duas linhas e mapa com a
+  segunda chave declarada primeiro, mais `expect(parsed.data[1]).toHaveLength(32)`. Sem ele, o atalho
+  `Object.values(authorNames)[0]` passava verde nas 88 asserções do arquivo (sonda `c15-mut-M11.log`).
+- `src/pages/LeadsPage.test.tsx`: pins do caminho de download (Blob recebido, texto do Blob, `click` da âncora,
+  `revokeObjectURL`). Antes, apagar os dois stubs de `URL` deixava o arquivo verde (`c15-mut-P2.log`).
+- `src/components/leads/CsvImportModal.tsx`: a lista de colunas aceitas nomeia `criado_por` como aceita e
+  ignorada — honesto, porque o import atribui a autoria a quem importa (`0002:10` default + policy de insert).
+- Gate da task: **2 arquivos / 94** casos → **2 arquivos / 95**.
 
 ---
 
@@ -8232,12 +8251,43 @@ git commit -m "feat: registrar quem cadastrou cada lead no CSV de exportação"
 **inteira** num ambiente real, a validação RLS com **duas contas de verdade** (o README persegue essa
 pendência desde a Etapa 2) e a documentação do novo modelo de isolamento. Sem Docker em nenhum passo.
 
+**Pré-validação medida em 2026-12-01 (HEAD `21e8edc`) — correções que esta task carrega.**
+- Conferem como escritos: `0011` com 38 `^security definer` + 38 pinos na linha seguinte (44 no grep solto,
+  17 invoker, 55 pins), as 5 posições de `owner_id = auth.uid()`/`with check (auth.uid()` todas em comentário,
+  harness com 27 `^savepoint t` / 27 `^rollback to savepoint t`, zero igualdades `owner_id = <alias>.user_id`,
+  `0009:1486`, `0008:135` e `0008:136`, e os 13 pares `.team_id =` citados (`3590/3591/3598`, `3646/3668/3691-3693`,
+  `3870/3882/3894/3905`, `4518`).
+- **Não há `psql` nem `pg_dump` nesta máquina.** O Step 1 (backup) e o Step 2 (aplicação + bateria) são
+  executados pelo **SQL Editor / Database → Backups** do projeto `nuzjlizqdldhygsliwwc`; onde o plano escreveu
+  `psql`, leia o banner do editor como equivalente — e como o editor **não** para no primeiro erro, a saída tem
+  de ser varrida inteira antes de qualquer "27 casos verdes". O relatório diz qual caminho foi usado.
+- O parágrafo de rotas do README **já está certo** (`:145-150` traz `/equipe`, `/login`, `/criar-conta`,
+  `/convite/:token`, `/status` e a âncora de `src/routes/AppRoutes.tsx`): o Step 7 é conferir, não substituir.
+  A ressalva `0009–0011 sem aplicação/validação autenticada registrada` existe hoje e só é reescrita para o que
+  ainda estiver sem validação depois do Step 2. Os seis acréscimos da árvore (`teams/`, três páginas,
+  `useTeamContext`, `teamService`, `teams.ts`+`duplicate-checks.ts`, três tipos) são necessários — nenhum deles
+  aparece no README atual. A linha nova do roadmap entra entre `:225` (`3 · Plano 3`) e `:226`
+  (`3 · Finalização`).
+- O Step 9 do plano (`npm test && npm run build && npm run lint`) é o defeito sistêmico deste plano: `&&`
+  esconde qual comando falhou e `npm run lint` é `oxlint` sem argumentos (incomparável com o baseline). Executar
+  um por vez, cada um com log + `echo "exit=$?"`; baseline em `21e8edc` = **88 arquivos / 1451 casos exit 0**,
+  build exit 0, `npx oxlint src supabase/tests` **28 avisos / 0 erros**. Nunca em paralelo com outra suíte
+  Vitest (R8).
+- A alegação "os únicos joins a `auth.users`/`profiles` são os 5 de nome de membro (`0011:285`, `286`, `346`,
+  `355`, `5312`)" está errada: medidos, são **12** leituras (`:285`, `:286`, `:307`, `:346`, `:355`, `:447`,
+  `:642`, `:5311` em joins + `:455`, `:505`, `:641`, `:5310` em `from auth.users`), e `5312` é hoje `:5316` — um
+  self-join de `public.team_members` dentro do `exists` de `team_author_label`, não um join a `auth.users`.
+- Esta task também decide o park herdado: extrair `AuthorshipRows` (3 cópias em `LeadDetailPage.tsx:389-395`,
+  `ClientDetailPage.tsx:309-315`, `ProjectDetailPage.tsx:345-355`), a cópia `· por <nome>` do `ExpensePanel`, e
+  as filas #350/#353/#355 do ledger. Stop obrigatório antes dos Steps 1, 2 e 4: banco de produção e as contas
+  reais do usuário; sem eles, `DONE_WITH_CONCERNS` com as pendências declaradas — nunca "aplicado" por inferência.
+
 **Files:**
 - Executar: `supabase/migrations/0011_etapa3_teams.sql` e `supabase/tests/etapa3_teams.sql` (casos 1-23
   + 4b + 6b + 6c + 6d — 27 blocos de savepoint, escritos nas Tasks 3-6)
-- Modify: `README.md` — `### Segurança` (`:85-92`, o bullet a substituir é `:89-90`),
-  `## Estrutura do projeto` (`:94-136`, árvore cercada em `:96-130` e parágrafo de rotas em `:132-136`),
-  `## Roadmap por etapas` (`:201-212`, tabela em `:203-212`) e uma seção nova `## Equipe e colaboração`
+- Modify: `README.md` — `### Segurança` (`:97-105`, o bullet a substituir é `:101-102`),
+  `## Estrutura do projeto` (`:106-143`, árvore cercada em `:108-143` e parágrafo de rotas em `:145-150`),
+  `## Roadmap por etapas` (`:215-226`, tabela em `:217-226`) e uma seção nova `## Equipe e colaboração`
   inserida antes de `## Estrutura do projeto`
 - Modificar nada em `src/` aqui. Se o smoke revelar defeito, ele volta como *fix round* da task dona do
   arquivo (12, 13, 14 ou 15), com teste RED próprio — não se corrige na Task 16.
