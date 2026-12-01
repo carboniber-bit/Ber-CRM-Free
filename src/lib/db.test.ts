@@ -157,7 +157,7 @@ describe('translateDbError - sentinelas do lead convertido', () => {
   // Embrulho realista de um raise vindo de trigger (SQLSTATE 23514) no PostgREST. Limitação
   // conhecida e declarada: a forma exata que o cliente recebe só é observável com a 0011 aplicada,
   // e se o Postgres devolver o NOME da constraint em vez do texto do raise o mapper não casa —
-  // ver wp4final-report.md, item F5.
+  // por isso o apply da 0011 tem de anotar o texto literal recebido, não só o SQLSTATE do erro.
   it('traduz a sentinela embrulhada no texto do check constraint', () => {
     const wrapped = `new row for relation "leads" violates check constraint "leads_contracted_value_range": ${CONTRACT_SENTINEL}`
     expect(translateDbError(wrapped)).toBe(CONTRACT_PHRASE)
