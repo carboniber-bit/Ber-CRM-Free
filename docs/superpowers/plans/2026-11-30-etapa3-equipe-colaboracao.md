@@ -23,7 +23,15 @@ Cada task exige implicitamente esta seção inteira.
 - **Sem dados fictícios e sem promessas falsas.** Não inventar nomes de equipe, membros ou e-mails; não afirmar que algo foi testado se não foi executado; não declarar concluído com falhas críticas abertas.
 - **Integridade financeira:** valores monetários permanecem `numeric(14,2)`; nada de valores estimados como receita.
 - **Operações destrutivas** (drop de policy/column/constraint, `set not null`, backfill) só em transação com backup lógico prévio e confirmação explícita do usuário.
-- **Commits:** trabalhar direto em `main` (sem worktree/branch). **Nenhum `git push`, publish ou deploy sem autorização explícita.** Commits locais de checkpoint só quando a task manda e o usuário autorizou.
+- **Commits:** trabalhar direto em `main` (sem worktree/branch). **Nenhum publish ou deploy** — a publicação
+  no Vercel é manual e é do usuário. Em 2026-11-30 o usuário deu autorização contínua de
+  **commit + `git push origin main` a cada task validada** ("vai fazendo commit e push"), o que **substitui**
+  os títulos de passo ainda não executados que dizem "Commit local de checkpoint (somente após autorização
+  explícita do usuário; nunca push)" — ler o título como "commit e push". Os Tasks 1–6 já rodaram sob a
+  redação antiga; não reescrever o que eles fizeram.
+- **Nunca** `git push --force`, nunca pular hooks, e antes de qualquer `git checkout`/`reset`/`stash` neste
+  workspace (que é compartilhado) conferir `git status`. Sem git identity no ambiente de subagente, usar
+  `git -c user.name=carboniber-bit -c user.email=carboniber@gmail.com commit`.
 - **Numeração de migrations:** WP4 = `0011_etapa3_teams.sql`. Settings/backup viram `0012`, segurança/auditoria vira `0013`/`0014` (Task 2 trata dos documentos).
 - **Testes:** TDD (RED → GREEN) em todo código de produção; gate de cada task = `npm test`, `npm run build`, `npm run lint` verdes. Cada gate redireciona para um log em `.superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/`, imprime `echo "<nome> exit=$?"` e só então é filtrado com `grep -a` — nunca `| tail` (o exit sairia do `tail`) e nunca encadear gate com `git commit`.
 
@@ -3150,6 +3158,38 @@ describe('parseDuplicateError', () => {
         'Edite o registro existente em vez de criar um novo.'
     )
   })
+
+  // Dois inserts simultâneos passam os dois no lookup do trigger e o segundo morre no índice único.
+  // O 23505 cru não tem a frase do trigger nem o autor, então o parse degrada para o sentinel de
+  // autor já existente em vez de devolver null e engolir o erro.
+  it('reconhece o 23505 cru do índice de telefone e reusa o sentinel de autor', () => {
+    const parsed = parseDuplicateError(
+      'duplicate key value violates unique constraint "leads_team_phone_key"'
+    )
+    expect(parsed).toEqual({ field: 'phone', leadName: '', ownerName: '(desconhecido)' })
+    expect(duplicateErrorMessage(parsed!)).toContain('Autor anterior')
+  })
+
+  it('reconhece o 23505 cru do índice de e-mail', () => {
+    expect(parseDuplicateError('duplicate key value violates unique constraint "leads_team_email_key"')).toEqual({
+      field: 'email',
+      leadName: '',
+      ownerName: '(desconhecido)',
+    })
+  })
+
+  it('reconhece o 23505 cru do índice de Instagram mesmo com texto antes e depois', () => {
+    expect(
+      parseDuplicateError(
+        'error: duplicate key value violates unique constraint "leads_team_instagram_key" ' +
+          'Detail: Key (team_id, instagram_canonical)=(4d0..., studio) already exists.'
+      )
+    ).toEqual({ field: 'instagram', leadName: '', ownerName: '(desconhecido)' })
+  })
+
+  it('não casa 23505 de índice que não é de duplicidade de lead', () => {
+    expect(parseDuplicateError('duplicate key value violates unique constraint "clients_team_cnpj_idx"')).toBeNull()
+  })
 })
 ```
 
@@ -3184,11 +3224,31 @@ const UNKNOWN_OWNER_SENTINEL = '(desconhecido)'
 
 const DUPLICATE_PATTERN = /^Lead duplicado na equipe: (phone|email|instagram) já cadastrado como "(.*)" por (.*)\.$/
 
+// Caminho de corrida: o lookup do trigger e o insert nao sao atomicos, entao duas sessoes
+// simultaneas podem passar as duas na checagem e a segunda morrer no indice unico antes de receber
+// a frase estruturada. O que chega ao front ai e o 23505 cru do PostgreSQL, que so traz o nome do
+// indice. Os tres nomes abaixo sao exatamente os indices de leads da Secao 11.3 do 0011; um 23505
+// de outro indice (CNPJ de cliente, nome de categoria) continua devolvendo null para nao virar
+// "lead duplicado" falso. Sem autor no texto, o ownerName vem do mesmo sentinel que o trigger usa
+// quando nao resolve o rotulo -- nada de rotulo novo.
+const UNIQUE_INDEX_PATTERN = /duplicate key value violates unique constraint "([a-z0-9_]+)"/
+
+const DUPLICATE_INDEX_FIELDS: Record<string, DuplicateField> = {
+  leads_team_phone_key: 'phone',
+  leads_team_email_key: 'email',
+  leads_team_instagram_key: 'instagram',
+}
+
 export function parseDuplicateError(message: string | null | undefined): ParsedDuplicate | null {
   if (!message) return null
   const match = DUPLICATE_PATTERN.exec(message)
-  if (!match) return null
-  return { field: match[1] as DuplicateField, leadName: match[2], ownerName: match[3] }
+  if (match) return { field: match[1] as DuplicateField, leadName: match[2], ownerName: match[3] }
+  const violated = UNIQUE_INDEX_PATTERN.exec(message)
+  if (violated) {
+    const field = DUPLICATE_INDEX_FIELDS[violated[1]]
+    if (field) return { field, leadName: '', ownerName: UNKNOWN_OWNER_SENTINEL }
+  }
+  return null
 }
 
 export function duplicateErrorMessage(parsed: ParsedDuplicate): string {
@@ -3204,7 +3264,7 @@ export function duplicateErrorMessage(parsed: ParsedDuplicate): string {
 npm test src/lib/duplicate-checks.test.ts
 ```
 
-Expected: 5 testes passando.
+Expected: 9 testes passando.
 
 - [ ] **Step 5: Seção 11.1 — funções de normalização**
 
@@ -3258,8 +3318,8 @@ as $$
   from nulled
 $$;
 
-revoke all on function public.canonical_email(text) from public;
-revoke all on function public.canonical_instagram(text) from public;
+revoke all on function public.canonical_email(text) from public, anon;
+revoke all on function public.canonical_instagram(text) from public, anon;
 grant execute on function public.canonical_email(text) to authenticated;
 grant execute on function public.canonical_instagram(text) to authenticated;
 ```
@@ -3323,7 +3383,7 @@ begin
       ('leads', 'email_canonical', 'email_canonical is not null'),
       ('leads', 'instagram_canonical', 'instagram_canonical is not null'),
       ('clients', 'cnpj_digits', 'cnpj_digits is not null'),
-      ('expense_categories', 'lower(pg_catalog.btrim(name))', 'true')
+      ('expense_categories', 'pg_catalog.lower(pg_catalog.btrim(name))', 'true')
     ) as s(tbl, expr, pred)
   loop
     execute format(
@@ -3332,12 +3392,17 @@ begin
       v_spec.expr, v_spec.tbl, v_spec.pred
     ) into v_conflicts;
     if v_conflicts > 0 then
-      raise exception
-        '% conflito(s) de duplicidade por equipe em public.%. Resolver antes de aplicar 0011 com: '
-        || 'select team_id, % as chave, count(*), array_agg(id) from public.% where % '
-        || 'group by 1, 2 having count(*) > 1;',
+      -- Porque o texto vai por message = e nao logo apos o RAISE: o formato de um RAISE tem de ser
+      -- um literal de texto SIMPLES, e nao uma expressao -- colar pedacos aqui daria erro de
+      -- sintaxe do PL/pgSQL na compilacao do bloco, que e imediato num DO, e a migration abortaria
+      -- sem exibir a lista de conflitos que este bloco existe para exibir. Um literal so, com %s
+      -- para os valores e %I para o nome da tabela, e o mesmo padrao dos guards da Seção 7.1.
+      raise exception using errcode = 'P0001', message = pg_catalog.format(
+        '%s conflito(s) de duplicidade por equipe em public.%I. Resolver antes de aplicar 0011 com:
+select team_id, %s as chave, count(*), array_agg(id) from public.%I
+  where %s group by 1, 2 having count(*) > 1;',
         v_conflicts, v_spec.tbl, v_spec.expr, v_spec.tbl, v_spec.pred
-        using errcode = 'P0001';
+      );
     end if;
   end loop;
 end $$;
@@ -3355,7 +3420,7 @@ create index if not exists leads_team_whatsapp_idx on public.leads (team_id, wha
 create unique index if not exists clients_team_cnpj_idx
   on public.clients (team_id, cnpj_digits) where cnpj_digits is not null;
 create unique index if not exists expense_categories_team_name_key
-  on public.expense_categories (team_id, lower(pg_catalog.btrim(name)));
+  on public.expense_categories (team_id, pg_catalog.lower(pg_catalog.btrim(name)));
 ```
 
 As cinco tuplas da lista `values` são literais deste arquivo — nenhuma vem de entrada do usuário,
@@ -3368,6 +3433,17 @@ dizer quais linhas reconciliar — exatamente o cenário que a decisão "Bloquea
 prevê. Antes, a migration falha com a lista de `team_id` e `cnpj_digits`; depois, ela falha com um
 `index key contains duplicate values` que exige consulta manual para descobrir.
 
+Duas correções de forma que o passo anterior deste plano continha e que não são cosméticas. (1) A
+frase do erro vai por `raise exception using errcode = ..., message = pg_catalog.format(...)`: o
+formato de um `RAISE` tem de ser um literal de texto simples, e uma expressão concatenada com `||`
+ali é erro de sintaxe na compilação do bloco — num `DO` a compilação é imediata, então a migration
+abortaria sem nunca exibir a lista de conflitos. O `format` do `execute` acima aceita a concatenação
+porque ali o argumento é uma expressão SQL normal; no `RAISE`, não. São cinco marcadores e cinco
+argumentos, `%I` para nome de tabela. (2) A tupla de `expense_categories` e a expressão do índice
+único carregam as duas funções qualificadas pelo schema do sistema, iguais nos dois lados: a
+paridade é o que a auditoria promete, e o prefixo tira do nome qualquer dependência da
+`search_path` no momento em que o índice é criado.
+
 Os índices antigos `clients_owner_cnpj_idx` (0006:78) e `expense_categories_owner_name_key`
 (0009:14) **permanecem**: são mais restritivos que os de equipe? Não — são mais fracos (escopo por
 autor dentro de uma equipe), e por isso não conflitam com os novos. Não dropar: os `ON CONFLICT`
@@ -3376,10 +3452,32 @@ dos testes da WP3 e os índices históricos dependem deles.
 - [ ] **Step 8: Seção 11.4 — trigger de bloqueio com mensagem estruturada**
 
 Por que trigger se já existe índice único? O índice devolve `23505` com o nome do índice e as
-chaves brutas — impossível de transformar em "já existe o lead X, do Carlos". O trigger roda
-`BEFORE INSERT OR UPDATE`, resolve o nome e o autor, e produz a frase que a UI mostra. O ordinal
+chaves brutas — impossível de transformar em "já existe o lead X, do Carlos". O trigger resolve o
+nome e o autor e produz a frase que a UI mostra. O ordinal
 `10` vem depois do `00_stamp_team`/`01_guard_team` (PostgreSQL dispara em ordem alfabética) para
 encontrar `team_id` já preenchido.
+
+Duas decisões de forma que o texto anterior deste plano não tinha:
+
+1. **Os candidatos vêm das colunas cruas**, não das colunas geradas. `phone_canonical`,
+   `whatsapp_canonical`, `email_canonical` e `instagram_canonical` são `generated always as stored`,
+   e o PostgreSQL calcula coluna gerada *stored* **depois** dos triggers `BEFORE`: num `INSERT` o
+   `NEW` ainda devolve `null` nelas e num `UPDATE` devolve o valor **antigo**. Ler as geradas calaria
+   o bloqueio nos dois caminhos — o insert novo nunca colidiria com nada e a edição denunciaria o
+   canônico velho. Por isso o `values` chama `public.canonical_phone(new.phone)`,
+   `public.canonical_phone(new.whatsapp)`, `public.canonical_email(new.email)` e
+   `public.canonical_instagram(new.instagram)`: as três funções são `immutable` (exigência da própria
+   coluna gerada, guardada pelo bloco 11.2), então chamá-las no trigger é legal e devolve exatamente o
+   texto que o índice enxerga. Do lado **consultado** a leitura continua sendo da coluna gerada já
+   gravada da linha existente.
+2. **O DDL é `before insert or update of phone, whatsapp, email, instagram`**, não sobre a linha
+   inteira. As colunas geradas só mudam por esses quatro campos e `team_id` é imutável pelo guard da
+   Seção 8, então a lista cobre todos os caminhos que podem criar colisão. Restringir o gatilho é o
+   que deixa o par legado cruzado (número X no `phone` de um lead e no `whatsapp` de outro, trazido
+   pela fusão da Seção 6) continuar vivo até alguém editar um dos quatro campos: um `UPDATE` que só
+   muda `status` — caso do `convert_lead_to_client` — tem de passar, e abortar a 0011 inteira por esse
+   par residual seria o único motivo para o usuário não conseguir aplicar a migration. Quem editar um
+   dos quatro campos passa a ser bloqueado pela frase do trigger, que é a defesa primária.
 
 O trigger é `security invoker` e `profiles` só tem a policy `profiles_select_own`
 (`0001_profiles.sql:20-24`), então um `join` direto em `profiles` dentro do trigger devolve `null`
@@ -3437,9 +3535,10 @@ begin
            other.author as other_author
     from (
       values
-        ('phone', new.phone_canonical),
-        ('email', new.email_canonical),
-        ('instagram', new.instagram_canonical)
+        ('phone', public.canonical_phone(new.phone)),
+        ('phone', public.canonical_phone(new.whatsapp)),
+        ('email', public.canonical_email(new.email)),
+        ('instagram', public.canonical_instagram(new.instagram))
     ) as cand(field, value)
     cross join lateral (
       select l.id, l.name, public.team_author_label(l.owner_id) as author
@@ -3470,7 +3569,7 @@ revoke all on function public.block_lead_duplicate() from public, anon;
 
 drop trigger if exists leads_10_block_duplicate on public.leads;
 create trigger leads_10_block_duplicate
-  before insert or update on public.leads
+  before insert or update of phone, whatsapp, email, instagram on public.leads
   for each row execute function public.block_lead_duplicate();
 ```
 
@@ -3516,7 +3615,6 @@ as $$
   join public.leads as l
     on (
       c.value is not null
-      and l.id is not null
       and (
         (c.field = 'phone' and (l.phone_canonical = c.value or l.whatsapp_canonical = c.value))
         or (c.field = 'email' and l.email_canonical = c.value)
@@ -3537,6 +3635,10 @@ Diferença deliberada em relação ao trigger: o RPC **não** recebe o id do lea
 formulário chama uma única vez com três campos e o `id is distinct from new.id` do trigger não tem
 equivalente sem um quarto parâmetro. Quem consome descarta `lead_id === leadId` na Task 11 — assim
 editar o próprio telefone continua permitido, exatamente como o trigger permite.
+
+O `join` não leva predicado sobre a chave da linha: `id` é `primary key` (`0001:56`), então uma
+condição de não-nulo sobre ela é sempre verdadeira e foi removida do `on` — não era um filtro de
+privacidade nem de escopo, só ruído que fazia o leitor procurar uma política onde não há.
 
 - [ ] **Step 10: Testes SQL (casos 19 a 23, anexados ao arquivo como `t19`–`t23`)**
 
@@ -3682,6 +3784,33 @@ Os dois `exception when others then null` são deliberados e não deixam o teste
 importa vem **depois** deles, contando as linhas. Levantar a exceção dentro do bloco interno a faria
 ser capturada pelo próprio handler — por isso nenhum `raise exception 'Caso 22 falhou'` vive dentro
 dos `begin ... exception` acima.
+
+O que foi além desse esqueleto na implementação, e por quê:
+
+- **Caso 22 ganhou uma segunda passada, dentro do mesmo `savepoint t22`** (nenhum savepoint novo — o
+  harness continua com 27 blocos). O trecho acima não exercita o `clients_team_cnpj_idx` de jeito
+  nenhum: o `create_client` levanta o próprio `CLIENT_CNPJ_DUPLICATE:%` antes de chegar ao índice, e o
+  handler `when others then null` engole tudo, então a contagem final fica 1 por causa da RPC, não do
+  índice. A segunda passada, como dono da tabela, insere duas linhas de `clients` com o mesmo
+  `team_id`/`cnpj_digits` e donos diferentes e afere por `get stacked diagnostics` que o erro veio de
+  `clients_team_cnpj_idx` com SQLSTATE `23505`. O capturador é `when others` com uma flag, e não
+  `when unique_violation`, para que a asserção do SQLSTATE não seja vacuosa; a asserção de "aceito"
+  fica fora do bloco protegido para não engolir um `P0001`.
+- **Caso 23 ganhou as partes (a) e (b)**, também sem savepoint novo, para provar a lista `of` do
+  gatilho: um par legado cruzado (`phone` de um lead = `whatsapp` do outro) é criado pelo dono da
+  tabela com o trigger desabilitado pelo nome e reabilitado em seguida — precedente que já existe no
+  backfill da Seção 6, e o `alter table` é transacional, então o `rollback to savepoint` restaura.
+  Depois disso, como membro, um `update` que só mexe em `status` passa, e cada `update` de um dos
+  quatro campos listados é bloqueado com a frase do trigger. Um `update` que resolve o canônico do
+  próprio par passa também, o que prova que foi o par que bloqueou, não a coluna.
+- **`create_expense_category`**: o `select` de fallback que roda quando o `insert … on conflict do
+  nothing` não devolve linha recebeu `order by (archived_at is null) desc, created_at limit 1`. Sem
+  ordem o PostgreSQL devolve qualquer uma das linhas que ocupam a chave de equipe, e a resposta da RPC
+  mudaria entre execuções; nenhum nome novo de erro, nenhum desarquivamento, nenhuma mudança de
+  formato de retorno. Ficou registrada como limitação conhecida para a Task 11/README: se todas as
+  linhas do nome na equipe estão arquivadas, a RPC devolve a arquivada. Este bloco não existia no
+  texto do plano (a `select` de fallback nunca apareceu aqui), então não havia o que espelhar — a
+  anotação acima é o registro.
 
 - [ ] **Step 11: Gate e commit (após autorização)**
 
@@ -4298,7 +4427,7 @@ Expected: FAIL — `Failed to resolve import "./TeamPage"`.
 Criar `src/pages/TeamPage.tsx`:
 
 ```tsx
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { KeyRound, Mail, UsersRound } from 'lucide-react'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
@@ -4328,9 +4457,16 @@ export function TeamPage() {
   const { user } = useAuth()
   const { toast } = useToast()
   const [teamName, setTeamName] = useState('')
+  const [renameValue, setRenameValue] = useState('')
   const [inviteEmail, setInviteEmail] = useState('')
   const [lastInvite, setLastInvite] = useState<CreatedTeamInvite | null>(null)
   const [busy, setBusy] = useState<BusyAction | null>(null)
+
+  // `team` chega null enquanto o snapshot carrega, então useState(team.name) é impossível; o efeito precisa
+  // viver antes dos returns antecipados para não mudar a ordem dos hooks entre renders.
+  useEffect(() => {
+    setRenameValue(team?.name ?? '')
+  }, [team?.name])
 
   if (loading && !team) return <Skeleton className="h-96" />
 
@@ -4411,8 +4547,7 @@ export function TeamPage() {
     event.preventDefault()
     setBusy('rename')
     try {
-      await renameTeam(teamName)
-      setTeamName('')
+      await renameTeam(renameValue)
       await refresh()
       toast('Nome da equipe atualizado.')
     } catch (e) {
@@ -4465,11 +4600,11 @@ export function TeamPage() {
           <Input
             label="Nome da equipe"
             placeholder={team.name}
-            value={teamName}
-            onChange={(e) => setTeamName(e.target.value)}
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
             className="sm:flex-1"
           />
-          <Button type="submit" variant="outline" loading={busy === 'rename'} disabled={teamName.trim().length < 2}>
+          <Button type="submit" variant="outline" loading={busy === 'rename'} disabled={renameValue.trim().length < 2}>
             Salvar nome
           </Button>
         </form>
@@ -4618,6 +4753,11 @@ const navItems: NavItem[] = [
 ]
 ```
 
+O mesmo arquivo de teste tem `src/layouts/AppLayout.test.tsx:186-201`, que compara as duas listas de
+navegação **por valor e por ordem** (`getByRole('navigation')` e os rótulos esperados). Renomear o título do
+caso de `exibe os nove links navegáveis` para `exibe os dez links navegáveis` e inserir `'Equipe'` /
+`'/equipe'` na nona posição das duas arrays — nenhuma outra mudança no arquivo.
+
 - [ ] **Step 6: Cobrir a rota no teste de rotas**
 
 `src/routes/AppRoutes.test.tsx` mocka todas as páginas renderizadas pelo layout (linhas 33-58) e falha se qualquer `console.error`/`console.warn` aparecer (linhas 70-76). Sem o mock, a rota nova puxaria o módulo real de `TeamPage` → `teamService` → `lib/supabase`. Adicionar o mock junto dos demais (depois da linha 43) e a rota na lista do `it.each` (linha 96):
@@ -4634,7 +4774,9 @@ vi.mock('../pages/TeamPage', () => ({ TeamPage: () => <h1>Equipe</h1> }))
 - [ ] **Step 7: Gate da task**
 
 Run: `npm test && npm run build && npm run lint`
-Expected: suíte verde, build e lint exit 0. `npm test src/layouts/AppLayout.test.tsx` continua verde porque o teste consulta itens existentes, não a contagem do menu.
+Expected: suíte verde, build e lint exit 0. `npm test src/layouts/AppLayout.test.tsx` só continua verde se o
+Step 5 tiver atualizado as duas arrays do caso de navegação (linhas 186-201) — ele compara rótulos e destinos
+por ordem exata, não apenas consulta itens existentes.
 
 - [ ] **Step 8: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
 
@@ -4764,7 +4906,7 @@ export function TeamNotice() {
 Em `src/layouts/AppLayout.tsx`, importar junto dos demais componentes (depois da linha 9) e renderizar entre o fechamento do `header` (linha 255) e o `<main>` (linha 256):
 
 ```tsx
-import { TeamNotice } from './teams/TeamNotice'
+import { TeamNotice } from '../components/teams/TeamNotice'
 // ...
         </header>
         <TeamNotice />
@@ -4810,7 +4952,9 @@ Expected: PASS — 3 testes novos + a suíte do layout intacta.
 
 - [ ] **Step 6: Escrever o teste do card em Configurações (RED)**
 
-Em `src/pages/SettingsPage.test.tsx`, importar o contexto junto dos outros imports (linha 6-7), declarar os dois valores logo abaixo de `const signOut = vi.fn()` (linha 28) e transformar `renderPage`/`renderLoaded` (linhas 40-57) em funções que aceitam o valor do contexto com padrão **sem equipe** — assim os 13 casos existentes continuam chamando `renderLoaded()` sem argumento e só o caso novo vê equipe:
+Em `src/pages/SettingsPage.test.tsx`, importar o contexto junto dos outros imports (linha 6-7), declarar os dois valores logo abaixo de `const signOut = vi.fn()` (linha 28) e transformar `renderPage`/`renderLoaded` (linhas 40-57) em funções que aceitam o valor do contexto com padrão **sem equipe** — assim os 12 casos existentes (contados
+por `grep -c "  it(" src/pages/SettingsPage.test.tsx`) continuam chamando `renderLoaded()` sem argumento e só
+o caso novo vê equipe:
 
 ```tsx
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
@@ -4890,7 +5034,7 @@ Caso novo, dentro de `describe('SettingsPage carregamento e perfil', …)`:
 - [ ] **Step 7: Rodar e confirmar a falha**
 
 Run: `npm test src/pages/SettingsPage.test.tsx`
-Expected: FAIL nos dois casos novos — `Unable to find an element with the text: Ber Studio` e `Unable to find an element with the text: /Sua conta ainda não tem equipe/`. Os 13 casos anteriores continuam passando.
+Expected: FAIL nos dois casos novos — `Unable to find an element with the text: Ber Studio` e `Unable to find an element with the text: /Sua conta ainda não tem equipe/`. Os 12 casos anteriores continuam passando.
 
 - [ ] **Step 8: Implementar o card**
 
@@ -4934,7 +5078,7 @@ import { useTeamContext } from '../hooks/useTeamContext'
 - [ ] **Step 9: Rodar e confirmar GREEN**
 
 Run: `npm test src/pages/SettingsPage.test.tsx`
-Expected: PASS — os 13 casos atuais mais os 2 novos (15 no arquivo).
+Expected: PASS — os 12 casos atuais mais os 2 novos (14 no arquivo).
 
 - [ ] **Step 10: Gate da task**
 
@@ -4960,6 +5104,8 @@ git commit -m "feat: sinalizar conta sem equipe e resumir equipe nas configuraç
 - Test: `src/pages/TeamInvitationPage.test.tsx`
 - Test: `src/pages/SignupPage.test.tsx`
 - Modify: `src/services/authService.ts:6-18` (`translateAuthError` + `signUp`)
+- Test: `src/services/authService.test.ts` (novo — `translateAuthError` como função pura; é o único serviço
+  de `src/services/` sem arquivo de teste hoje)
 - Modify: `src/pages/LoginPage.tsx:1-18` (links e `?next=`) e `:86-88` (cópia)
 - Modify: `src/routes/AppRoutes.tsx:31-33` (rotas públicas)
 - Modify: `src/routes/AppRoutes.test.tsx:33-43` (mocks) e `:129-137` (casos públicos)
@@ -5426,8 +5572,12 @@ export function translateAuthError(message: string): string {
 
 O `return` final muda de `'Não foi possível entrar. Tente novamente.'` para o texto neutro acima:
 `signIn` continua com a própria mensagem porque o ramo de erro dele é o `Email not confirmed` /
-`Invalid login credentials`, capturados antes. Rodar `npm test src/layouts/AuthLayout.test.tsx`
-não cobre isso; a cobertura vem do teste de erro do `SignupPage` (Step 5, caso 5).
+`Invalid login credentials`, capturados antes. **Nenhum teste de página cobre essa função** —
+`SignupPage.test.tsx` faz `vi.mock('../services/authService', …)` e injeta a frase já traduzida, então
+`translateAuthError` nunca executa lá. Criar `src/services/authService.test.ts` chamando a função
+diretamente, sem mock do módulo: uma asserção por frase mapeada (as quatro existentes mais as quatro novas
+de cadastro) e um caso de mensagem desconhecida caindo no fallback neutro. É também o primeiro teste de
+`authService` do repositório — todos os outros serviços de `src/services/` já têm o seu.
 
 ```ts
 export async function signUp(
@@ -5726,8 +5876,9 @@ Duas mudanças no harness existente de `src/services/leadService.test.ts`:
 import { createLead, findDuplicateCandidates, listLeads, updateLead } from './leadService'
 ```
 
-2. Dentro de `class FakeQuery`, logo depois do método `update(values: …)` (`:186-189`), adicionar
-   `insert` — o fake hoje só sabe atualizar, e `createLead` chama `.insert(...).select().single()`:
+2. Dentro de `class FakeQuery`, logo depois do método `update(values: …)` (que hoje ocupa as linhas
+   **84-87** — `:186-189` é dentro de `describe`, não do fake), adicionar `insert` — o fake hoje só sabe
+   atualizar, e `createLead` chama `.insert(...).select().single()`:
 
 ```ts
   insert(values: Record<string, unknown>): this {
@@ -6010,6 +6161,18 @@ Bloco JSX antes de `{duplicateLookupFailed && (` (`:240`):
 O texto digitado no Instagram passa cru para o RPC (`@perfil.exemplo`); a normalização é a mesma do
 banco (`canonical_instagram`, Task 6), então não é preciso normalizar no cliente antes de consultar.
 
+**Sobre o quarto `role="alert"` do arquivo** (`:241` duplicidade local, `:254` aviso de preços, `:275`
+`saveError`): os quatro casos novos nunca renderizam dois deles juntos — no caso 4 o `initial` do
+`renderForm()` tem `phone`/`email`/`instagram` nulos (`emptyLeadDraft()`, `src/types/lead.ts`), o efeito
+retorna cedo e `conflicts` fica vazio, então `findByRole('alert')` acha só o `saveError`. Manter
+`role="alert"` no bloco novo (é um bloqueio real, não status) e registrar no relatório que, se algum teste
+futuro unir conflito + erro de save, a consulta tem de ser por texto, não por papel.
+
+**Contagem conferida do gate:** `npm test src/services/leadService.test.ts -- --run` reporta **110**
+testes hoje (18 blocos, sendo 7 `it.each` — os três de `NICHES` com 16 entradas cada explicam por que o
+arquivo tem quase seis vezes mais casos que blocos). Com os 2 casos novos o Step 4 deve fechar em **112**,
+e a Task 12 parte de 112, não de um número previsto. Medir e escrever o valor observado no relatório.
+
 - [ ] **Step 8: Rodar e confirmar o GREEN do formulário**
 
 Run: `npm test src/components/leads/LeadForm.test.tsx`
@@ -6072,7 +6235,7 @@ quais leads já cadastrei"): sem o autor visível, a lista compartilhada vira ru
 Em `src/services/leadService.test.ts`, adicionar dentro de `describe('listLeads', …)` (depois do caso
 `'encontra o rótulo pt-BR …'`, linha ~238). O padrão do arquivo é recriar o fake e re-mockar
 `requireSupabase` dentro do teste — `FakeSupabase.leads` é `readonly`
-(`src/services/leadService.test.ts:46`):
+(`src/services/leadService.test.ts:49`):
 
 ```ts
   it('filtra por autor quando ownerId é informado', async () => {
@@ -6101,7 +6264,7 @@ Em `src/services/leadService.test.ts`, adicionar dentro de `describe('listLeads'
 
 Os dois casos dependem do `order('id', { ascending: true })` que `listLeads` já aplica
 (`src/services/leadService.ts:128-131`) e de o fake ordenar por `localeCompare`
-(`src/services/leadService.test.ts:169-171`). A ordem é determinística:
+(`src/services/leadService.test.ts:168`). A ordem é determinística:
 `'lead-irmao'.localeCompare('lead-meu')` é negativo porque `'i' < 'm'`, então o registro do irmão vem
 primeiro — por isso a segunda asserção espera `[sibling.id, mine.id]`, e não a ordem de inserção.
 
@@ -6147,7 +6310,8 @@ export interface LeadFilters {
   city?: string
 ```
 
-Em `src/services/leadService.ts`, aplicar o filtro logo depois do `filters.status` (linha 108):
+Em `src/services/leadService.ts`, aplicar o filtro logo depois do `if (filters.status)` (linha **107** — o
+arquivo mudou desde que o plano foi escrito; conferir o texto vizinho antes de editar):
 
 ```ts
   if (filters.status) query = query.eq('status', filters.status)
@@ -6376,9 +6540,12 @@ Em `src/pages/LeadsPage.tsx`, adicionar o contexto (depois de `useToast`, linha 
 
 ```ts
 import { teamMemberName } from '../lib/teams'
-import type { TeamMember } from '../types/team'
 import { useTeamContext } from '../hooks/useTeamContext'
 ```
+
+**Não** importar `TeamMember` aqui: quem anota `members: TeamMember[]` é a interface de
+`LeadFiltersBar.tsx`, e `members` chega pronto do `useTeamContext()`. Com `tsconfig.app.json` cobrindo
+`src` inteiro e `noUnusedLocals: true`, o tipo sobrando quebra `npm run build` com TS6133.
 
 ```ts
   const { toast } = useToast()
