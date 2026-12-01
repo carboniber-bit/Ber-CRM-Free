@@ -133,6 +133,8 @@ export const INELIGIBLE_STATUSES: LeadStatus[] = ['aceitou', 'perdido', 'nao_int
 export interface Lead {
   id: string
   owner_id: string
+  team_id?: string | null
+  updated_by?: string | null
   name: string
   responsible_name: string | null
   niche: string | null
@@ -179,7 +181,7 @@ export interface Lead {
 
 export type LeadWrite = Omit<
   Lead,
-  | 'id' | 'owner_id' | 'created_at' | 'updated_at'
+  | 'id' | 'owner_id' | 'team_id' | 'updated_by' | 'created_at' | 'updated_at'
   | 'next_contact_at' | 'last_verified_at'
   | 'score' | 'priority' | 'needs' | 'score_reasons'
 >
@@ -226,6 +228,7 @@ export function emptyLeadDraft(): LeadWrite {
 export interface LeadFilters {
   search?: string
   niche?: string
+  ownerId?: string
   city?: string
   district?: string
   status?: LeadStatus

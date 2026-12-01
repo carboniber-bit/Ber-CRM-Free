@@ -2,8 +2,10 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
 import { ToastContext } from '../hooks/useToast'
 import { getLead } from '../services/leadService'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
 import { emptyLeadDraft, type Lead } from '../types/lead'
 import { LeadDetailPage } from './LeadDetailPage'
 
@@ -41,14 +43,16 @@ function makeLead(overrides: Partial<Lead> = {}): Lead {
   } as Lead
 }
 
-function renderPage() {
+function renderPage(value: TeamContextValue = teamValueFixture()) {
   return render(
     <ToastContext.Provider value={{ toast: vi.fn() }}>
-      <MemoryRouter initialEntries={[`/leads/${leadId}`]}>
-        <Routes>
-          <Route path="/leads/:id" element={<LeadDetailPage />} />
-        </Routes>
-      </MemoryRouter>
+      <TeamContext.Provider value={value}>
+        <MemoryRouter initialEntries={[`/leads/${leadId}`]}>
+          <Routes>
+            <Route path="/leads/:id" element={<LeadDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </TeamContext.Provider>
     </ToastContext.Provider>,
   )
 }
@@ -117,5 +121,38 @@ describe('LeadDetailPage links externos', () => {
     expect(screen.queryByRole('link', { name: 'Instagram' })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Site' })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Abrir no Maps' })).toBeNull()
+  })
+
+  it('mostra quem cadastrou e quem alterou por último', async () => {
+    vi.mocked(getLead).mockResolvedValue(makeLead({
+      owner_id: FIRST_MEMBER_ID,
+      updated_by: SECOND_MEMBER_ID,
+    }))
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect(screen.getByText('Última alteração por')).toBeTruthy()
+    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+  })
+
+  it('usa o rótulo genérico quando o autor saiu da equipe', async () => {
+    vi.mocked(getLead).mockResolvedValue(makeLead({
+      owner_id: '00000000-0000-0000-0000-000000000299',
+      updated_by: null,
+    }))
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.getByText('Autor anterior')).toBeTruthy()
+    expect(screen.getByText('Última alteração por')).toBeTruthy()
+  })
+
+  it('não exibe autoria quando a conta ainda não tem equipe', async () => {
+    renderPage(teamValueFixture({ members: [] }))
+
+    expect(await screen.findByText('Studio Lis Nail Design')).toBeTruthy()
+    expect(screen.queryByText('Cadastrado por')).toBeNull()
+    expect(screen.queryByText('Última alteração por')).toBeNull()
   })
 })

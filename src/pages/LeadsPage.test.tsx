@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { listLeads } from '../services/leadService'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
 import { ToastContext } from '../hooks/useToast'
+import { listLeads } from '../services/leadService'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
 import { emptyLeadDraft, type Lead } from '../types/lead'
 import { LeadsPage } from './LeadsPage'
 
@@ -15,7 +17,7 @@ vi.mock('../services/leadService', () => ({
 const lead: Lead = {
   ...emptyLeadDraft(),
   id: '00000000-0000-0000-0000-000000000401',
-  owner_id: '00000000-0000-0000-0000-000000000201',
+  owner_id: FIRST_MEMBER_ID,
   name: 'Estabelecimento de teste',
   score: 50,
   priority: 'media',
@@ -27,6 +29,18 @@ const lead: Lead = {
   updated_at: '2026-11-25T12:00:00.000Z',
 }
 
+function renderPage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <ToastContext.Provider value={{ toast: vi.fn() }}>
+      <TeamContext.Provider value={value}>
+        <MemoryRouter>
+          <LeadsPage />
+        </MemoryRouter>
+      </TeamContext.Provider>
+    </ToastContext.Provider>,
+  )
+}
+
 afterEach(cleanup)
 
 beforeEach(() => {
@@ -36,13 +50,7 @@ beforeEach(() => {
 
 describe('LeadsPage tabela responsiva', () => {
   it('mantém a rolagem horizontal da tabela sem o padding do Card', async () => {
-    render(
-      <ToastContext.Provider value={{ toast: vi.fn() }}>
-        <MemoryRouter>
-          <LeadsPage />
-        </MemoryRouter>
-      </ToastContext.Provider>,
-    )
+    renderPage()
 
     const table = await screen.findByRole('table')
     const container = table.parentElement
@@ -50,5 +58,32 @@ describe('LeadsPage tabela responsiva', () => {
     expect(container?.classList.contains('overflow-x-auto')).toBe(true)
     expect(container?.classList.contains('md:block')).toBe(true)
     expect(container?.classList.contains('p-5')).toBe(false)
+  })
+
+  it('mostra quem cadastrou cada lead', async () => {
+    renderPage()
+    await screen.findByRole('table')
+
+    expect(screen.getByRole('columnheader', { name: 'Cadastrado por' })).toBeTruthy()
+    expect(screen.getByRole('cell', { name: 'Bernardo' })).toBeTruthy()
+  })
+
+  it('aplica o filtro do autor escolhido', async () => {
+    renderPage()
+    const select = await screen.findByLabelText('Cadastrado por')
+
+    fireEvent.change(select, { target: { value: SECOND_MEMBER_ID } })
+
+    await waitFor(() => expect(listLeads).toHaveBeenLastCalledWith(
+      { ownerId: SECOND_MEMBER_ID }, 'created_desc', 0, 20,
+    ))
+  })
+
+  it('não oferece o filtro de autor antes de existir equipe', async () => {
+    renderPage(teamValueFixture({ members: [] }))
+    await screen.findByRole('table')
+
+    expect(screen.queryByLabelText('Cadastrado por')).toBeNull()
+    expect(screen.queryByRole('columnheader', { name: 'Cadastrado por' })).toBeNull()
   })
 })

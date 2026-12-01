@@ -11,6 +11,8 @@ import type { LeadClientLink } from '../types/client'
 import { formatBRL, formatDateTime, formatPhone } from '../lib/format'
 import { buildMapsSearchUrl, normalizeInstagramUrl, normalizeMapsUrl, normalizeUrl } from '../lib/url'
 import { useToast } from '../hooks/useToast'
+import { teamMemberName } from '../lib/teams'
+import { useTeamContext } from '../hooks/useTeamContext'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
 import { ConfirmDialog } from '../components/ui/ConfirmDialog'
@@ -70,6 +72,7 @@ export function LeadDetailPage() {
 function LeadDetailContent({ leadId }: { leadId: string }) {
   const navigate = useNavigate()
   const { toast } = useToast()
+  const { members } = useTeamContext()
   const [loadState, setLoadState] = useState<LeadLoadState | null>(null)
   const [linkLoadState, setLinkLoadState] = useState<LinkLoadState>({ status: 'loading' })
   const [conversionOpen, setConversionOpen] = useState(false)
@@ -381,6 +384,12 @@ function LeadDetailContent({ leadId }: { leadId: string }) {
               <InfoRow label="Origem" value={lead.source} />
               <InfoRow label="Localização" value={location || null} />
               <InfoRow label="Serviço oferecido" value={lead.offered_service} />
+              {members.length > 0 && (
+                <>
+                  <InfoRow label="Cadastrado por" value={teamMemberName(members, lead.owner_id)} />
+                  <InfoRow label="Última alteração por" value={lead.updated_by ? teamMemberName(members, lead.updated_by) : null} />
+                </>
+              )}
               <InfoRow label="Cadastrado em" value={formatDateTime(lead.created_at)} />
               <InfoRow label="Última verificação" value={formatDateTime(lead.last_verified_at)} />
               <InfoRow label="Próximo contato" value={formatDateTime(lead.next_contact_at)} />

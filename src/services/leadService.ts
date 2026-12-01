@@ -115,6 +115,7 @@ export async function listLeads(
   if (filters.city) query = query.ilike('city', filters.city)
   if (filters.district) query = query.ilike('district', filters.district)
   if (filters.status) query = query.eq('status', filters.status)
+  if (filters.ownerId) query = query.eq('owner_id', filters.ownerId)
   if (filters.priority) query = query.eq('priority', filters.priority)
   if (filters.presenceField && filters.presenceValue) {
     query = query.eq(filters.presenceField, filters.presenceValue)

@@ -5,6 +5,8 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptyLeadDraft, type Lead } from '../types/lead'
 import type { LeadClientLink } from '../types/client'
+import { TeamContext } from '../components/teams/teamContext'
+import { teamValueFixture } from '../test/teamFixtures'
 
 const {
   getLead, setLeadStatus, getLeadClientLink, convertLeadToClient, listActivities,
@@ -62,12 +64,14 @@ const clientLink: LeadClientLink = {
 
 function renderLeadDetail() {
   return render(
-    <MemoryRouter initialEntries={['/leads/lead-1']}>
-      <Routes>
-        <Route path="/leads/:id" element={<LeadDetailPage />} />
-        <Route path="/clientes/:id" element={<div>Ficha do cliente</div>} />
-      </Routes>
-    </MemoryRouter>,
+    <TeamContext.Provider value={teamValueFixture()}>
+      <MemoryRouter initialEntries={['/leads/lead-1']}>
+        <Routes>
+          <Route path="/leads/:id" element={<LeadDetailPage />} />
+          <Route path="/clientes/:id" element={<div>Ficha do cliente</div>} />
+        </Routes>
+      </MemoryRouter>
+    </TeamContext.Provider>,
   )
 }
 

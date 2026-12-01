@@ -241,6 +241,29 @@ describe('listLeads', () => {
     expect(result.leads.map((lead) => lead.id)).toEqual([stored.id])
   })
 
+  it('filtra por autor quando ownerId é informado', async () => {
+    const mine = makeStoredLead({ id: 'lead-meu', owner_id: '00000000-0000-0000-0000-000000000201' })
+    const sibling = makeStoredLead({ id: 'lead-irmao', owner_id: '00000000-0000-0000-0000-000000000202' })
+    client = new FakeSupabase([mine, sibling])
+    vi.mocked(requireSupabase).mockReturnValue(client as unknown as SupabaseClient)
+
+    const result = await listLeads({ ownerId: sibling.owner_id }, 'created_desc', 0, 20)
+
+    expect(result.leads.map((lead) => lead.id)).toEqual([sibling.id])
+    expect(result.total).toBe(1)
+  })
+
+  it('traz todos os autores quando ownerId está ausente', async () => {
+    const mine = makeStoredLead({ id: 'lead-meu', owner_id: '00000000-0000-0000-0000-000000000201' })
+    const sibling = makeStoredLead({ id: 'lead-irmao', owner_id: '00000000-0000-0000-0000-000000000202' })
+    client = new FakeSupabase([mine, sibling])
+    vi.mocked(requireSupabase).mockReturnValue(client as unknown as SupabaseClient)
+
+    const result = await listLeads({}, 'created_desc', 0, 20)
+
+    expect(result.leads.map((lead) => lead.id)).toEqual([sibling.id, mine.id])
+  })
+
   it.each([
     ['imobiliaria', 'Imobiliárias'],
     ['imobiliaria', 'Imobiliária'],

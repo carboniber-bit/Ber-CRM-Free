@@ -14,6 +14,8 @@ import { StatusBadge } from '../components/ui/StatusBadge'
 import { LeadFiltersBar } from '../components/leads/LeadFiltersBar'
 import { CsvImportModal } from '../components/leads/CsvImportModal'
 import { useToast } from '../hooks/useToast'
+import { teamMemberName } from '../lib/teams'
+import { useTeamContext } from '../hooks/useTeamContext'
 import { formatBRL, formatDate } from '../lib/format'
 import { leadsToCsv } from '../lib/csv'
 
@@ -22,6 +24,7 @@ const PAGE_SIZE = 20
 export function LeadsPage() {
   const navigate = useNavigate()
   const { toast } = useToast()
+  const { members } = useTeamContext()
   const [filters, setFilters] = useState<LeadFilters>({})
   const [sort, setSort] = useState<LeadSort>('created_desc')
   const [page, setPage] = useState(0)
@@ -175,7 +178,7 @@ export function LeadsPage() {
       </div>
 
       <Card>
-        <LeadFiltersBar filters={filters} sort={sort} onChange={changeFilters} onSortChange={changeSort} />
+        <LeadFiltersBar filters={filters} sort={sort} members={members} onChange={changeFilters} onSortChange={changeSort} />
       </Card>
 
       {error ? (
@@ -204,6 +207,7 @@ export function LeadsPage() {
                   <th className="px-4 py-3 font-medium">Estabelecimento</th>
                   <th className="px-4 py-3 font-medium">Nicho</th>
                   <th className="px-4 py-3 font-medium">Cidade</th>
+                  {members.length > 0 && <th className="px-4 py-3 font-medium">Cadastrado por</th>}
                   <th className="px-4 py-3 font-medium">Status</th>
                   <th className="px-4 py-3 font-medium">Pontuação</th>
                   <th className="px-4 py-3 font-medium">Valor est.</th>
@@ -220,6 +224,9 @@ export function LeadsPage() {
                     </td>
                     <td className="px-4 py-3 text-muted">{lead.niche ? NICHE_LABELS[lead.niche as Niche] ?? lead.niche : '—'}</td>
                     <td className="px-4 py-3 text-muted">{lead.city ?? '—'}{lead.district ? ` · ${lead.district}` : ''}</td>
+                    {members.length > 0 && (
+                      <td className="px-4 py-3 text-muted">{teamMemberName(members, lead.owner_id)}</td>
+                    )}
                     <td className="px-4 py-3"><StatusBadge status={lead.status} /></td>
                     <td className="px-4 py-3"><div className="w-28"><ScoreBar score={lead.score} /></div></td>
                     <td className="px-4 py-3 text-muted">{formatBRL(lead.estimated_value)}</td>
@@ -247,6 +254,7 @@ export function LeadsPage() {
                 </div>
                 <p className="mt-1 text-xs text-muted">
                   {lead.niche ? NICHE_LABELS[lead.niche as Niche] ?? lead.niche : 'Sem nicho'} · {lead.city ?? 'Sem cidade'}
+                  {members.length > 0 ? ` · ${teamMemberName(members, lead.owner_id)}` : ''}
                 </p>
                 <div className="mt-3 flex items-center justify-between gap-3">
                   <StatusBadge status={lead.status} />

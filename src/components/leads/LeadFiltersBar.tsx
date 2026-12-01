@@ -4,12 +4,14 @@ import {
   PRESENCE_LABELS, PRESENCE_VALUES, STATUS_LABELS,
   type LeadFilters, type LeadSort, type Presence, type PresenceField,
 } from '../../types/lead'
+import type { TeamMember } from '../../types/team'
 import { Input } from '../ui/Input'
 import { Select } from '../ui/Select'
 
 interface LeadFiltersBarProps {
   filters: LeadFilters
   sort: LeadSort
+  members: TeamMember[]
   onChange: (filters: LeadFilters) => void
   onSortChange: (sort: LeadSort) => void
 }
@@ -21,7 +23,7 @@ const sortOptions = [
   { value: 'score_asc', label: 'Menor pontuação' },
 ]
 
-export function LeadFiltersBar({ filters, sort, onChange, onSortChange }: LeadFiltersBarProps) {
+export function LeadFiltersBar({ filters, sort, members, onChange, onSortChange }: LeadFiltersBarProps) {
   const set = (patch: Partial<LeadFilters>) => onChange({ ...filters, ...patch })
 
   return (
@@ -51,6 +53,18 @@ export function LeadFiltersBar({ filters, sort, onChange, onSortChange }: LeadFi
         onChange={(e) => set({ status: (e.target.value || undefined) as LeadFilters['status'] })}
         options={LEAD_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] }))}
       />
+      {members.length > 0 && (
+        <Select
+          label="Cadastrado por"
+          placeholder="Toda a equipe"
+          value={filters.ownerId ?? ''}
+          onChange={(e) => set({ ownerId: e.target.value || undefined })}
+          options={members.map((member) => ({
+            value: member.user_id,
+            label: member.full_name ?? member.email ?? 'Membro da equipe',
+          }))}
+        />
+      )}
       <Select
         label="Presença digital"
         placeholder="Qualquer"
