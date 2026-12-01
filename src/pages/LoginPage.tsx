@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Link, Navigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { LogIn, TriangleAlert } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 import { isSupabaseConfigured } from '../lib/supabase'
@@ -8,14 +8,24 @@ import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
 import { Input } from '../components/ui/Input'
 
+function internalNext(raw: string | null): string | null {
+  if (!raw) return null
+  if (!raw.startsWith('/')) return null
+  if (raw.startsWith('//') || raw.startsWith('/\\')) return null
+  return raw
+}
+
 export function LoginPage() {
   const { session, loading } = useAuth()
+  const navigate = useNavigate()
+  const [params] = useSearchParams()
+  const next = internalNext(params.get('next'))
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
-  if (!loading && session) return <Navigate to="/" replace />
+  if (!loading && session) return <Navigate to={next ?? '/'} replace />
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -29,6 +39,7 @@ export function LoginPage() {
     setSubmitting(true)
     try {
       await signIn(email.trim(), password)
+      navigate(next ?? '/', { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro inesperado ao entrar.')
     } finally {
@@ -84,7 +95,11 @@ export function LoginPage() {
           </Button>
         </form>
         <p className="mt-4 text-xs text-muted/70">
-          Acesso restrito. Contas são criadas pelo administrador no painel do Supabase.
+          Entrar exige conta confirmada. Se você recebeu um convite de equipe, crie sua conta com o
+          mesmo e-mail do convite.{' '}
+          <Link to="/criar-conta" className="text-accent underline underline-offset-2">
+            Criar conta
+          </Link>
         </p>
       </Card>
     </div>

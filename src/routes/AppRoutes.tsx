@@ -23,6 +23,8 @@ import { ProjectDetailPage } from '../pages/ProjectDetailPage'
 import { FinancePage } from '../pages/FinancePage'
 import { NotFoundPage } from '../pages/NotFoundPage'
 import { TeamPage } from '../pages/TeamPage'
+import { SignupPage } from '../pages/SignupPage'
+import { TeamInvitationPage } from '../pages/TeamInvitationPage'
 
 const ReportsPage = lazy(() => import('../pages/ReportsPage').then((module) => ({ default: module.ReportsPage })))
 
@@ -31,6 +33,8 @@ export function AppRoutes() {
     <Routes>
       <Route element={<AuthLayout />}>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/criar-conta" element={<SignupPage />} />
+        <Route path="/convite/:token" element={<TeamInvitationPage />} />
       </Route>
       <Route path="/status" element={<StatusPage />} />
       <Route element={<ProtectedRoute />}>

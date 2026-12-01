@@ -32,6 +32,8 @@ vi.mock('../layouts/AuthLayout', async () => {
 
 vi.mock('../pages/LoginPage', () => ({ LoginPage: () => <h1>Login</h1> }))
 vi.mock('../pages/StatusPage', () => ({ StatusPage: () => <h1>Status do Supabase</h1> }))
+vi.mock('../pages/SignupPage', () => ({ SignupPage: () => <h1>Criar conta</h1> }))
+vi.mock('../pages/TeamInvitationPage', () => ({ TeamInvitationPage: () => <h1>Convite</h1> }))
 vi.mock('../pages/DashboardPage', () => ({ DashboardPage: () => <h1>Dashboard</h1> }))
 vi.mock('../pages/LeadsPage', () => ({ LeadsPage: () => <h1>Leads</h1> }))
 vi.mock('../pages/OpportunitiesPage', () => ({ OpportunitiesPage: () => <h1>Oportunidades</h1> }))
@@ -130,6 +132,8 @@ describe('AppRoutes', () => {
 
   it.each([
     ['/login', 'Login'],
+    ['/criar-conta', 'Criar conta'],
+    ['/convite/abcdef0123456789abcdef0123456789', 'Convite'],
     ['/status', 'Status do Supabase'],
   ])('%s é uma rota pública', (path, heading) => {
     renderPath(path)
