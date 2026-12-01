@@ -32,12 +32,21 @@ export function TeamPage() {
   const [inviteEmail, setInviteEmail] = useState('')
   const [lastInvite, setLastInvite] = useState<CreatedTeamInvite | null>(null)
   const [busy, setBusy] = useState<BusyAction | null>(null)
+  // Relógio do render no padrão da casa (DashboardPage/FollowUpsPage): um convite que vence com a
+  // página aberta tem que aparecer como expirado sem recarga de dados — e sem ler `new Date()`
+  // no corpo do render.
+  const [nowIso, setNowIso] = useState(() => new Date().toISOString())
 
   // `team` chega null enquanto o snapshot carrega, então useState(team.name) é impossível; o efeito precisa
   // viver antes dos returns antecipados para não mudar a ordem dos hooks entre renders.
   useEffect(() => {
     setRenameValue(team?.name ?? '')
   }, [team?.name])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowIso(new Date().toISOString()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   if (loading && !team) return <Skeleton className="h-96" />
 
@@ -76,9 +85,11 @@ export function TeamPage() {
         <h1 className="font-display text-xl font-bold text-ink">Equipe</h1>
         <Card title="Sua equipe" dot="mint">
           <p className="text-sm text-muted">
-            Hoje cada conta enxerga apenas os próprios dados. Ao criar uma equipe e convidar as outras
-            contas, os cadastros de leads, clientes, projetos e financeiro passam a ser os mesmos para
-            todos — inclusive o bloqueio de cadastro duplicado.
+            Esta tela aparece porque a conta ainda não tem equipe. Quem já tinha cadastros ganhou uma
+            equipe automática do sistema: nessa conta a página abre direto na equipe, e quem administra
+            renomeia e convida. Numa equipe criada aqui, os cadastros de leads, clientes, projetos e
+            financeiro que esta conta fizer passam a ser os mesmos para todos os membros — inclusive o
+            bloqueio de cadastro duplicado.
           </p>
           <form onSubmit={(e) => void create(e)} className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end" noValidate>
             <Input
@@ -95,7 +106,9 @@ export function TeamPage() {
             </Button>
           </form>
           <p className="mt-3 text-xs text-muted/70">
-            Esta conta vira administradora da equipe e tudo que ela já cadastrou passa a ser da equipe.
+            Esta conta vira administradora da equipe. Nada é importado de outras contas por este botão:
+            os cadastros dela entram na equipe a partir de agora, e cada convidado aceita pelo próprio
+            e-mail.
           </p>
         </Card>
       </div>
@@ -112,7 +125,6 @@ export function TeamPage() {
         url: inviteUrl,
       })
     : null
-  const nowIso = new Date().toISOString()
 
   const rename = async (event: FormEvent) => {
     event.preventDefault()
@@ -147,6 +159,9 @@ export function TeamPage() {
     setBusy('revoke')
     try {
       await revokeTeamInvite(inviteId)
+      // O token revogado passa a ser recusado pelo banco: descartar o painel se ele é justamente
+      // o convite que está em tela, senão a página continua oferecendo link e rascunho mortos.
+      if (lastInvite?.invite_id === inviteId) setLastInvite(null)
       await refresh()
       toast('Convite revogado.')
     } catch (e) {

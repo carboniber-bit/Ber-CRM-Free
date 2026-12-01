@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
-import { ToastContext } from '../hooks/useToast'
+import { ToastContext, type ToastKind } from '../hooks/useToast'
 import { createOwnTeam, createTeamInvite, renameTeam, revokeTeamInvite } from '../services/teamService'
 import type { Team } from '../types/team'
 import { TeamPage } from './TeamPage'
@@ -16,6 +16,13 @@ vi.mock('../services/teamService', () => ({
 vi.mock('../hooks/useAuth', () => ({
   useAuth: () => ({ user: { id: 'u1', email: 'eu@ber.dev' }, session: null, loading: false, signOut: vi.fn() }),
 }))
+// `../lib/db` só é consumido pelo caso que exercita o serviço real (23505 → frase pt-BR → toast); a página
+// continua usando `../services/teamService` mockado acima.
+const db = vi.hoisted(() => ({ rpc: vi.fn() }))
+vi.mock('../lib/db', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/db')>()
+  return { ...actual, requireSupabase: vi.fn(() => ({ rpc: db.rpc })) }
+})
 
 const team: Team = {
   id: 'team-1', name: 'Ber Studio', founder_user_id: 'u1',
@@ -49,20 +56,34 @@ function contextValue(overrides: Partial<TeamContextValue> = {}): TeamContextVal
   }
 }
 
-function renderPage(value: TeamContextValue) {
-  return render(
-    <ToastContext.Provider value={{ toast: vi.fn() }}>
+type ToastFn = (message: string, kind?: ToastKind) => void
+
+function toastSpy(): Mock<ToastFn> {
+  return vi.fn<ToastFn>()
+}
+
+function shell(value: TeamContextValue, toast: Mock<ToastFn>) {
+  return (
+    <ToastContext.Provider value={{ toast }}>
       <TeamContext.Provider value={value}>
         <TeamPage />
       </TeamContext.Provider>
-    </ToastContext.Provider>,
+    </ToastContext.Provider>
   )
 }
 
+function renderPage(value: TeamContextValue, toast = toastSpy()) {
+  return render(shell(value, toast))
+}
+
 describe('TeamPage', () => {
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
   beforeEach(() => {
     vi.clearAllMocks()
+    db.rpc.mockReset()
   })
 
   it('pede o nome da equipe quando ainda não existe equipe', () => {
@@ -116,12 +137,30 @@ describe('TeamPage', () => {
     vi.mocked(renameTeam).mockResolvedValue(undefined)
     const value = contextValue()
     renderPage(value)
+    // O campo nasce com o nome atual da equipe (efeito que semeia renameValue), não vazio.
+    expect((screen.getByLabelText('Nome da equipe') as HTMLInputElement).value).toBe('Ber Studio')
     fireEvent.change(screen.getByLabelText('Nome da equipe'), { target: { value: 'Carboni Studio' } })
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Salvar nome' }))
     })
     await waitFor(() => expect(renameTeam).toHaveBeenCalledWith('Carboni Studio'))
     expect(value.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('assume o nome novo quando o refresh devolve outra equipe', () => {
+    const renamed: Team = { ...team, name: 'Ber Studio 2' }
+    const { rerender } = renderPage(contextValue())
+    expect((screen.getByLabelText('Nome da equipe') as HTMLInputElement).value).toBe('Ber Studio')
+    rerender(
+      shell(
+        contextValue({
+          team: renamed,
+          snapshot: { team: renamed, members: [], invites: [], generated_at: '2026-11-30T12:00:00Z' },
+        }),
+        toastSpy(),
+      ),
+    )
+    expect((screen.getByLabelText('Nome da equipe') as HTMLInputElement).value).toBe('Ber Studio 2')
   })
 
   it('revoga o convite pelo id', async () => {
@@ -133,5 +172,76 @@ describe('TeamPage', () => {
     })
     await waitFor(() => expect(revokeTeamInvite).toHaveBeenCalledWith('i1'))
     expect(value.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('esconde o link e o rascunho quando o convite exibido é revogado', async () => {
+    vi.mocked(createTeamInvite).mockResolvedValue({
+      invite_id: 'i1', token: 'abc123def456', email: 'amigo@ber.dev',
+      expires_at: '2026-12-07T12:00:00Z',
+    })
+    vi.mocked(revokeTeamInvite).mockResolvedValue(undefined)
+    renderPage(contextValue())
+    fireEvent.change(screen.getByLabelText('E-mail para convidar'), { target: { value: 'amigo@ber.dev' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Gerar convite' }))
+    })
+    expect(screen.getByLabelText('Link do convite')).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Revogar convite para amigo@ber.dev' }))
+    })
+    await waitFor(() => expect(revokeTeamInvite).toHaveBeenCalledWith('i1'))
+    expect(screen.queryByLabelText('Link do convite')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Abrir rascunho de e-mail' })).toBeNull()
+  })
+
+  it('marca como expirado o convite que vence com a página aberta', async () => {
+    // Mesma técnica do sino do AppLayout: relógio controlado + tick de 60s avançado dentro de act().
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T12:00:00Z'))
+    renderPage(contextValue({
+      invites: [
+        {
+          id: 'i9', email: 'vizinho@ber.dev', role: 'admin', status: 'pending',
+          created_at: '2026-11-23T12:00:00Z', accepted_at: null, invited_by_name: 'Bernardo',
+          expires_at: '2026-11-30T12:00:30Z',
+        },
+      ],
+    }))
+    expect(screen.getByText(/Pendente · expira em/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Revogar convite para vizinho@ber.dev' })).toBeTruthy()
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(screen.getByText(/Expirado · expira em/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Revogar convite para/ })).toBeNull()
+  })
+
+  it('traduz o 23505 do create_own_team na frase pt-BR do banco', async () => {
+    const actual = await vi.importActual<typeof import('../services/teamService')>('../services/teamService')
+    db.rpc.mockResolvedValue({
+      data: null,
+      error: {
+        message: 'Esta conta já pertence a uma equipe.',
+        code: '23505',
+        details: 'Detail: Key (user_id)=(u1) is already assigned to team "team-1".',
+        hint: '',
+      },
+    })
+    const thrown = await actual.createOwnTeam('Ber Studio').then(
+      () => null,
+      (e: unknown) => e as Error,
+    )
+    expect(thrown).toBeInstanceOf(Error)
+    expect(thrown?.message).toBe('Esta conta já pertence a uma equipe.')
+  })
+
+  it('repassa a frase do banco para o toast quando a conta já tem equipe', async () => {
+    const toast = toastSpy()
+    vi.mocked(createOwnTeam).mockRejectedValue(new Error('Esta conta já pertence a uma equipe.'))
+    renderPage(contextValue({ team: null, snapshot: null, members: [], invites: [] }), toast)
+    fireEvent.change(screen.getByLabelText('Nome da equipe'), { target: { value: 'Ber Studio' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Criar equipe' }))
+    })
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Esta conta já pertence a uma equipe.', 'error'))
+    expect(toast.mock.calls.some((call) => String(call[0]).includes('23505'))).toBe(false)
   })
 })
