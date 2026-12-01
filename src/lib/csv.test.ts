@@ -79,6 +79,20 @@ describe('leadsToCsv', () => {
     expect(parsed.data[1][31]).toBe('')
   })
 
+  it('escreve o autor de cada linha, não o primeiro do mapa', () => {
+    const firstOwner = '00000000-0000-0000-0000-000000000002'
+    const secondOwner = '00000000-0000-0000-0000-000000000004'
+    const csv = leadsToCsv(
+      [makeLead(), makeLead({ id: '00000000-0000-0000-0000-000000000003', owner_id: secondOwner })],
+      { [secondOwner]: 'Irmão', [firstOwner]: 'Bernardo' },
+    )
+    const parsed = Papa.parse<string[]>(csv)
+
+    expect(parsed.data[1]).toHaveLength(32)
+    expect(parsed.data[1][31]).toBe('Bernardo')
+    expect(parsed.data[2][31]).toBe('Irmão')
+  })
+
   it.each([
     ['=1+1', "'=1+1"],
     [' +1', "' +1"],

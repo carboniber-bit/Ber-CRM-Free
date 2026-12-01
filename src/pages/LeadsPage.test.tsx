@@ -68,8 +68,8 @@ beforeEach(() => {
   vi.mocked(listLeads).mockResolvedValue({ leads: [lead], total: 1 })
 })
 
-// Registrado depois do `vi.resetAllMocks()` acima: o hook de reset apagaria a implementação do stub de
-// `URL.createObjectURL` se ele fosse instalado antes.
+// Registrado depois do `vi.resetAllMocks()` acima: o reset limpa o `mockReturnValue` aplicado a
+// `csvLeadsToCsv` logo abaixo, então o espião e os stubs precisam ser instalados depois dele.
 beforeEach(() => {
   csvLeadsToCsv.mockReset().mockReturnValue('nome,criado_por\nEstabelecimento de teste,Bernardo')
   Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:leads') })
@@ -139,5 +139,11 @@ describe('LeadsPage tabela responsiva', () => {
     await waitFor(() => expect(csvLeadsToCsv).toHaveBeenCalledWith([lead], {
       [FIRST_MEMBER_ID]: 'Bernardo', [SECOND_MEMBER_ID]: 'irmao@ber.dev',
     }))
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob)))
+    const [blobArg] = vi.mocked(URL.createObjectURL).mock.calls[0]
+    expect(blobArg).toBeInstanceOf(Blob)
+    expect(await (blobArg as Blob).text()).toContain('criado_por')
+    expect(anchorClick).toHaveBeenCalledTimes(1)
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:leads')
   })
 })
