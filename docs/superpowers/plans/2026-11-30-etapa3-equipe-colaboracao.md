@@ -3110,7 +3110,7 @@ git push origin main 2>&1 | tee .superpowers/sdd/2026-11-30-etapa3-equipe-colabo
 - Produces: `public.canonical_email(text)`, `public.canonical_instagram(text)`, as colunas geradas
   `leads.email_canonical` e `leads.instagram_canonical`, o trigger
   `leads_10_block_duplicate`, a função `public.team_author_label(uuid) returns text`, o RPC
-  `public.find_lead_conflict(p_phone text, p_email text, p_instagram text) returns jsonb` e os
+  `public.find_lead_conflict(p_phone text, p_whatsapp text, p_email text, p_instagram text) returns jsonb` e os
   índices únicos por equipe `clients_team_cnpj_idx` e `expense_categories_team_name_key`. O formato
   do erro do trigger é literal e a Task 7 faz o parse:
 
@@ -3581,13 +3581,28 @@ equipe. Um `security definer` aqui leria leads de outras equipes pelo `pg_dump` 
 - [ ] **Step 9: Seção 11.5 — pré-checagem para a UI (`find_lead_conflict`)**
 
 A UI precisa avisar **enquanto** o usuário digita, antes de estourar o trigger. Um único RPC
-devolve os três campos de uma vez para o formulário fazer uma chamada por debounce.
+devolve os quatro campos de contato de uma vez para o formulário fazer uma chamada por debounce.
 
 ```sql
--- 11.5 Consulta de conflito para a UI. security invoker: a RLS de equipe ja limita
--- o resultado; nao ha motivo para expor autor de outra equipe.
+-- 11.5 Consulta de conflito para a UI, que avisa durante a digitacao e nao pode depender de um
+-- erro estourado. security invoker: a RLS de equipe ja limita o resultado, e nao ha motivo para
+-- expor autor de outra equipe. Um so RPC para os quatro campos de contato do formulario, para a UI
+-- fazer uma chamada por debounce; a saida bate com o tipo LeadConflict de src/types/team.ts:55-62.
+-- O telefone dividido em duas entradas nao e redundancia: o lead guarda phone e whatsapp em colunas
+-- distintas e o trigger (11.4) trata as duas como a MESMA chave, rotulada 'phone'. Se a consulta so
+-- recebisse p_phone, um numero repetido apenas no WhatsApp passaria limpo na pre-checcagem e o save
+-- morreria no trigger -- exatamente o falso negativo que o aviso existe para evitar.
+-- Diferenca deliberada em relacao ao trigger: o RPC nao recebe o id do lead em edicao, porque o
+-- formulario chama uma unica vez e o `l.id is distinct from new.id` do trigger nao tem equivalente sem
+-- um quinto parametro. Quem consome descarta o proprio lead_id (Task 11) -- assim editar o proprio
+-- telefone continua permitido, exatamente como o trigger permite.
+-- O distinct dentro do jsonb_agg nao e enfeite: com p_phone e p_whatsapp iguais, as duas linhas de
+-- `values` casam o MESMO lead com o MESMO field='phone', e o consumidor usa `${field}-${lead_id}` como
+-- chave de lista no React (src/components/leads/LeadForm.tsx). Sem distinct a chave repetiria.
+drop function if exists public.find_lead_conflict(text, text, text);
+
 create or replace function public.find_lead_conflict(
-  p_phone text, p_email text, p_instagram text
+  p_phone text, p_whatsapp text, p_email text, p_instagram text
 )
 returns jsonb
 language sql
@@ -3596,7 +3611,7 @@ security invoker
 set search_path = ''
 as $$
   select pg_catalog.coalesce(
-    pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+    pg_catalog.jsonb_agg(distinct pg_catalog.jsonb_build_object(
       'field', c.field,
       'lead_id', l.id,
       'lead_name', l.name,
@@ -3609,6 +3624,7 @@ as $$
   from (
     values
       ('phone', public.canonical_phone(p_phone)),
+      ('phone', public.canonical_phone(p_whatsapp)),
       ('email', public.canonical_email(p_email)),
       ('instagram', public.canonical_instagram(p_instagram))
   ) as c(field, value)
@@ -3624,16 +3640,16 @@ as $$
   where l.team_id = public.current_user_team_id()
 $$;
 
-revoke all on function public.find_lead_conflict(text, text, text) from public, anon;
-grant execute on function public.find_lead_conflict(text, text, text) to authenticated;
+revoke all on function public.find_lead_conflict(text, text, text, text) from public, anon;
+grant execute on function public.find_lead_conflict(text, text, text, text) to authenticated;
 ```
 
 O retorno bate com o tipo `LeadConflict` da Task 1 (`field`, `lead_id`, `lead_name`, `status`,
 `owner_id: string | null`, `owner_name: string | null`).
 
 Diferença deliberada em relação ao trigger: o RPC **não** recebe o id do lead em edição, porque o
-formulário chama uma única vez com três campos e o `id is distinct from new.id` do trigger não tem
-equivalente sem um quarto parâmetro. Quem consome descarta `lead_id === leadId` na Task 11 — assim
+formulário chama uma única vez e o `id is distinct from new.id` do trigger não tem equivalente sem um
+quinto parâmetro. Quem consome descarta `lead_id === leadId` na Task 11 — assim
 editar o próprio telefone continua permitido, exatamente como o trigger permite.
 
 O `join` não leva predicado sobre a chave da linha: `id` é `primary key` (`0001:56`), então uma
@@ -3683,6 +3699,7 @@ reset role;
 rollback to savepoint t20;
 
 -- Caso 21: canonical_instagram normaliza @, URL e maiusculas; find_lead_conflict enxerga
+-- o instagram, o telefone e o WHATSAPP (mesmo rotulo 'phone' do trigger) e deduplica pelo distinct
 savepoint t21;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
@@ -3695,12 +3712,35 @@ begin
       where name = 'Studio Pilates') is distinct from 'studiopilates' then
     raise exception 'Caso 21 falhou: canonical_instagram nao normalizou a URL';
   end if;
-  v_found := public.find_lead_conflict(null, null, '@studiopilates');
+  v_found := public.find_lead_conflict(null, null, null, '@studiopilates');
   if jsonb_array_length(v_found) <> 1 then
     raise exception 'Caso 21 falhou: find_lead_conflict nao encontrou o handle (got %)', v_found;
   end if;
   if v_found -> 0 ->> 'field' <> 'instagram' then
     raise exception 'Caso 21 falhou: campo reportado errado';
+  end if;
+
+  -- Numero repetido apenas no WhatsApp: o trigger bloqueia ('phone', canonical_phone(new.whatsapp)),
+  -- entao a consulta precisa enxergar a mesma chave, ou o aviso mente para a UI.
+  insert into public.leads (name, whatsapp) values ('Barbearia Sul', '(11) 98888-7777');
+  v_found := public.find_lead_conflict(null, '11988887777', null, null);
+  if jsonb_array_length(v_found) <> 1 then
+    raise exception 'Caso 21 falhou: whatsapp duplicado nao apareceu na consulta (got %)', v_found;
+  end if;
+  if v_found -> 0 ->> 'field' <> 'phone' then
+    raise exception 'Caso 21 falhou: whatsapp foi rotulado como % em vez de phone', v_found -> 0 ->> 'field';
+  end if;
+  if v_found -> 0 ->> 'lead_name' <> 'Barbearia Sul' then
+    raise exception 'Caso 21 falhou: a consulta devolveu outro lead';
+  end if;
+
+  -- phone e whatsapp iguais no mesmo lead casam duas linhas de `values`; o distinct e o que impede a
+  -- chave de lista do React de repetir no formulario.
+  insert into public.leads (name, phone, whatsapp)
+    values ('Duplicado Interno', '21 97777-6666', '(21) 97777-6666');
+  v_found := public.find_lead_conflict('21977776666', '21 97777-6666', null, null);
+  if jsonb_array_length(v_found) <> 1 then
+    raise exception 'Caso 21 falhou: distinct nao deduplicou a mesma linha (got %)', v_found;
   end if;
 end $$;
 reset role;
@@ -3925,11 +3965,12 @@ describe('teamService', () => {
     expect(db.rpc).toHaveBeenCalledWith('accept_team_invite', { p_token: 'abc123' })
   })
 
-  it('normaliza os três argumentos de find_lead_conflict', async () => {
+  it('normaliza os quatro argumentos de find_lead_conflict', async () => {
     db.rpc.mockResolvedValue({ data: [], error: null })
     await expect(findLeadConflict({ phone: '21 99999-0000' })).resolves.toEqual([])
     expect(db.rpc).toHaveBeenCalledWith('find_lead_conflict', {
       p_phone: '21 99999-0000',
+      p_whatsapp: null,
       p_email: null,
       p_instagram: null,
     })
@@ -4039,11 +4080,13 @@ export async function acceptTeamInvite(token: string): Promise<string> {
 
 export async function findLeadConflict(input: {
   phone?: string | null
+  whatsapp?: string | null
   email?: string | null
   instagram?: string | null
 }): Promise<LeadConflict[]> {
   const { data, error } = await requireSupabase().rpc('find_lead_conflict', {
     p_phone: input.phone?.trim() || null,
+    p_whatsapp: input.whatsapp?.trim() || null,
     p_email: input.email?.trim() || null,
     p_instagram: input.instagram?.trim() || null,
   })
@@ -6155,9 +6198,14 @@ isso o quarto caso passa na validação do `validateLeadDraft` e chega de fato a
 - [ ] **Step 6: Rodar e confirmar o RED do formulário**
 
 Run: `npm test -- src/components/leads/LeadForm.test.tsx`
-Expected: FAIL — `screen.getByRole('link', { name: /Barbearia Norte/ })` não encontra nada porque o
-formulário ainda não consulta `findLeadConflict`, e o `findByRole('alert')` do último caso retorna o
-alerta vazio de `saveError` sem o nome do lead.
+Expected: FAIL — **3 falhas de 4 casos, não 4** (medido em `t11-step6-red.log`: `Tests 3 failed |
+14 passed (17)`). Os três vermelhos são os que dependem da consulta nova: `screen.getByRole('link',
+{ name: /Barbearia Norte/ })` não encontra nada porque o formulário ainda não consulta
+`findLeadConflict`, e os dois casos seguintes travam no `waitFor(toHaveBeenCalledTimes(1))` pela mesma
+causa. A previsão original de "4 falhas" estava errada: `LeadForm.tsx` já repassava `error.message`
+antes desta task (`a12c28a`: `setSaveError(error instanceof Error ? error.message : …)` e
+`{saveError && <p role="alert">}` já existiam), então o quarto caso nasce **GREEN** — é guarda de
+regressão da linha pré-existente, não RED.
 
 - [ ] **Step 7: Implementar a pré-checagem em `LeadForm`**
 
@@ -6271,12 +6319,16 @@ isso o arquivo não precisa de `vi.useFakeTimers()`.
 - [ ] **Step 9: Regressão das páginas que usam o formulário**
 
 Run: `npm test -- src/pages/LeadEditPage.test.tsx src/pages/LeadDetailPage.test.tsx src/components/leads/CsvImportModal.test.tsx`
-Expected: PASS. `LeadEditPage.test.tsx` não mocka `teamService`, mas com `supabase === null`
-(`src/lib/supabase.ts:13-18`, sem `.env.local` no teste) a chamada rejeita dentro do `async`, cai no
-handler de rejeição do Step 7 e não imprime nada; o cleanup do efeito ainda cancela o timer antes do
-unmount, então não há chamada órfã entre testes. Se algum arquivo passar a falhar com
-`Supabase não configurado`, aplicar o mock do Step 5 (`vi.mock('../../services/teamService', …)` com
-`findLeadConflict: vi.fn().mockResolvedValue([])`) e registrar o motivo no relatório da task.
+Expected: PASS. Premissa corrigida na fix round 1 da Task 11: **não** é verdade que `supabase === null`
+no teste — existe `.env.local` no repositório, o Vitest a carrega e `isSupabaseConfigured === true`
+(sonda do controlador em `t11ctrl-probe.log`). Como `LeadEditPage.tsx` renderiza o `LeadForm`, uma
+RPC de `teamService` não mockada sai para a rede (`/rest/v1/rpc/find_lead_conflict`) e o resultado do
+teste passaria a depender do banco real — e do que a `0011` responder depois de aplicada. Por isso
+`LeadEditPage.test.tsx` mockeia `teamService` (`vi.mock('../services/teamService', () => ({
+findLeadConflict }))` + `findLeadConflict.mockReset().mockResolvedValue([])` no `beforeEach`) e tem um
+caso que espiona `fetch` (`vi.stubGlobal('fetch', …)` + `expect(fetchSpy).not.toHaveBeenCalled()`) para
+provar o isolamento. `src/pages/LeadNewPage.tsx` é o outro consumidor do formulário e não tem arquivo
+de teste.
 
 - [ ] **Step 10: Gate da task (arquivos focados — a suíte completa e o `oxlint` são gate do controlador)**
 
