@@ -51,6 +51,10 @@ export function TeamProvider({ children }: { children: ReactNode }) {
   // de `refresh de closure antigo não deixa loading preso para a conta vigente`; sem o termo
   // `state.inflight !== userId` o valor não muda quando o slot muda de dono e o efeito não re-entra,
   // e sem `state.ownerId !== userId` toda carga resolvida vira recarga infinita.
+  // Custo que sobra e não tem teste: a recarga de recuperação emite um RPC extra para a mesma conta, e
+  // se essa recarga falhar **antes** de a boa resposta chegar ela limpa o slot (`inflight: null`) e a
+  // resposta boa é barrada pelo gate de escrita — fica o `error` no lugar do snapshot. Aceito no ruling
+  // de R3-1 (trocar o slot por geração por usuário é redesign, não heal); registrar no relatório do WP4.
   const needsLoad = userId !== null && state.ownerId !== userId && state.inflight !== userId
 
   const load = useCallback(async () => {

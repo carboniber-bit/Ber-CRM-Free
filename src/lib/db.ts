@@ -13,6 +13,10 @@ export function requireSupabase(): SupabaseClient {
 // errcode`); reescrevê-la aqui criaria um segundo texto para a mesma condição — o `grep 'Equipe não
 // ativa'` do plano passaria a achar duas verdades. Marcadores, não frases inteiras: a resposta do
 // Postgres chega com contexto em volta. `error.code` não serve: `throwDbError` recebe `{ message }`.
+// Camada genérica: preserva a mensagem crua para quem chama `throwDbError` direto (clientService,
+// expenseService, contractService, activityService, painéis). `teamService.TEAM_DOMAIN_ERRORS` já
+// normaliza para a frase canônica nas RPCs de equipe e chega aqui só quando nada casa — por isso os
+// marcadores se sobrepõem de propósito, e mexer numa lista sem olhar a outra é o risco ancorado aqui.
 const PASSTHROUGH_MARKERS = ['Equipe não ativa', 'Nenhuma equipe ativa', 'Ative sua equipe', 'Sessão autenticada necessária'] as const
 
 export function translateDbError(message: string): string {

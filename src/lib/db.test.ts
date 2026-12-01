@@ -45,6 +45,9 @@ describe('translateDbError - passthrough das frases do RPC', () => {
 
   // Par do marcador: ele é reconhecido por trecho, não por igualdade. Sem esta linha, um
   // `PASSTHROUGH_MARKERS.includes(message)` passaria verde nas quatro frases nuas acima.
+  // Aceitar o embrulho `P0001: error: {...}` inteiro é decisão, não descuido: o passthrough devolve a
+  // mensagem crua. Qual forma o Postgres realmente entrega só é observável com a 0011 aplicada, e é o
+  // que se re-confirma no smoke da Task 16 antes de pensar em extrair a frase.
   it('reconhece o marcador mesmo embutido na resposta técnica do Postgres', () => {
     const wrapped = `P0001: error: {"message":"${TEAM_NOT_ACTIVE}"}`
     expect(translateDbError(wrapped)).toBe(wrapped)

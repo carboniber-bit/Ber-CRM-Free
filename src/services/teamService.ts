@@ -3,6 +3,8 @@ import type { CreatedTeamInvite, InvitePreview, LeadConflict, TeamSnapshot } fro
 
 // Frases levantadas pelas RPCs de equipe (Seção 4 da 0011). Preservá-las é o que
 // faz a UI explicar "esta conta já tem equipe" em vez de "Registro duplicado.".
+// Lista de frases completas, lançadas antes de `throwDbError`; a outra metade — quem chega ao
+// tradutor genérico sem passar por aqui — está em `PASSTHROUGH_MARKERS` (`src/lib/db.ts`).
 const TEAM_DOMAIN_ERRORS = [
   'Sessão autenticada necessária.',
   'Esta conta já pertence a uma equipe.',
