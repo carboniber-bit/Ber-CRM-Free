@@ -292,10 +292,15 @@ describe('ClientsPage', () => {
     })
     renderPage()
 
-    expect(await screen.findByText('Empresa B')).toBeTruthy()
-    expect(screen.getAllByText('Cadastrado por')).toHaveLength(2)
-    expect(screen.getAllByText('Bernardo')).toHaveLength(1)
-    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+    const empresaDAutor = await screen.findByText('Empresa B')
+    expect(empresaDAutor).toBeTruthy()
+    expect(screen.getAllByText('Cadastrado por').map((rotulo) => ({
+      empresa: rotulo.closest('.rounded-2xl')?.querySelector('h2')?.textContent?.trim(),
+      autor: rotulo.parentElement?.querySelector('dd')?.textContent,
+    }))).toEqual([
+      { empresa: 'Empresa A', autor: 'Bernardo' },
+      { empresa: 'Empresa B', autor: 'irmao@ber.dev' },
+    ])
   })
 
   it('não exibe autoria para uma conta sem equipe', async () => {
