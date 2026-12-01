@@ -28,10 +28,14 @@ export interface TeamContextValue {
   // publicados durante o voo (caso "refresh mantém o snapshot na tela enquanto recarrega"). A
   // promessa resolve quando termina a carga da conta capturada no closure do `value`, e não a da
   // conta vigente: um `refresh()` segurado por um filho através de uma troca de sessão consulta a
-  // RPC e toma o slot da requisição em voo, então a resposta da conta vigente é descartada e
-  // `loading` continua true (caracterizado no caso "refresh de closure antigo consulta e não
-  // publica a conta antiga para a vigente"; sem sessão a chamada é no-op e não consulta — caso
-  // "refresh sem sessão não consulta e não publica loading").
+  // RPC e toma o slot da requisição em voo, então a resposta da conta vigente é descartada e nada da
+  // conta anterior é publicado (caso "refresh de closure antigo consulta e não publica a conta antiga
+  // para a vigente"). O slot único cobra caro, mas não prende mais a tela: antes do heal de R3-1 o
+  // `loading` ficava true sem recuperação, e hoje a condição derivada `needsLoad` (`TeamProvider.tsx:58`)
+  // re-entra no efeito e recarrega **esta** conta quando ninguém a está carregando — custa um RPC extra
+  // da mesma conta, e a recarga de recuperação pode falhar antes de a boa resposta chegar (caso
+  // "refresh de closure antigo não deixa loading preso para a conta vigente"; sem sessão a chamada é
+  // no-op e não consulta — caso "refresh sem sessão não consulta e não publica loading").
   refresh: () => Promise<void>
 }
 

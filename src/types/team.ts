@@ -56,6 +56,9 @@ export interface LeadConflict {
   field: 'phone' | 'email' | 'instagram'
   lead_id: string
   lead_name: string
+  // Espelho do jsonb do RPC: `find_lead_conflict` devolve a chave `status` (0011:5486, dentro do
+  // `jsonb_build_object` de 0011:5482, função criada em 0011:5472). O campo é contrato, não enfeite,
+  // mas esta versão de UI não o mostra — o lugar seria a linha de conflito em LeadForm.tsx:293-296.
   status: string
   owner_id: string | null
   owner_name: string | null
