@@ -82,7 +82,10 @@ function renderEditPage(initialEntry = '/leads/lead-1/edit', routePath = '/leads
   )
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 beforeEach(() => {
   getLead.mockReset().mockResolvedValue(lead)
@@ -225,9 +228,8 @@ describe('LeadEditPage', () => {
 
     renderEditPage()
     fireEvent.change(await screen.findByLabelText('Telefone'), { target: { value: '11 99999-0000' } })
-    await waitFor(() => expect(findLeadConflict).toHaveBeenCalled())
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalled(), { timeout: 2000 })
 
     expect(fetchSpy).not.toHaveBeenCalled()
-    vi.unstubAllGlobals()
   })
 })

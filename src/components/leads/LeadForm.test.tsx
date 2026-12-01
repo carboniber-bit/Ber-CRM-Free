@@ -239,6 +239,36 @@ describe('LeadForm', () => {
     })
   })
 
+  // Espelho do caso acima: a resposta atrasada não pode apagar um aviso que já está na tela.
+  it('não apaga o aviso quando a consulta antiga responde depois da atual', async () => {
+    const stale = deferred<LeadConflict[]>()
+    const current = deferred<LeadConflict[]>()
+    findLeadConflict.mockReturnValueOnce(stale.promise).mockReturnValueOnce(current.promise)
+    renderForm()
+
+    fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990000' } })
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1), { timeout: 2000 })
+    fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11999990001' } })
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(2), { timeout: 2000 })
+
+    await act(async () => {
+      current.resolve([{
+        field: 'phone', lead_id: 'lead-9', lead_name: 'Barbearia Norte',
+        status: 'novo', owner_id: 'uu-2', owner_name: 'Carlos',
+      }])
+      await current.promise
+    })
+    await waitFor(() => expect(screen.getByText(/Este contato já está na equipe/)).toBeTruthy(), { timeout: 2000 })
+
+    await act(async () => {
+      stale.resolve([])
+      await stale.promise
+    })
+
+    expect(screen.getByText(/Este contato já está na equipe/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Barbearia Norte/ })).toBeTruthy()
+  })
+
   it('ignora o conflito que é o próprio lead em edição', async () => {
     const pending = deferred<LeadConflict[]>()
     findLeadConflict.mockReturnValue(pending.promise)
