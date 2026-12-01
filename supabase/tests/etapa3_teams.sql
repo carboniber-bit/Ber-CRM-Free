@@ -1084,6 +1084,53 @@ begin
   end if;
 end $$;
 reset role;
+-- Segunda passada do caso 22 (fix round 1, I5): o bloco acima NAO exercita o clients_team_cnpj_idx.
+-- O create_client levanta a guarda propria CLIENT_CNPJ_DUPLICATE antes de inserir, e o handler de
+-- cima engole tudo o que vier -- com o indice de equipe apagado, as assercoes acima continuariam
+-- verdes. Entao agora a linha entra direto, sem RPC, como dono da mesa (sem RLS): mesma equipe,
+-- AUTORES diferentes e o mesmo CNPJ. Autor diferente e o que faz do indice de equipe a unica barreira
+-- possivel -- o legado old, por autor, nao casa quando os autores diferem, e e justamente o par que a
+-- fusao da Seção 6 produz -- e o CNPJ novo (diferente do usado no RPC acima) impede que o primeiro
+-- insert ja morra em outra constraint. Handler em `when others` com bandeira, e nao no tipo fixo como
+-- o caso 13, de proposito: so assim a checagem do codigo de erro tem conteudo, porque um 42501 ou um
+-- 23503 chegando aqui precisa ser nomeado, e nao lido como passagem.
+do $$
+declare
+  v_team uuid;
+  v_cnpj text := '99887766000155';
+  v_barrado boolean := true;
+  v_con text;
+  v_state text;
+begin
+  select m.team_id into v_team
+    from public.team_members as m
+   where m.user_id = 'a0000000-0000-4000-8000-000000000001';
+  if v_team is null then
+    raise exception 'Caso 22 falhou: a equipe dos membros nao existe para o insert direto';
+  end if;
+  insert into public.clients (id, owner_id, team_id, creation_key, name, cnpj)
+    values ('e0000000-0000-4000-8000-000000002201', 'a0000000-0000-4000-8000-000000000001',
+            v_team, gen_random_uuid(), 'Cliente legado do caso 22', v_cnpj);
+  begin
+    insert into public.clients (id, owner_id, team_id, creation_key, name, cnpj)
+      values ('e0000000-0000-4000-8000-000000002202', 'a0000000-0000-4000-8000-000000000002',
+              v_team, gen_random_uuid(), 'Cliente legado do caso 22 bis', v_cnpj);
+    v_barrado := false;
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate, v_con = constraint_name;
+  end;
+  if not v_barrado then
+    raise exception 'Caso 22 falhou: insert direto com CNPJ repetido na equipe foi aceito';
+  end if;
+  if v_state <> '23505' or v_con is distinct from 'clients_team_cnpj_idx' then
+    raise exception 'Caso 22 falhou: o bloqueio veio de %/% em vez de 23505/clients_team_cnpj_idx',
+      v_state, v_con;
+  end if;
+  if (select count(*) from public.clients where cnpj_digits = v_cnpj) <> 1 then
+    raise exception 'Caso 22 falhou: o insert direto aceitou % linhas do mesmo CNPJ na equipe',
+      (select count(*) from public.clients where cnpj_digits = v_cnpj);
+  end if;
+end $$;
 rollback to savepoint t22;
 
 -- Caso 23: editar o proprio lead nao gera falso positivo (spec 11.1)
@@ -1120,6 +1167,121 @@ begin
       raise exception 'Caso 23 falhou: mensagem de conflito inesperada "%"', sqlerrm;
     end if;
   end;
+end $$;
+reset role;
+-- Extensao do caso 23 (fix round 1). Duas frentes novas, cada uma so provavel neste caminho:
+--
+-- (a) O lado do UPDATE do C1. O trigger recalcula os candidatos a partir das colunas cruas, porque
+-- coluna gerada stored e preenchida DEPOIS dos triggers BEFORE: se ele lesse a gerada, o candidato de
+-- um UPDATE seria o valor ANTERIOR -- aqui o anterior e null, entao a edicao que CRIA o conflito
+-- passaria sem protesto. Um insert bloqueado nao prova nada disso (o t19 ja cobre o insert, e nele a
+-- gerada lida do NEW seria null e o caso gritaria por outro motivo); o que discrimina e justamente
+-- mudar um campo para um valor que outra linha da equipe ja tem.
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_other uuid;
+begin
+  insert into public.leads (name, phone) values ('Lead Editado do caso 23', '5521933334444')
+    returning id into v_other;
+  begin
+    update public.leads set email = 'ber@exemplo.com' where id = v_other;
+    raise exception 'Caso 23 falhou: update de e-mail para valor ja em uso na equipe foi aceito';
+  exception when unique_violation then
+    if sqlerrm not like 'Lead duplicado na equipe: email%' then
+      raise exception 'Caso 23 falhou: mensagem de conflito do update inesperada "%"', sqlerrm;
+    end if;
+  end;
+end $$;
+reset role;
+-- (b) O lado do I3: o par legado que colide APENAS na cruza dos dois campos de contato. Esse estado
+-- nao nasce de um insert -- o proprio trigger barra o segundo numero nos dois sentidos, que e o
+-- comportamento certo para o usuario. Ele existe na tabela porque a fusao da Seção 6 carimba a equipe
+-- em lote com os triggers de usuario desligados, entao o fixture reproduz o mesmo mecanismo: desliga
+-- o trigger pelo nome, gravam-se as duas linhas, religa-se em seguida. ALTER TABLE e transacional, e
+-- tudo vive dentro do savepoint do caso -- o rollback desfaz as linhas e devolve o trigger ligado.
+do $$
+declare v_team uuid;
+begin
+  select team_id into v_team from public.leads
+    where name = 'Barbearia Norte Ltda ME';
+  if v_team is null then
+    raise exception 'Caso 23 falhou: a equipe do lead do caso nao foi encontrada';
+  end if;
+  execute 'alter table public.leads disable trigger leads_10_block_duplicate';
+  insert into public.leads (id, owner_id, team_id, name, phone, whatsapp)
+    values ('e0000000-0000-4000-8000-000000002301', 'a0000000-0000-4000-8000-000000000001', v_team,
+            'Legado A do caso 23', '5521977770000', null),
+           ('e0000000-0000-4000-8000-000000002302', 'a0000000-0000-4000-8000-000000000001', v_team,
+            'Legado B do caso 23', null, '5521977770000');
+  execute 'alter table public.leads enable trigger leads_10_block_duplicate';
+end $$;
+-- As assercoes correm pelo membro 1, autor das duas linhas: o que se testa e o disparo do trigger,
+-- nao a RLS. Criterio: cada assercao pode falhar por motivo proprio -- a primeira cai se o trigger
+-- voltar a disparar em update que nao toca os campos de chave, as quatro do meio caem se algum dos
+-- quatro entrar na lista e nao disparar, e a ultima cai se o bloqueio depender de outra coisa que nao
+-- o par em conflito.
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+begin
+  -- 1) Update de status nao nomeia nenhum dos quatro campos de chave: passa, mesmo com o par legado
+  -- na mesa. E o caminho do convert_lead_to_client, que mexe status e valor contratado do lead.
+  update public.leads set status = 'contato_realizado'
+    where id = 'e0000000-0000-4000-8000-000000002301';
+  if (select status from public.leads
+        where id = 'e0000000-0000-4000-8000-000000002301') <> 'contato_realizado' then
+    raise exception 'Caso 23 falhou: o update de status travou no par legado';
+  end if;
+  -- 2) a 5) Cada um dos quatro campos nomeados dispara o bloqueio, com a frase do trigger e o campo
+  -- phone: o conflito denunciado e o do proprio par -- A carrega o numero no telefone, B no WhatsApp.
+  begin
+    update public.leads set phone = '5521911112222'
+      where id = 'e0000000-0000-4000-8000-000000002302';
+    raise exception 'Caso 23 falhou: update de phone num dos dois do par legado foi aceito';
+  exception when unique_violation then
+    if sqlerrm not like 'Lead duplicado na equipe: phone%' then
+      raise exception 'Caso 23 falhou: mensagem do update de phone inesperada "%"', sqlerrm;
+    end if;
+  end;
+  begin
+    update public.leads set email = 'novo@exemplo.com'
+      where id = 'e0000000-0000-4000-8000-000000002301';
+    raise exception 'Caso 23 falhou: update de email num dos dois do par legado foi aceito';
+  exception when unique_violation then
+    if sqlerrm not like 'Lead duplicado na equipe: phone%' then
+      raise exception 'Caso 23 falhou: mensagem do update de email inesperada "%"', sqlerrm;
+    end if;
+  end;
+  begin
+    update public.leads set instagram = 'legadob'
+      where id = 'e0000000-0000-4000-8000-000000002302';
+    raise exception 'Caso 23 falhou: update de instagram num dos dois do par legado foi aceito';
+  exception when unique_violation then
+    if sqlerrm not like 'Lead duplicado na equipe: phone%' then
+      raise exception 'Caso 23 falhou: mensagem do update de instagram inesperada "%"', sqlerrm;
+    end if;
+  end;
+  begin
+    update public.leads set whatsapp = '5521988880000'
+      where id = 'e0000000-0000-4000-8000-000000002301';
+    raise exception 'Caso 23 falhou: update de whatsapp num dos dois do par legado foi aceito';
+  exception when unique_violation then
+    if sqlerrm not like 'Lead duplicado na equipe: phone%' then
+      raise exception 'Caso 23 falhou: mensagem do update de whatsapp inesperada "%"', sqlerrm;
+    end if;
+  end;
+  -- 6) Tirar o numero de B resolve o par, e o MESMO update de email que a assercao 3 barrava passa a
+  -- valer: prova que quem barrava era a cruza entre as duas linhas, e nao um predicado que denuncia
+  -- a propria linha ou qualquer update da equipe.
+  update public.leads set whatsapp = '5521922223333'
+    where id = 'e0000000-0000-4000-8000-000000002302';
+  update public.leads set email = 'novo@exemplo.com'
+    where id = 'e0000000-0000-4000-8000-000000002301';
+  if (select email from public.leads
+        where id = 'e0000000-0000-4000-8000-000000002301') <> 'novo@exemplo.com' then
+    raise exception 'Caso 23 falhou: editar o par resolvido continuou bloqueado';
+  end if;
 end $$;
 reset role;
 rollback to savepoint t23;

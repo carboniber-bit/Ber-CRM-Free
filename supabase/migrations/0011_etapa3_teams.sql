@@ -2808,9 +2808,19 @@ begin
     on conflict do nothing
     returning * into v_category;
   if not found then
+    -- O insert nao trouxe linha, entao algo ja ocupava a chave: devolve a categoria existente em vez
+    -- de inventar um erro novo -- e o contrato que o create_expense_category sempre teve (a RPC e
+    -- idempotente por nome). Duas linhas podem ocupar a mesma chave de equipe com nomes que diferem
+    -- apenas por espaco em branco herdado, e uma delas pode estar arquivada: sem ordem, o PostgreSQL
+    -- devolve QUALQUER delas e a resposta da RPC passa a mudar entre execucoes. A ordenacao escolhe
+    -- primeiro a linha ativa e depois a mais antiga, sempre a mesma. Limitacao conhecida e documentada
+    -- para a Task 11/README: se todas as linhas do nome na equipe estao arquivadas, a RPC devolve a
+    -- arquivada -- nao desarquiva nada, nao cria frase de erro, nao muda o formato do retorno.
     select * into v_category
       from public.expense_categories
-      where team_id = v_team and lower(name) = lower(pg_catalog.btrim(p_name));
+      where team_id = v_team and lower(name) = lower(pg_catalog.btrim(p_name))
+      order by (archived_at is null) desc, created_at
+      limit 1;
   end if;
   return to_jsonb(v_category);
 end;
@@ -5156,8 +5166,8 @@ as $$
   from nulled
 $$;
 
-revoke all on function public.canonical_email(text) from public;
-revoke all on function public.canonical_instagram(text) from public;
+revoke all on function public.canonical_email(text) from public, anon;
+revoke all on function public.canonical_instagram(text) from public, anon;
 grant execute on function public.canonical_email(text) to authenticated;
 grant execute on function public.canonical_instagram(text) to authenticated;
 
@@ -5193,14 +5203,16 @@ alter table public.leads
 
 -- 11.3 Unicidade por equipe. Antes de criar qualquer indice unico, audita os dados que a Seção 6
 -- acabou de fundir: dois irmaos que cadastraram o mesmo CNPJ (ou o mesmo telefone) em suas
--- equipes pessoais chegam com as duas linhas na MESMA equipe, e um create unique index que
--- estoura 23505 no meio da transacao aborta as Seções 5 a 11 inteiras sem dizer quais linhas
+-- equipes pessoais chegam com as duas linhas na MESMA equipe, e o indice unico que estoura 23505
+-- no meio da transacao aborta as Seções 5 a 11 inteiras sem dizer quais linhas
 -- reconciliar. A auditoria devolve equipe, chave e a query para listar os ids.
 -- Cada tupla da lista abaixo espelha EXATAMENTE a definicao do indice criado logo depois: se a
--- expressao divergir, a auditoria passa e o create unique index falha mesmo assim -- que e
+-- expressao divergir, a auditoria passa e o indice unico falha mesmo assim -- que e
 -- exatamente o custo que este bloco existe para evitar, entao ele nao e redundante com o indice.
 -- As cinco tuplas sao literais deste arquivo; nenhuma vem de entrada de usuario, entao o format
--- aqui nao e vetor de injecao.
+-- aqui nao e vetor de injecao. A tupla de expense_categories qualifica o lower de proposito e na
+-- mesma medida que a expressao do indice logo abaixo: as duas precisam ser a mesma expressao, senao
+-- a auditoria aprova um par que o indice recusa.
 do $$
 declare
   v_spec record;
@@ -5212,7 +5224,7 @@ begin
       ('leads', 'email_canonical', 'email_canonical is not null'),
       ('leads', 'instagram_canonical', 'instagram_canonical is not null'),
       ('clients', 'cnpj_digits', 'cnpj_digits is not null'),
-      ('expense_categories', 'lower(pg_catalog.btrim(name))', 'true')
+      ('expense_categories', 'pg_catalog.lower(pg_catalog.btrim(name))', 'true')
     ) as s(tbl, expr, pred)
   loop
     execute format(
@@ -5221,12 +5233,19 @@ begin
       v_spec.expr, v_spec.tbl, v_spec.pred
     ) into v_conflicts;
     if v_conflicts > 0 then
-      raise exception
-        '% conflito(s) de duplicidade por equipe em public.%. Resolver antes de aplicar 0011 com: '
-        || 'select team_id, % as chave, count(*), array_agg(id) from public.% where % '
-        || 'group by 1, 2 having count(*) > 1;',
+      -- Porque o texto vai por message = e nao logo apos o RAISE: o formato de um RAISE tem de ser
+      -- um literal de texto SIMPLES, e nao uma expressao -- colar pedacos aqui daria erro de
+      -- sintaxe do PL/pgSQL na compilacao do bloco, que e imediato num DO, e a migration abortaria
+      -- sem exibir a lista de conflitos que este bloco existe para exibir. Um literal so, com %s
+      -- para os valores e %I para o nome da tabela, e o mesmo padrao dos guards da Seção 7.1 e do
+      -- guard de volatidade. A consulta que o operador roda para listar os ids em conflito continua
+      -- dentro da frase, quebrada em linha propria para dar para copiar.
+      raise exception using errcode = 'P0001', message = pg_catalog.format(
+        '%s conflito(s) de duplicidade por equipe em public.%I. Resolver antes de aplicar 0011 com:
+select team_id, %s as chave, count(*), array_agg(id) from public.%I
+  where %s group by 1, 2 having count(*) > 1;',
         v_conflicts, v_spec.tbl, v_spec.expr, v_spec.tbl, v_spec.pred
-        using errcode = 'P0001';
+      );
     end if;
   end loop;
 end $$;
@@ -5253,15 +5272,19 @@ create index if not exists leads_team_whatsapp_idx on public.leads (team_id, wha
 -- Nao dropar.
 -- Nuance de expressao, de proposito e nao descuido: o indice de consulta da Seção 8.5
 -- (expense_categories_team_active_idx, 0011:1218) indexa lower(name) sem btrim, e o legado de
--- 0009:14 tambem; o unico desta secao usa lower(btrim(name)). O de consulta atende um filtro
--- parcial e nao precisa de forma alguma coincidir com a chave; a chave de identidade nao pode ser
--- derrotada por espaco em branco ('  hospedagem ' e 'hospedagem' viram a mesma categoria, que e
--- o que create_expense_category ja grava ao aplicar btrim no insert). A diferenca e o motivo de a
--- auditoria de 11.3 rodar lower(btrim(name)) e nao lower(name).
+-- 0009:14 tambem; o unico desta secao usa pg_catalog.lower(pg_catalog.btrim(name)). O de consulta
+-- atende um filtro parcial e nao precisa de forma alguma coincidir com a chave; a chave de
+-- identidade nao pode ser derrotada por espaco em branco ('  hospedagem ' e 'hospedagem' viram a
+-- mesma categoria, que e o que create_expense_category ja grava ao aplicar btrim no insert). A
+-- diferenca e o motivo de a auditoria de 11.3 rodar a expressao inteira da chave, e nao so o lower
+-- cru. E as duas funcoes da chave aparecem com o prefixo do schema sistematico nos DOIS lados --
+-- a tupla da auditoria e a expressao do indice, juntas -- porque o literal da tupla e o que vira a
+-- consulta do execute format: espelhar o indice e o que o bloco promete, e o prefixo ainda tira do
+-- nome qualquer dependencia da search_path no momento em que o indice e criado.
 create unique index if not exists clients_team_cnpj_idx
   on public.clients (team_id, cnpj_digits) where cnpj_digits is not null;
 create unique index if not exists expense_categories_team_name_key
-  on public.expense_categories (team_id, lower(pg_catalog.btrim(name)));
+  on public.expense_categories (team_id, pg_catalog.lower(pg_catalog.btrim(name)));
 
 -- 11.3.1 Rotulo de exibicao do autor, restrito a membros da mesma equipe. Existe porque o trigger e
 -- security invoker e profiles tem apenas a policy profiles_select_own (0001:20-24): um join direto
@@ -5314,6 +5337,15 @@ grant execute on function public.team_author_label(uuid) to authenticated;
 -- O ordinal `10` vem depois de leads_00_stamp_team e leads_01_guard_team porque, entre triggers
 -- row-level do mesmo momento, o PostgreSQL dispara em ordem alfabetica de nome: o carimbo de
 -- equipe ja encontrou valor em new.team_id quando este bloco roda.
+-- Porque os candidatos saem das colunas CRUS recalculadas na mao, e nao das colunas geradas:
+-- phone_canonical, whatsapp_canonical, email_canonical e instagram_canonical sao generated always
+-- as stored, e o PostgreSQL calcula coluna gerada stored DEPOIS dos triggers BEFORE -- num INSERT o
+-- NEW ainda devolve null nelas, e num UPDATE devolve o valor ANTIGO. Ler as geradas aqui calaria o
+-- bloqueio nos dois caminhos: o insert novo nunca colidiria com nada, e a edicao denunciaria o
+-- canônico velho em vez do novo. As tres funcoes de normalizacao sao immutable (exigencia da
+-- propria coluna gerada, guardada pelo bloco 11.2), entao chamar as tres no trigger e legal e devolve
+-- exatamente o texto que o indice enxerga. Do lado consultado, a leitura continua sendo da coluna
+-- gerada ja gravada da linha existente -- ali o valor existe porque a linha foi escrita antes.
 create or replace function public.block_lead_duplicate()
 returns trigger
 language plpgsql
@@ -5328,9 +5360,10 @@ begin
            other.author as other_author
     from (
       values
-        ('phone', new.phone_canonical),
-        ('email', new.email_canonical),
-        ('instagram', new.instagram_canonical)
+        ('phone', public.canonical_phone(new.phone)),
+        ('phone', public.canonical_phone(new.whatsapp)),
+        ('email', public.canonical_email(new.email)),
+        ('instagram', public.canonical_instagram(new.instagram))
     ) as cand(field, value)
     cross join lateral (
       select l.id, l.name, public.team_author_label(l.owner_id) as author
@@ -5365,8 +5398,27 @@ revoke all on function public.block_lead_duplicate() from public, anon;
 grant execute on function public.block_lead_duplicate() to authenticated;
 
 drop trigger if exists leads_10_block_duplicate on public.leads;
+-- A lista de colunas apos o `update of` limita o disparo aos quatro campos que alimentam as chaves,
+-- e isso e decisao de escopo, nao micro-otimizacao. Motivos, nesta ordem:
+-- 1) A tabela pode guardar pares que colidem APENAS entre os dois campos de contato -- numero X no
+--    telefone de um lead e no WhatsApp de outro. Eles entram como heranca da fusao da Seção 6, que
+--    carimba a equipe em lote com os triggers de usuario desligados, e nenhuma migracao de dados os
+--    remove antes do primeiro dia de equipe. Auditar e abortar a aplicacao do 0011 por esse par seria
+--    o unico motivo real para o usuario nao conseguir aplicar a migration -- e por isso a lista de
+--    tuplas do bloco 11.3 nao tem uma entrada para a cruza: cinco indices unicos, cinco tuplas, e o
+--    par cruzado fica de fora por decisao, nao por esquecimento. Entao o par legado fica na tabela
+--    ate alguem editar um dos quatro campos -- que e exatamente quando a frase com nome e autor faz
+--    falta, e e quando o bloqueio passa a valer.
+-- 2) Um update que nao toca nenhum dos quatro tem de continuar passando. O melhor exemplo e a
+--    conversao: o convert_lead_to_client atualiza status e valor contratado do lead (0011:1422-1424),
+--    e travar a conversao por causa de um numero repetido de dois irmaos trocaria um bug de cadastro
+--    por um bug de fluxo -- o lead nao pode deixar de virar cliente justamente porque ja e antigo.
+-- 3) Cobertura: os quatro canonicos so mudam por esses quatro campos, porque as colunas geradas sao
+--    funcao exclusiva deles, e troca de equipe nao existe como caminho -- o guard de imutabilidade
+--    da Seção 8 recusa mexer na equipe da linha. Um insert novo sempre dispara, esteja ou nao a
+--    linha em edicao: quem impede o conflito novo e o disparo em todo INSERT, somado aos indices.
 create trigger leads_10_block_duplicate
-  before insert or update on public.leads
+  before insert or update of phone, whatsapp, email, instagram on public.leads
   for each row execute function public.block_lead_duplicate();
 
 -- 11.5 Consulta de conflito para a UI, que avisa durante a digitacao e nao pode depender de um
@@ -5406,7 +5458,6 @@ as $$
   join public.leads as l
     on (
       c.value is not null
-      and l.id is not null
       and (
         (c.field = 'phone' and (l.phone_canonical = c.value or l.whatsapp_canonical = c.value))
         or (c.field = 'email' and l.email_canonical = c.value)
