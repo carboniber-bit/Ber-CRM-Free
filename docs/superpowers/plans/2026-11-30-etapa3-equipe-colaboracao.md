@@ -6740,7 +6740,7 @@ usuário era evitar repetição no cadastro de leads (a lista de leads é a de a
 **Files:**
 - Modify: `src/types/client.ts:40-52` (`Client`)
 - Modify: `src/pages/ClientsPage.tsx:1-17` (imports), `:54-56` (contexto), `:262-275` (bloco `dl` do card)
-- Modify: `src/pages/ClientDetailPage.tsx:1-21` (imports), `:100-102` (`ClientDetailContent`), `:303-304` (linhas de informação)
+- Modify: `src/pages/ClientDetailPage.tsx:1-21` (imports), `:101-103` (`ClientDetailContent`), `:303-304` (linhas de informação)
 - Test: `src/pages/ClientsPage.test.tsx` (12 sítios de render + 2 casos novos)
 - Test: `src/pages/ClientDetailPage.test.tsx:171-180` (harness) e 2 casos novos
 
@@ -6939,7 +6939,7 @@ import { teamMemberName } from '../lib/teams'
 import { useTeamContext } from '../hooks/useTeamContext'
 ```
 
-Em `ClientDetailContent`, depois de `const { toast } = useToast()` (linha 102):
+Em `ClientDetailContent`, depois de `const { toast } = useToast()` (linha **103** — a 102 é o `const navigate = useNavigate()`; conferir o texto vizinho antes de editar):
 
 ```ts
   const { members } = useTeamContext()
@@ -7009,7 +7009,7 @@ layout sem pedido. A ficha do projeto cobre o caso de uso ("quem abriu este proj
 - Modify: `src/pages/ProjectsPage.tsx:75-76` (hook), `:345-350` (`<thead>`), `:355-363` (`<td>`)
 - Modify: `src/pages/ProjectDetailPage.tsx:84-85` (hook), `:337-344` (bloco `<dl>`)
 - Modify: `src/components/finance/ExpensePanel.tsx:16-21` (`ExpensePanelProps`), `:67` (desestruturação),
-  `:158` (parágrafo da categoria)
+  `:156` (parágrafo da categoria — a 158 é o parágrafo de `notes`)
 - Modify: `src/pages/FinancePage.tsx:33-34` (hook) e `:156` (repasse)
 - Modify: `src/components/clients/ClientFinancePanel.tsx` (hook no componente) e `:162` (repasse)
 - Test: `src/pages/ProjectsPage.test.tsx` (16 sites `render(<MemoryRouter><ProjectsPage /></MemoryRouter>)`
@@ -7317,7 +7317,7 @@ export interface ExpensePanelProps {
 export function ExpensePanel({ clientId, projects, contracts, showForm = true, onChanged, members }: ExpensePanelProps) {
 ```
 
-Na linha `:158`, dentro do `<div>` do cabeçalho do card, depois do parágrafo existente:
+Substitua a linha inteira `:156` (o `<div>` de cabeçalho do card, que contém o parágrafo `{category?.name ?? 'Sem categoria'} · {expense.expense_date}`) — **não** a 158, que é o parágrafo de `expense.notes`:
 
 ```tsx
 <div className="flex flex-wrap justify-between gap-3"><div><h3 className="font-semibold text-ink">{expense.description}</h3><p className="text-sm text-muted">{category?.name ?? 'Sem categoria'} · {expense.expense_date}{members?.length ? <span className="text-xs"> · por {teamMemberName(members, expense.owner_id)}</span> : null}</p></div>
@@ -7471,7 +7471,7 @@ de pessoa inventado no arquivo.
 **Files:**
 - Modify: `src/lib/csv.ts:15-22` (`CSV_HEADERS`), `:33-49` (`leadsToCsv`)
 - Modify: `src/pages/LeadsPage.tsx:94` (mapa de autores + chamada)
-- Test: `src/lib/csv.test.ts:31-41` (ajuste) e 2 casos novos em `describe('leadsToCsv', …)`
+- Test: `src/lib/csv.test.ts:36-42` (ajuste do caso "mantém os 31 cabeçalhos") e 2 casos novos em `describe('leadsToCsv', …)`
 - Test: `src/pages/LeadsPage.test.tsx` (stub de `URL.createObjectURL` + spy de `leadsToCsv` + 1 caso)
 
 **Interfaces:**
@@ -7482,7 +7482,7 @@ de pessoa inventado no arquivo.
 
 - [ ] **Step 1: Escrever os testes RED em `src/lib/csv.test.ts`**
 
-Ajuste o caso existente (`:36-41`) — é um refactor de asserção, então ele falha antes da mudança de código:
+Ajuste o caso existente (`:36-42`, o `it('mantém os 31 cabeçalhos e a quebra de linha LF', …)`) — é um refactor de asserção, então ele falha antes da mudança de código:
 
 ```ts
   it('mantém os 32 cabeçalhos e a quebra de linha LF', () => {
@@ -7515,7 +7515,7 @@ Os casos de `maps_url` (`:44-57`, `parsed.data[1][30]`) **não mudam**: `criado_
   })
 ```
 
-`makeLead` (`:8-25`) já fixa `owner_id: '00000000-0000-0000-0000-000000000002'` — é a chave usada acima.
+`makeLead` (`:7-25`) já fixa `owner_id: '00000000-0000-0000-0000-000000000002'` — é a chave usada acima.
 
 - [ ] **Step 2: Escrever o teste RED da ligação na página**
 
@@ -7624,7 +7624,7 @@ nome (um `full_name` começando com `=` sai neutro no arquivo).
 Run: `npm test src/lib/csv.test.ts src/pages/LeadsPage.test.tsx`
 Expected: **PASS**. O caso `'roundtrip export → import preserva dados essenciais'` (`src/lib/csv.test.ts:291-301`)
 continua verde sem edição: `parseLeadsCsv` usa `header: true` com `transformHeader` e só lê chaves
-conhecidas, e o erro `TooManyFields` (`:194-199`) dispara apenas quando a **linha** tem mais campos que o
+conhecidas, e o erro `TooManyFields` (caso em `src/lib/csv.test.ts:194-201`, regra em `src/lib/csv.ts:228-229`) dispara apenas quando a **linha** tem mais campos que o
 **cabeçalho** — como os dois crescem juntos, um export com `criado_por` volta a importar normalmente.
 
 - [ ] **Step 7: Gate completo da suíte**
