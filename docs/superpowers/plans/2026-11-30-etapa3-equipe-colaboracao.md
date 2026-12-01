@@ -4792,7 +4792,7 @@ git commit -m "feat: adicionar página de equipe com membros e convites"
 **Files:**
 - Create: `src/components/teams/TeamNotice.tsx`
 - Test: `src/components/teams/TeamNotice.test.tsx`
-- Modify: `src/layouts/AppLayout.tsx:255-256` (banner entre `</header>` e `<main>`)
+- Modify: `src/layouts/AppLayout.tsx:255-256` (banner entre `</header>` e `<main>`; medido na árvore sem a Task 8 — depois do item de nav extra da Task 8 o par vira `256-257`, então ancorar pelo conteúdo: a linha `</header>` seguida de `<main className="dot-grid flex-1 p-4 md:p-8">`)
 - Modify: `src/layouts/AppLayout.test.tsx:8` (import) e `:23-35` (Provider no harness)
 - Modify: `src/pages/SettingsPage.tsx:1-11` (imports) e `:93` (card depois de Perfil)
 - Test: `src/pages/SettingsPage.test.tsx` (mock do contexto + dois casos)
@@ -4915,7 +4915,7 @@ import { TeamNotice } from '../components/teams/TeamNotice'
 
 - [ ] **Step 4: Ajustar o harness de `AppLayout.test.tsx`**
 
-`useTeamContext()` lança fora do Provider (decisão da Task 7), e o arquivo já falha se algo chamar `console.error` (`src/layouts/AppLayout.test.tsx:85-86`). Adicionar o import depois da linha 8 e envolver o `MemoryRouter` na função `renderLayout` (linhas 23-35):
+`useTeamContext()` lança fora do Provider (decisão da Task 7), e o arquivo já falha se algo chamar `console.error` — a guarda está no `afterEach` de `src/layouts/AppLayout.test.tsx:46-51` (`expect(consoleError).not.toHaveBeenCalled()`), com os spies instalados no `beforeEach` de `:55-58`. Adicionar o import depois da linha 8 e envolver o `MemoryRouter` na função `renderLayout` (linhas 23-35):
 
 ```tsx
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
