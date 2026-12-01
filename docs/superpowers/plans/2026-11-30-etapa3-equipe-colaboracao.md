@@ -5157,7 +5157,8 @@ git commit -m "feat: sinalizar conta sem equipe e resumir equipe nas configuraç
 - Modify: `src/services/authService.ts:6-18` (`translateAuthError` + `signUp`)
 - Test: `src/services/authService.test.ts` (novo — `translateAuthError` como função pura. É um dos **dois**
   serviços de `src/services/` sem arquivo de teste hoje; o outro é `digitalCheckService`, fora deste escopo —
-  medido por `for f in src/services/*.ts; do [ -f "${f%.ts}.test.ts" ] || echo "$f"; done`)
+  medido por `for f in src/services/*.ts; do case "$f" in *.test.ts) continue;; esac; [ -f "${f%.ts}.test.ts" ] || echo "$f"; done`
+  — sem o `case` o glob casa os próprios `.test.ts` e a lista sai mentirosa)
 - Modify: `src/pages/LoginPage.tsx:1-18` (links e `?next=`) e `:86-88` (cópia)
 - Modify: `src/routes/AppRoutes.tsx:31-33` (rotas públicas)
 - Modify: `src/routes/AppRoutes.test.tsx:33`+ (bloco de `vi.mock('../pages/…')`, que começa na 33 e hoje passa da 45 porque a Task 8 acrescentou `TeamPage` na 44) e `:131-139` (o `it.each` das rotas públicas — `/login` na 132, `/status` na 133, fechamento `])` na 134; re-medido em `t10-anchors.log`, o intervalo `129-137` contava o `})` do teste anterior)
@@ -5540,8 +5541,9 @@ describe('SignupPage', () => {
     expect((await screen.findByLabelText('E-mail') as HTMLInputElement).value).toBe('irmao@ber.dev')
   })
 
-  it('exige nome, e-mail e senha com as duas senhas iguais', async () => {
+  it('não chama o serviço quando as senhas diferem', async () => {
     renderPage('/criar-conta')
+    fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'Irmão' } })
     fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'a@b.dev' } })
     fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'secret123' } })
     fireEvent.change(screen.getByLabelText('Repetir senha'), { target: { value: 'secret124' } })
@@ -5549,6 +5551,20 @@ describe('SignupPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Criar conta' }))
     })
     expect(screen.getByRole('alert').textContent).toContain('As senhas não coincidem.')
+    expect(signUp).not.toHaveBeenCalled()
+  })
+
+  // Um caso por validação: o `handleSubmit` do Step 8 sai em ordem (nome → e-mail → senha →
+  // confirmação), então um teste sem nome preencher jamais veria 'As senhas não coincidem.'.
+  it('exige nome antes de chamar o serviço', async () => {
+    renderPage('/criar-conta')
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'a@b.dev' } })
+    fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'secret123' } })
+    fireEvent.change(screen.getByLabelText('Repetir senha'), { target: { value: 'secret123' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Criar conta' }))
+    })
+    expect(screen.getByRole('alert').textContent).toContain('Informe seu nome')
     expect(signUp).not.toHaveBeenCalled()
   })
 
@@ -5628,8 +5644,10 @@ O `return` final muda de `'Não foi possível entrar. Tente novamente.'` para o 
 `SignupPage.test.tsx` faz `vi.mock('../services/authService', …)` e injeta a frase já traduzida, então
 `translateAuthError` nunca executa lá. Criar `src/services/authService.test.ts` chamando a função
 diretamente, sem mock do módulo: uma asserção por frase mapeada (as quatro existentes mais as quatro novas
-de cadastro) e um caso de mensagem desconhecida caindo no fallback neutro. É também o primeiro teste de
-`authService` do repositório — todos os outros serviços de `src/services/` já têm o seu.
+de cadastro) e um caso de mensagem desconhecida caindo no fallback neutro — **9 casos** na contagem do plano
+(quatro + quatro + o fallback; a frase `Failed to fetch`/`fetch` conta como uma). Se a medição der outro
+número, reportar o medido em vez de ajustar a lista de frases. É também o primeiro teste de
+`authService` do repositório — `digitalCheckService` é o único serviço de `src/services/` ainda sem arquivo.
 
 ```ts
 export async function signUp(
@@ -5890,15 +5908,19 @@ gratuito, que precisam continuar visíveis para o usuário:
 
 - [ ] **Step 11: Gate da task**
 
-Run: `npm test && npm run build && npm run lint`
-Expected: suíte verde, build e lint exit 0. `src/pages/LoginPage.tsx` não tem teste próprio no
+Run: `npm test -- src/pages/TeamInvitationPage.test.tsx src/pages/SignupPage.test.tsx src/services/authService.test.ts src/routes/AppRoutes.test.tsx && npm run build`
+Expected: os quatro arquivos verdes, build exit 0. **A suíte completa (`npm test`) e o `oxlint` são gate do
+controlador**, não do implementador: duas suítas Vitest concurrentes deadlockam neste repo (testes verdes,
+exit 1) e o controlador é quem a roda. Usar sempre `npm test --` com `--` antes de `-t`/caminhos — sem o
+`--` o npm engole a flag e o comando roda o arquivo inteiro em vez do caso.
+`src/pages/LoginPage.tsx` não tem teste próprio no
 repo (só `AuthLayout.test.tsx` cobre a casca), então o `?next=` é verificado no smoke autenticado
 multiusuário da Task 16 (casos 3 e 4) com os dois navegadores/contas.
 
 - [ ] **Step 12: Commit local de checkpoint (somente após autorização explícita do usuário; nunca push)**
 
 ```bash
-git add src/pages/TeamInvitationPage.tsx src/pages/TeamInvitationPage.test.tsx src/pages/SignupPage.tsx src/pages/SignupPage.test.tsx src/services/authService.ts src/pages/LoginPage.tsx src/routes/AppRoutes.tsx src/routes/AppRoutes.test.tsx
+git add src/pages/TeamInvitationPage.tsx src/pages/TeamInvitationPage.test.tsx src/pages/SignupPage.tsx src/pages/SignupPage.test.tsx src/services/authService.ts src/services/authService.test.ts src/pages/LoginPage.tsx src/routes/AppRoutes.tsx src/routes/AppRoutes.test.tsx
 git commit -m "feat: adicionar convite de equipe público e criação de conta"
 ```
 
