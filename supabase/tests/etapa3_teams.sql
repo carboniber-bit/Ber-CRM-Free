@@ -12,10 +12,12 @@
 -- `auth.uid() = owner_id` legado (a garantia de que o autor e da equipe da linha). Os
 -- unicos estados alcancaveis desta bateria sao entao (1) 0011 NAO aplicada -- os casos que citam
 -- team_id abortam com "column team_id does not exist" e inutilizam o resto da sessao -- e
--- (2) 0011 aplicada ate a Seção 8.5 -- t3, t4b, t7, t8, t9, t11 e t13 devem passar; t10 e t12
--- continuam vermelhos porque as RPCs de negocio filtram por owner_id ate a Task 5. Os verbos
--- acima sao expectativa estatica, nao resultado medido: nada deste arquivo foi executado aqui,
--- e a Regra de leitura abaixo diz o que limita a leitura de qualquer resultado.
+-- (2) 0011 aplicada ate a Seção 8.5, sem as Secoes 9 e 10 -- t3, t4b, t7, t8, t9, t11 e t13 devem
+-- passar; t10, t12 e t14..t18 continuam vermelhos porque as RPCs de negocio filtram por owner_id
+-- e os joins de relatorio por autor ate a Seção 9/10 deste mesmo arquivo. Com as Secoes 9 e 10
+-- aplicadas, os 22 blocos (t1..t18, incl. t4b/t6b/t6c/t6d) passam a ser a expectativa estatica.
+-- Os verbos acima sao expectativa estatica, nao resultado medido: nada deste arquivo foi executado
+-- aqui, e a Regra de leitura abaixo diz o que limita a leitura de qualquer resultado.
 --
 -- Caso a caso:
 --
@@ -742,11 +744,187 @@ end $$;
 reset role;
 rollback to savepoint t12;
 
--- Casos 14 a 23 (renomear equipe, guards de duplicidade na UI e o resto da bateria)
--- sao anexados nas Tasks 5 e 6. A numeracao comeca no 14 porque o 13 deste arquivo ja esta
+-- Casos 19 a 23 (renomear equipe, guards de duplicidade na UI e o resto da bateria)
+-- sao anexados na Task 6. A numeracao comeca no 14 porque o 13 deste arquivo ja esta
 -- ocupado pelo caso de fechamento do C1 acima: os blocos da Task 5 e da Task 6 do plano, que
 -- estao escritos como 13-17 e 18-22, entram aqui como t14..t18 e t19..t23 (renumere tambem os
 -- cabecalhos "-- Caso N" e as mensagens "Caso N falhou" ao colar).
+
+-- Caso 14: membro 2 edita cliente do membro 1 (update_client é definer e filtrava por owner)
+savepoint t14;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_res jsonb; v_client uuid; v_contract uuid;
+  v_name text; v_service text; v_total numeric; v_contracted_at date;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Barbearia Norte', '5521988880000')
+    returning id into v_lead;
+  v_res := public.convert_lead_to_client(v_lead, 'Site institucional', 1800, current_date);
+  v_client := (v_res ->> 'client_id')::uuid;
+  v_contract := (v_res ->> 'contract_id')::uuid;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  -- update_client (0009:533) exige contract_id, name, service, total_value e contracted_at
+  -- e recusa CONTRACT_ADJUST_REQUIRED quando o total muda com parcelas existentes: o fixture
+  -- relê o contrato e devolve os mesmos valores, mudando só as notes. O payload do plano,
+  -- com apenas 'notes', abortava em 22023 antes de qualquer teste de equipe.
+  select cl.name, ct.service, ct.total_value, ct.contracted_at
+    into v_name, v_service, v_total, v_contracted_at
+    from public.contracts ct
+    join public.clients cl on cl.id = ct.client_id
+    where ct.id = v_contract;
+  v_res := public.update_client(v_client, jsonb_build_object(
+    'contract_id', v_contract,
+    'name', v_name,
+    'service', v_service,
+    'total_value', to_char(v_total, 'FM999999999990.00'),
+    'contracted_at', to_char(v_contracted_at, 'YYYY-MM-DD'),
+    'notes', 'Negociado pelo irmão'
+  ));
+  -- update_client devolve jsonb_build_object('client', …, 'contract', …) (0009:698)
+  if (v_res -> 'client' ->> 'notes') is distinct from 'Negociado pelo irmão' then
+    raise exception 'Caso 14 falhou: update_client do membro 2 não persistiu';
+  end if;
+  if (select owner_id from public.clients where id = v_client)
+     is distinct from 'a0000000-0000-4000-8000-000000000001'::uuid then
+    raise exception 'Caso 14 falhou: update_client reatribuiu o autor da linha';
+  end if;
+  if (select updated_by from public.clients where id = v_client)
+     is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
+    raise exception 'Caso 14 falhou: updated_by não registrou o membro 2';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t14;
+
+-- Caso 15: membro 2 grava recebimento no contrato do membro 1 e a view financeira vê o dinheiro.
+-- Antes do re-key, report_financial_entries fazia
+--   join contracts ct on ct.id = p.contract_id and ct.owner_id = p.owner_id
+-- com INNER JOIN: o recibo do membro 2 simplesmente desaparecia do relatório.
+savepoint t15;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_res jsonb; v_client uuid; v_contract uuid; v_payment jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone, niche, city)
+    values ('Barbearia Sul', '5521977770000', 'barbearia', 'Rio de Janeiro')
+    returning id into v_lead;
+  v_res := public.convert_lead_to_client(v_lead, 'Landing page', 900, current_date);
+  v_client := (v_res ->> 'client_id')::uuid;
+  v_contract := (v_res ->> 'contract_id')::uuid;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  v_payment := public.record_payment(jsonb_build_object(
+    'contract_id', v_contract, 'type', 'receipt', 'amount', '900.00',
+    'received_at', to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'idempotency_key', gen_random_uuid()
+  ));
+  if not exists (
+    select 1 from public.report_financial_entries f
+    where f.kind = 'receipt' and f.entry_id = (v_payment ->> 'id')::uuid and f.amount = 900
+  ) then
+    raise exception 'Caso 15 falhou: recibo de outro autor sumiu do relatório por join em owner_id';
+  end if;
+  if (select cd.niche from public.report_client_dimensions cd where cd.client_id = v_client)
+     is distinct from 'barbearia' then
+    raise exception 'Caso 15 falhou: dimensions do cliente de autor diferente se perdeu';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t15;
+
+-- Caso 16: RPC financeira do membro 2 sobre pai do membro 1 (o cenário que derrubou a linhagem)
+savepoint t16;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_res jsonb; v_contract uuid; v_category uuid; v_expense jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Petshop Leste', '5521966660000')
+    returning id into v_lead;
+  v_contract := (public.convert_lead_to_client(v_lead, 'Sistema', 3000, current_date)
+                 ->> 'contract_id')::uuid;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  v_category := (public.create_expense_category('Hospedagem') ->> 'id')::uuid;
+  v_expense := public.create_expense(jsonb_build_object(
+    'description', 'Hospedagem do site do petshop', 'amount', '60.00',
+    'expense_date', current_date, 'category_id', v_category, 'contract_id', v_contract
+  ));
+  if not exists (
+    select 1 from public.report_financial_entries f
+    where f.kind = 'expense' and f.entry_id = (v_expense ->> 'id')::uuid
+      and f.contract_id = v_contract and f.category_name = 'Hospedagem'
+  ) then
+    raise exception 'Caso 16 falhou: despesa de outro autor não chegou ao consolidado';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t16;
+
+-- Caso 17: membro 2 cria tarefa no projeto do membro 1. Tasks não têm RPC: o caminho
+-- é INSERT direto pela RLS + o trigger de statement lock_project_task_mutations (0008:722).
+savepoint t17;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_lead uuid; v_res jsonb; v_project uuid; v_task uuid;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Clinica Oeste', '5521955550000')
+    returning id into v_lead;
+  v_res := public.convert_lead_to_client(v_lead, 'Site + SEO', 4200, current_date);
+  v_project := (v_res ->> 'project_id')::uuid;
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  insert into public.project_tasks (project_id, title)
+    values (v_project, 'Entregar cores finais')
+    returning id into v_task;
+  if (select team_id from public.project_tasks where id = v_task)
+     is distinct from (select team_id from public.projects where id = v_project) then
+    raise exception 'Caso 17 falhou: tarefa nasceu em outra equipe';
+  end if;
+  if (select owner_id from public.project_tasks where id = v_task)
+     is distinct from 'a0000000-0000-4000-8000-000000000002'::uuid then
+    raise exception 'Caso 17 falhou: o autor da tarefa não é quem inseriu';
+  end if;
+  perform public.reorder_project_tasks(v_project, array[v_task]);
+end $$;
+reset role;
+rollback to savepoint t17;
+
+-- Caso 18: usuário autenticado sem equipe recebe a mensagem de equipe inativa, não um erro opaco
+savepoint t18;
+-- O fixture do topo deste arquivo cria os quatro usuários sintéticos em auth.users; não existe
+-- helper/table de seed separado (o auth_users_seed_probe do plano nunca foi criado na Task 3),
+-- então o nono UUID entra pelo mesmo mecanismo: insert direto em auth.users, ainda como dono da
+-- sessao, antes de trocar o role. O requisito e só existir um usuário autenticado sem team_members.
+insert into auth.users (id, email, instance_id, aud, role)
+values ('a0000000-0000-4000-8000-000000000009', 'semquipe@test.ber', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000009', true);
+do $$
+begin
+  begin
+    perform public.create_client(jsonb_build_object('name', 'Cliente sem equipe'));
+    raise exception 'Caso 18 falhou: create_client deveria ter bloqueado sem equipe';
+  exception when insufficient_privilege then
+    if sqlerrm not like 'Equipe não ativa%' then
+      raise exception 'Caso 18 falhou: mensagem inesperada "%"', sqlerrm;
+    end if;
+  end;
+end $$;
+reset role;
+rollback to savepoint t18;
 
 reset role;
 rollback;
