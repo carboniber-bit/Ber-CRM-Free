@@ -74,6 +74,8 @@ describe('LeadsPage tabela responsiva', () => {
     fireEvent.change(status, { target: { value: 'negociando' } })
 
     const select = await screen.findByLabelText('Cadastrado por')
+    expect(screen.getByRole('option', { name: 'Bernardo' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'irmao@ber.dev' })).toBeTruthy()
     fireEvent.change(select, { target: { value: SECOND_MEMBER_ID } })
 
     await waitFor(() => expect(listLeads).toHaveBeenLastCalledWith(
@@ -82,12 +84,13 @@ describe('LeadsPage tabela responsiva', () => {
   })
 
   it('não oferece o filtro de autor antes de existir equipe', async () => {
-    renderPage(teamValueFixture({ members: [] }))
+    const { container } = renderPage(teamValueFixture({ members: [] }))
     await screen.findByRole('table')
 
     expect(screen.queryByLabelText('Cadastrado por')).toBeNull()
     expect(screen.queryByRole('columnheader', { name: 'Cadastrado por' })).toBeNull()
     expect(screen.getAllByRole('cell')).toHaveLength(8)
+    expect(container.querySelector('.md\\:hidden')?.textContent).not.toContain('Autor anterior')
   })
 
   it('repete o autor no card da versão mobile', async () => {
