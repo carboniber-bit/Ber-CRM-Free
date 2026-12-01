@@ -13,10 +13,11 @@ const NO_INVITES: TeamInvite[] = []
 
 // O estado carrega o dono dos dados publicados (`ownerId`) e o dono da requisição em voo
 // (`inflight`). Assim não existe estado "sujo" a limpar: publicação é derivada, não escrita.
-// Custo medido do slot único de `inflight`: `refresh()` de um closure capturado antes da troca de
-// sessão toma o slot e a resposta da carga vigente é descartada — caracterizado no caso "refresh de
-// closure antigo consulta e não publica a conta antiga para a vigente" e, contra o código de
-// `2a0cd3f` (onde a mesma chamada era no-op), em `t7fix2-round1-comportamento.log`.
+// Custo do slot único de `inflight`: `refresh()` de um closure capturado antes da troca de sessão toma
+// o slot e a resposta da carga vigente é descartada — nada da conta anterior é publicado (caso
+// "refresh de closure antigo consulta e não publica a conta antiga para a vigente"; contra o código de
+// `2a0cd3f`, onde a mesma chamada era no-op, ver `t7fix2-round1-comportamento.log`). O que o heal de
+// R3-1 corrige é a outra metade desse custo: o `loading` preso, re-entrando o efeito por `needsLoad`.
 interface TeamState {
   ownerId: string | null
   inflight: string | null
@@ -44,6 +45,13 @@ export function TeamProvider({ children }: { children: ReactNode }) {
   const snapshot = mine ? state.snapshot : null
   const error = mine && !reloading ? state.error : null
   const loading = reloading || (userId !== null && state.ownerId !== userId)
+  // R3-1: condição de re-entrada derivada no render, coerente com a publicação acima. O slot único de
+  // `inflight` ainda é tomado por um `refresh` de closure antigo, mas quando ninguém está carregando
+  // **esta** conta o efeito recarrega em vez de deixar `loading` preso sem recuperação. Medido no RED
+  // de `refresh de closure antigo não deixa loading preso para a conta vigente`; sem o termo
+  // `state.inflight !== userId` o valor não muda quando o slot muda de dono e o efeito não re-entra,
+  // e sem `state.ownerId !== userId` toda carga resolvida vira recarga infinita.
+  const needsLoad = userId !== null && state.ownerId !== userId && state.inflight !== userId
 
   const load = useCallback(async () => {
     // Gate de entrada: sem sessão não se consulta nada. Medido no mutante 1 (`t7fix2-mutants.log:1`):
@@ -77,7 +85,7 @@ export function TeamProvider({ children }: { children: ReactNode }) {
   }, [userId])
 
   useEffect(() => {
-    if (!userId) return
+    if (!userId || !needsLoad) return
     // O corpo do efeito não escreve estado: só dispara a carga da conta deste render. A regra ancora
     // na linha do `void load()` porque `load` escreve: medido em `npx oxlint` sem a diretiva
     // (`t7fix2-lint-nodirective.log`) → 29 warnings, e o único do arquivo é o deste `void load()`.
@@ -86,7 +94,7 @@ export function TeamProvider({ children }: { children: ReactNode }) {
     // e, sem a de refs, 1 aviso `react(refs)` em `:27:12` (`t7fix2-lint-round1.log`).
     // oxlint-disable-next-line react/set-state-in-effect
     void load()
-  }, [userId, load])
+  }, [userId, load, needsLoad])
 
   const value = useMemo<TeamContextValue>(() => ({
     snapshot,

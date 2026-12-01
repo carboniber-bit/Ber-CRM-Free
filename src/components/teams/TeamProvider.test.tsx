@@ -415,18 +415,20 @@ describe('TeamProvider', () => {
   })
 
   // Caracterização do contrato M7 (`refresh` de um `value` capturado antes da troca de sessão),
-  // medida nesta rodada: a chamada roda (3 consultas), não publica nada da conta antiga para a
-  // vigente, e o `inflight` do closure antigo toma o slot — a resposta da carga vigente é
-  // descartada e `loading` continua true. Os quatro `expect` abaixo são o estado atual do
-  // provider, não uma desejabilidade: se o contrato mudar, este caso muda junto.
+  // atualizada pelo heal R3-1: o closure velho ainda roda e ainda toma o slot de `inflight` (a
+  // resposta da carga vigente cai no gate), mas `needsLoad` re-entra o efeito, que recarrega a conta
+  // vigente e devolve o slot a ela. O que este caso alega é a publicação: em nenhum frame da conta
+  // nova aparece dado da conta antiga. A recuperação de `loading` é o caso seguinte.
   it('refresh de closure antigo consulta e não publica a conta antiga para a vigente', async () => {
     const firstCall = deferred()
     const currentCall = deferred()
     const staleRefreshCall = deferred()
+    const reloadCall = deferred()
     vi.mocked(getTeamSnapshot)
       .mockReturnValueOnce(firstCall.promise)
       .mockReturnValueOnce(currentCall.promise)
       .mockReturnValueOnce(staleRefreshCall.promise)
+      .mockReturnValueOnce(reloadCall.promise)
     const view = renderWithSession(session, () => <StateProbe />)
     await waitFor(() => expect(seen.published?.loading).toBe(true))
     const refreshDeU1 = seen.value!.refresh
@@ -436,14 +438,66 @@ describe('TeamProvider', () => {
     expect(seen.published?.team).toBeNull()
 
     await act(async () => { void refreshDeU1() })
-    expect(getTeamSnapshot).toHaveBeenCalledTimes(3)
+    // Quatro consultas: carga de u1, carga de u2, o `refresh` do closure velho e a recarga de u2 que
+    // o heal dispara quando o slot muda de dono.
+    expect(getTeamSnapshot).toHaveBeenCalledTimes(4)
+    await act(async () => { staleRefreshCall.resolve(snapshot) })
+    // A resposta velha continua descartada: `team`/`hasSnapshot` nulos no frame em que ela chega.
+    expect(seen.published?.team).toBeNull()
+    expect(seen.published?.hasSnapshot).toBe(false)
+    expect(screen.queryByText(/Ber Studio/)).toBeNull()
+    expect(screen.queryByText(/eu@ber\.dev/)).toBeNull()
+
+    await act(async () => { currentCall.resolve(otherSnapshot) })
+    // O slot voltou a ser da conta vigente, então a resposta dela é a que publica.
+    expect(seen.published?.team).toBe('Equipe do Irmão')
+    expect(seen.published?.hasSnapshot).toBe(true)
+    expect(seen.published?.loading).toBe(false)
+    expect(screen.queryByText(/Ber Studio/)).toBeNull()
+  })
+
+  // R3-1: antes do heal, o `refresh` de um closure capturado antes da troca deixava `loading` preso
+  // em `true` sem recuperação por re-render (o esqueleto da Task 8 não saía nunca). O caso é vermelho
+  // em `loading` — não por timeout nem por erro de mock — se o efeito não re-entra.
+  it('refresh de closure antigo não deixa loading preso para a conta vigente', async () => {
+    const firstCall = deferred()
+    const currentCall = deferred()
+    const staleRefreshCall = deferred()
+    const reloadCall = deferred()
+    vi.mocked(getTeamSnapshot)
+      .mockReturnValueOnce(firstCall.promise)
+      .mockReturnValueOnce(currentCall.promise)
+      .mockReturnValueOnce(staleRefreshCall.promise)
+      .mockReturnValueOnce(reloadCall.promise)
+    const view = renderWithSession(session, () => <StateProbe />)
+    await waitFor(() => expect(seen.published?.loading).toBe(true))
+    const refreshDeU1 = seen.value!.refresh
+
+    view.rerender(sessionTree(otherSession, () => <StateProbe />))
+    await act(async () => { void refreshDeU1() })
+
+    // O closure velho tomou o slot: a resposta dele não publica nada da conta antiga e o esqueleto
+    // continua de pé (é o estado que o caso acima caracteriza).
     await act(async () => { staleRefreshCall.resolve(snapshot) })
     expect(seen.published?.team).toBeNull()
     expect(seen.published?.hasSnapshot).toBe(false)
-
-    await act(async () => { currentCall.resolve(otherSnapshot) })
-    expect(seen.published?.team).toBeNull()
     expect(seen.published?.loading).toBe(true)
+
+    // Aqui está o heal: a carga vigente ainda tem resposta pendente e resolvê-la tem de publicar u2 e
+    // soltar o `loading` — sem depender de um re-render por troca de sessão.
+    await act(async () => { currentCall.resolve(otherSnapshot) })
+    expect(seen.published?.loading).toBe(false)
+    expect(seen.published?.hasSnapshot).toBe(true)
+    expect(seen.published?.team).toBe('Equipe do Irmão')
+    expect(seen.published?.members).toBe(1)
+    expect(seen.published?.invites).toBe(1)
+
+    // Par: a recarga extra de u2 continua atrasada e, quando chega, não despublica a conta vigente.
+    await act(async () => { reloadCall.resolve({ ...otherSnapshot, team: null }) })
+    expect(seen.published?.hasSnapshot).toBe(true)
+    expect(seen.published?.team).toBe('Equipe do Irmão')
+    expect(seen.published?.loading).toBe(false)
+    expect(getTeamSnapshot).toHaveBeenCalledTimes(4)
   })
 
   it('o valor do contexto é estável entre renders sem mudança de dados', async () => {
