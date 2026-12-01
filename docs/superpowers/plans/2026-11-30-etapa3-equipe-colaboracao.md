@@ -6591,9 +6591,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
 import { ToastContext } from '../hooks/useToast'
 import { listLeads } from '../services/leadService'
-import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, memberFixtures, teamValueFixture } from '../test/teamFixtures'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
 import { emptyLeadDraft, type Lead } from '../types/lead'
-import type { TeamMember } from '../types/team'
 import { LeadsPage } from './LeadsPage'
 
 vi.mock('../services/leadService', () => ({
@@ -6669,12 +6668,13 @@ describe('LeadsPage tabela responsiva', () => {
   })
 
   it('não oferece o filtro de autor antes de existir equipe', async () => {
-    renderPage(teamValueFixture({ members: [] }))
+    const { container } = renderPage(teamValueFixture({ members: [] }))
     await screen.findByRole('table')
 
     expect(screen.queryByLabelText('Cadastrado por')).toBeNull()
     expect(screen.queryByRole('columnheader', { name: 'Cadastrado por' })).toBeNull()
     expect(screen.getAllByRole('cell')).toHaveLength(8)
+    expect(container.querySelector('.md\\:hidden')?.textContent).not.toContain('Autor anterior')
   })
 
   it('repete o autor no card da versão mobile', async () => {
