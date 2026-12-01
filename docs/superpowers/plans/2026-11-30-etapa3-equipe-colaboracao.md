@@ -6974,7 +6974,7 @@ Expected: PASS — todos os casos do arquivo (pré-existentes + 2 novos).
 
 Run: `npm test && npm run build && npm run lint`
 Expected: suíte verde, build e lint exit 0. `AppRoutes.test.tsx` não é afetado porque mockeia
-`../pages/ClientsPage` (`src/routes/AppRoutes.test.tsx:44`) e `../pages/ClientDetailPage` (`:46`).
+`../pages/ClientsPage` (`src/routes/AppRoutes.test.tsx:45`) e `../pages/ClientDetailPage` (`:47`).
 `ClientFinancePanel.test.tsx` mockeia `../finance/ExpensePanel` (`:33`) e não renderiza Clientes, então
 continua independente do contexto.
 
@@ -7438,8 +7438,8 @@ esquecido produz exatamente o throw de `useTeamContext`.
 
 Run: `npm test && npm run build && npm run lint`
 Expected: **PASS** nos três. Pontos verificados que protegem esta task:
-- `src/routes/AppRoutes.test.tsx:47-49` mocka `ProjectsPage`, `ProjectNewPage` e `ProjectDetailPage`, então a
-  rota não sente o novo consumo de contexto; `:50` mocka `FinancePage` pelo mesmo motivo.
+- `src/routes/AppRoutes.test.tsx:48-50` mocka `ProjectsPage`, `ProjectNewPage` e `ProjectDetailPage`, então a
+  rota não sente o novo consumo de contexto; `:51` mocka `FinancePage` pelo mesmo motivo.
 - `src/pages/ClientDetailPage.test.tsx:53-63` mocka `ClientFinancePanel` inteiro — por isso o painel continua
   testável no arquivo dele (`ClientFinancePanel.test.tsx`) sem exigir provider no teste da ficha do cliente.
 - `tsc -b` typechecka os `.test.tsx`: os mocks `data-members` precisam do `TeamMember[]` importado, e os
