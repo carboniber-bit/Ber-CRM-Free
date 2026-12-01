@@ -2,12 +2,11 @@
 -- Aditiva em relacao a 0010. Altera policies/RPCs das tabelas de negocio.
 -- Aplicar SOMENTE com backup logico previo e confirmacao explicita do usuario.
 --
--- NAO APLICAR ISOLADO: este arquivo abre `begin;` (abaixo) e o `commit;` correspondente
--- so e escrito pela Task 6, no fim da ultima secao dela. Enquanto o commit; nao existir,
--- nenhuma parte deste arquivo forma uma migration aplicavel em isolamento: as Seções 1 a 4
--- deixam o isolamento em owner_id ativo enquanto team_id nao existe, e as Seções 5 a 8.5
--- (Task 4) ja trocaram as policies por team_id enquanto os filtros owner_id = auth.uid()
--- das RPCs de negocio so mudam na Task 5.
+-- NAO APLICAR ISOLADO: este arquivo abre `begin;` (abaixo) e fecha no `commit;` escrito pela
+-- Task 6 como ultima linha da Seção 11. Nenhuma parte deste arquivo forma, sozinha, uma
+-- migration aplicavel em isolamento: as Seções 1 a 4 deixam o isolamento em owner_id ativo
+-- enquanto team_id nao existe, e as Seções 5 a 8.5 (Task 4) ja trocaram as policies por team_id
+-- enquanto os filtros owner_id = auth.uid() das RPCs de negocio so mudam na Seção 9.
 -- O commit; e escrito por humano, numa unica sessao autorizada: nunca rodar partes soltas.
 -- As Secoes 1 a 4 sao idempotentes; os add/drop constraint da Seção 6.5 nao sao.
 -- O backfill da Seção 6 roda com `disable trigger user` entre o disable e o enable: por isso
@@ -1219,18 +1218,24 @@ create index if not exists financial_payments_team_date_idx on public.financial_
 create index if not exists expense_categories_team_active_idx on public.expense_categories (team_id, lower(name)) where archived_at is null;
 
 -- ===========================================================================
--- Continuação contratual (Tasks 5 e 6 anexam abaixo, na mesma transacao):
+-- Continuação contratual (Tasks 5 e 6 anexaram abaixo, na mesma transacao):
 --   Seção 9 e Seção 10 — RPCs de negocio reescritas de owner_id = auth.uid() para o
 --             criterio de equipe e joins de relatorio re-keyed (Task 5, aplicadas abaixo).
 --             Sem elas, casos 10, 12 e 14..18 do harness continuam RED:
 --             convert_lead_to_client filtra o lead por autor (0006:277) e
 --             resolve_expense_client_id filtra o contrato por autor (0009:990).
---   ATENCAO (Task 6): este bloco chamava "Seção 10" a documentacao/gates finais e o commit;.
---             O numero ja esta tomado pela reescrita dos relatorios da Task 5, entao a Task 6
---             anexa o que falta como Seção 11 — nao criar uma segunda "Seção 10".
--- O commit; desta migration NAO existe ainda: sem ele o arquivo nao e aplicavel em
--- isolamento, e as Seções 5 a 8.5 ja trocaram as policies por team_id -- aplicar agora e
--- sair da sessao sem commit; faria o rollback desfazer tudo (comportamento esperado).
+--             Com elas aplicadas, a expectativa desses casos e GREEN -- expectativa estatica:
+--             nada deste arquivo foi executado neste checkout (sem psql e sem Docker), a leitura
+--             real acontece na sessao autorizada da Task 16.
+--   Seção 11 — normalizacao de e-mail e Instagram, indices unicos por equipe, trigger de
+--             bloqueio de duplicidade e o RPC de pre-checagem da UI (Task 6), mais os casos
+--             t19..t23 do harness. Este bloco chamava "Seção 10" a documentacao/gates finais e
+--             o commit;, mas o numero ja estava tomado pela reescrita dos relatorios da Task 5:
+--             a Task 6 anexou o que falta como Seção 11, sem criar uma segunda "Seção 10".
+-- O commit; desta migration foi escrito pela Task 6, como ultima linha da Seção 11. Enquanto ele
+-- nao existia, o arquivo nao era aplicavel em isolamento: as Seções 5 a 8.5 ja trocaram as
+-- policies por team_id, entao aplicar e sair da sessao sem commit; fazia o rollback desfazer
+-- tudo (comportamento esperado ate a Task 6).
 -- As Secoes 1 a 4 sao idempotentes (if not exists / create or replace); os
 -- add constraint e drop constraint da Seção 6.5 NAO sao: a aplicacao e de uso unico.
 -- ===========================================================================
@@ -5083,3 +5088,342 @@ as $$
     coalesce(p_niche, ''), coalesce(p_city, ''), coalesce(p_status, ''), coalesce(p_service, '')
   )::text);
 $$;
+
+-- ===========================================================================
+-- Seção 11 — Duplicidade dentro da equipe
+-- ===========================================================================
+-- A fronteira de acesso passou a ser a equipe (Seções 5 a 8.5), entao "numero repetido" deixou
+-- de ser um incomodo individual: dois membros podem cadastrar o mesmo estabelecimento sem
+-- desconfiar, e a UI de autoria mostraria duas fichas para o mesmo cliente. A spec fecha isso por
+-- tres caminhos, e os tres estao nesta secao:
+--   (a) chave canonica de cada identificador, como coluna gerada (11.1 e 11.2);
+--   (b) indices unicos por equipe, precedidos da auditoria dos dados ja gravados (11.3);
+--   (c) um trigger BEFORE que devolve a mensagem legivel -- quem cadastrou e como se chama o
+--       registro em conflito -- porque o erro do indice traz o nome do indice e a chave crua,
+--       e nao ha como transformar isso em frase na Task 7 (11.4).
+-- O 11.5 so le: e a mesma consulta do trigger, exposta para a UI avisar durante a digitacao.
+-- O `commit;` desta migration e a ultima linha do arquivo: as Secoes 1 a 11 formam uma unica
+-- transacao (ver o preambulo no topo do arquivo e o mapa de continuacao antes da Seção 9).
+
+-- 11.1 Normalizacao de e-mail e Instagram no mesmo padrao de canonical_phone (0003:6-27):
+-- language sql + immutable + security invoker + search_path vazia. As tres propriedades sao
+-- obrigatorias juntas porque as funcoes viram expressao de coluna gerada, e o PostgreSQL recusa
+-- funcao nao-immutable la. canonical_phone (0003) e o antecedente com as mesmas propriedades.
+-- Diferenca deliberada de comportamento: canonical_phone devolve os digitos crus quando nao
+-- reconhece o formato brasileiro, e canonical_instagram devolve null. Uma chave de unicidade nao
+-- pode ser preenchida por lixo -- um handle invalido cru colidiria com outro texto igual e
+-- travaria o cadastro de leads reais. E-mail aceita qualquer texto nao vazio: o formato ja e
+-- validado no formulario, e aqui o que importa e que '  Ber@Exemplo.com ' e 'ber@exemplo.com'
+-- sejam a mesma chave.
+create or replace function public.canonical_email(raw_email text)
+returns text
+language sql
+immutable
+security invoker
+set search_path = ''
+as $$
+  select case
+    when raw_email is null or pg_catalog.btrim(raw_email) = '' then null
+    else pg_catalog.lower(pg_catalog.btrim(raw_email))
+  end;
+$$;
+
+create or replace function public.canonical_instagram(raw_handle text)
+returns text
+language sql
+immutable
+security invoker
+set search_path = ''
+as $$
+  with trimmed as (
+    select pg_catalog.lower(pg_catalog.btrim(pg_catalog.coalesce(raw_handle, ''))) as value
+  ),
+  stripped as (
+    select pg_catalog.regexp_replace(
+      pg_catalog.regexp_replace(value, '^https?://(www\.)?instagram\.com/', '', 'i'),
+      '/.*$', '', 'g'
+    ) as value
+    from trimmed
+  ),
+  nulled as (
+    select pg_catalog.ltrim(pg_catalog.btrim(value), '@') as value from stripped
+  )
+  select case
+    when value = '' or value = 'direct' then null
+    when value ~ '^[a-z0-9._]{1,30}$' then value
+    else null
+  end
+  from nulled
+$$;
+
+revoke all on function public.canonical_email(text) from public;
+revoke all on function public.canonical_instagram(text) from public;
+grant execute on function public.canonical_email(text) to authenticated;
+grant execute on function public.canonical_instagram(text) to authenticated;
+
+-- 11.2 Guard de volatidade, ANTES das colunas geradas. Se alguma das tres funcoes deixar de ser
+-- immutable, o ALTER TABLE abaixo falha com "cannot use function ... in a generated column" sem
+-- dizer qual delas, e o erro vem depois de um rewrite de tabela. Este bloco nomeia a funcao e
+-- para a migration cedo, com mensagem em pt-BR.
+do $$
+declare
+  v_proname text;
+begin
+  select p.proname into v_proname
+  from pg_catalog.pg_proc as p
+    join pg_catalog.pg_namespace as n on n.oid = p.pronamespace
+  where n.nspname = 'public'
+    and p.proname in ('canonical_email', 'canonical_instagram', 'canonical_phone')
+    and p.provolatile <> 'i';
+  if found then
+    raise exception 'Funcao de normalizacao "%" nao e immutable; coluna gerada nao pode usá-la.', v_proname
+      using errcode = 'P0001';
+  end if;
+end $$;
+
+-- 11.2.1 Colunas geradas, espelhando o padrao de 0003:32-38 (phone_canonical,
+-- whatsapp_canonical, cnpj_digits). O rewrite da tabela inteira e aceito de proposito: e a
+-- unica migration que cria as chaves, e o custo de regravar `leads` uma vez e menor do que o de
+-- manter uma tabela paralela de hashes.
+alter table public.leads
+  add column if not exists email_canonical text
+    generated always as (public.canonical_email(email)) stored,
+  add column if not exists instagram_canonical text
+    generated always as (public.canonical_instagram(instagram)) stored;
+
+-- 11.3 Unicidade por equipe. Antes de criar qualquer indice unico, audita os dados que a Seção 6
+-- acabou de fundir: dois irmaos que cadastraram o mesmo CNPJ (ou o mesmo telefone) em suas
+-- equipes pessoais chegam com as duas linhas na MESMA equipe, e um create unique index que
+-- estoura 23505 no meio da transacao aborta as Seções 5 a 11 inteiras sem dizer quais linhas
+-- reconciliar. A auditoria devolve equipe, chave e a query para listar os ids.
+-- Cada tupla da lista abaixo espelha EXATAMENTE a definicao do indice criado logo depois: se a
+-- expressao divergir, a auditoria passa e o create unique index falha mesmo assim -- que e
+-- exatamente o custo que este bloco existe para evitar, entao ele nao e redundante com o indice.
+-- As cinco tuplas sao literais deste arquivo; nenhuma vem de entrada de usuario, entao o format
+-- aqui nao e vetor de injecao.
+do $$
+declare
+  v_spec record;
+  v_conflicts bigint;
+begin
+  for v_spec in
+    select * from (values
+      ('leads', 'phone_canonical', 'phone_canonical is not null'),
+      ('leads', 'email_canonical', 'email_canonical is not null'),
+      ('leads', 'instagram_canonical', 'instagram_canonical is not null'),
+      ('clients', 'cnpj_digits', 'cnpj_digits is not null'),
+      ('expense_categories', 'lower(pg_catalog.btrim(name))', 'true')
+    ) as s(tbl, expr, pred)
+  loop
+    execute format(
+      'select count(*) from (select team_id, %1$s as k from public.%2$s where %3$s '
+      || 'group by team_id, %1$s having count(*) > 1) d',
+      v_spec.expr, v_spec.tbl, v_spec.pred
+    ) into v_conflicts;
+    if v_conflicts > 0 then
+      raise exception
+        '% conflito(s) de duplicidade por equipe em public.%. Resolver antes de aplicar 0011 com: '
+        || 'select team_id, % as chave, count(*), array_agg(id) from public.% where % '
+        || 'group by 1, 2 having count(*) > 1;',
+        v_conflicts, v_spec.tbl, v_spec.expr, v_spec.tbl, v_spec.pred
+        using errcode = 'P0001';
+    end if;
+  end loop;
+end $$;
+
+-- Os tres indices de leads sao condicionais: NULL nunca colide, entao lead sem telefone
+-- fica livre. phone_canonical entra sozinho -- phone e whatsapp da MESMA linha com o mesmo numero
+-- nao sao duplicidade, e o par (phone_canonical, whatsapp_canonical) como chave impediria o
+-- cadastro normal. A cruza entre os dois campos (numero X no phone de um lead e no whatsapp de
+-- outro) e bloqueada pelo trigger de 11.4, que e a linha de defesa primaria; o indice de whatsapp
+-- abaixo e so de consulta, por isso nao e unico.
+create unique index if not exists leads_team_phone_key
+  on public.leads (team_id, phone_canonical) where phone_canonical is not null;
+create unique index if not exists leads_team_email_key
+  on public.leads (team_id, email_canonical) where email_canonical is not null;
+create unique index if not exists leads_team_instagram_key
+  on public.leads (team_id, instagram_canonical) where instagram_canonical is not null;
+create index if not exists leads_team_whatsapp_idx on public.leads (team_id, whatsapp_canonical);
+
+-- Cliente e categoria de gasto passam a ser unicos por equipe, nao por autor: o mesmo CNPJ
+-- e a mesma categoria cadastrados por dois irmaos sao o bug que a equipe cria.
+-- Os dois indices antigos ficam onde estao -- clients_owner_cnpj_idx (0006:78) e
+-- expense_categories_owner_name_key (0009:14) sao mais FRACOS (escopo por autor dentro de uma
+-- equipe), entao nao conflitam com os novos; e os ON CONFLICT dos testes da WP3 dependem deles.
+-- Nao dropar.
+-- Nuance de expressao, de proposito e nao descuido: o indice de consulta da Seção 8.5
+-- (expense_categories_team_active_idx, 0011:1218) indexa lower(name) sem btrim, e o legado de
+-- 0009:14 tambem; o unico desta secao usa lower(btrim(name)). O de consulta atende um filtro
+-- parcial e nao precisa de forma alguma coincidir com a chave; a chave de identidade nao pode ser
+-- derrotada por espaco em branco ('  hospedagem ' e 'hospedagem' viram a mesma categoria, que e
+-- o que create_expense_category ja grava ao aplicar btrim no insert). A diferenca e o motivo de a
+-- auditoria de 11.3 rodar lower(btrim(name)) e nao lower(name).
+create unique index if not exists clients_team_cnpj_idx
+  on public.clients (team_id, cnpj_digits) where cnpj_digits is not null;
+create unique index if not exists expense_categories_team_name_key
+  on public.expense_categories (team_id, lower(pg_catalog.btrim(name)));
+
+-- 11.3.1 Rotulo de exibicao do autor, restrito a membros da mesma equipe. Existe porque o trigger e
+-- security invoker e profiles tem apenas a policy profiles_select_own (0001:20-24): um join direto
+-- em profiles dentro do trigger devolve null para o autor que e outra pessoa, e a mensagem sairia
+-- sempre com o rotulo de autor desconhecido. Nao se abre a leitura de profiles para a equipe (a
+-- spec decide que profiles continua pessoal): esta funcao definer devolve SOMENTE o rotulo, nada
+-- de e-mail completo e nada de linha de quem nao comparte a equipe com auth.uid().
+-- Onde o e-mail nasce: profiles (0001:4-10) NAO tem coluna de e-mail -- o endereco mora em
+-- auth.users. E de la que list_team_snapshot (0011:277 e 0011:285-286) e o backfill da Seção 6
+-- (0011:632-642) ja leem, entao o padrao se repete aqui: auth.users fornece o endereco, profiles
+-- fornece o nome, e a clausula exists so deixa passar quem esta na equipe do chamador.
+create or replace function public.team_author_label(p_user_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select pg_catalog.coalesce(
+    pg_catalog.nullif(pg_catalog.btrim(pf.full_name), ''),
+    pg_catalog.split_part(pg_catalog.lower(u.email), '@', 1)
+  )
+  from auth.users as u
+  left join public.profiles as pf on pf.id = u.id
+  where u.id = p_user_id
+    and exists (
+      select 1
+      from public.team_members as mine
+      join public.team_members as theirs on theirs.team_id = mine.team_id
+      where mine.user_id = auth.uid()
+        and theirs.user_id = u.id
+    )
+$$;
+
+revoke all on function public.team_author_label(uuid) from public, anon;
+grant execute on function public.team_author_label(uuid) to authenticated;
+
+-- 11.4 Trigger de bloqueio. Nao filtra por autor -- o irmao precisa ser avisado do lead que o
+-- usuario ja cadastrou -- entao o filtro de escopo e a equipe da propria linha, e a projeção do
+-- `for` expoe other_id/other_name/other_author: o `raise` consome os dois ultimos, e o id fica no
+-- record para diagnosticar a linha em conflito sem reconsultar a tabela. O nome do autor vem de
+-- public.team_author_label, nunca de um join em profiles.
+-- security invoker e obrigatorio, mas e preciso dizer o que ele faz de verdade: dentro de um RPC
+-- security definer o trigger passa a ler leads com os privilegios do dono da funcao, e RLS nao se
+-- aplica ao dono da tabela. Por isso a clausula de equipe aqui e obrigatoria e nao redundante: e
+-- ela que impede a mensagem de denunciar um lead de outra equipe. No caminho de insert/update
+-- direto do usuario, quem limita a leitura e a policy leads_team_select da Seção 7.2 -- e um
+-- security definer aqui leria leads de outras equipes pelo caminho do RPC, o que e justamente o
+-- vazamento que a spec nao quer.
+-- O ordinal `10` vem depois de leads_00_stamp_team e leads_01_guard_team porque, entre triggers
+-- row-level do mesmo momento, o PostgreSQL dispara em ordem alfabetica de nome: o carimbo de
+-- equipe ja encontrou valor em new.team_id quando este bloco roda.
+create or replace function public.block_lead_duplicate()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  v_found record;
+begin
+  for v_found in
+    select cand.field, other.id as other_id, other.name as other_name,
+           other.author as other_author
+    from (
+      values
+        ('phone', new.phone_canonical),
+        ('email', new.email_canonical),
+        ('instagram', new.instagram_canonical)
+    ) as cand(field, value)
+    cross join lateral (
+      select l.id, l.name, public.team_author_label(l.owner_id) as author
+      from public.leads as l
+      where cand.value is not null
+        and l.team_id = new.team_id
+        and l.id is distinct from new.id
+        and (
+          (cand.field = 'phone'
+             and (l.phone_canonical = cand.value or l.whatsapp_canonical = cand.value))
+          or (cand.field = 'email' and l.email_canonical = cand.value)
+          or (cand.field = 'instagram' and l.instagram_canonical = cand.value)
+        )
+      order by l.created_at
+      limit 1
+    ) as other
+  loop
+    raise exception 'Lead duplicado na equipe: % já cadastrado como "%" por %.',
+      v_found.field, v_found.other_name,
+      coalesce(nullif(pg_catalog.btrim(v_found.other_author), ''), '(desconhecido)')
+      using errcode = '23505';
+  end loop;
+  return new;
+end;
+$$;
+
+-- Mesmo padrao de stamp_team_columns/guard_team_immutable (0011:1167-1170): revogar de public e
+-- anon e reforcar o grant para authenticated. Funcao de trigger nao abre superficie de chamada
+-- (o PL/pgSQL recusa chamada fora do dispatch), entao o grant existe so para garantir que o
+-- disparo funcione independentemente de o executor checar EXECUTE no dispatch.
+revoke all on function public.block_lead_duplicate() from public, anon;
+grant execute on function public.block_lead_duplicate() to authenticated;
+
+drop trigger if exists leads_10_block_duplicate on public.leads;
+create trigger leads_10_block_duplicate
+  before insert or update on public.leads
+  for each row execute function public.block_lead_duplicate();
+
+-- 11.5 Consulta de conflito para a UI, que avisa durante a digitacao e nao pode depender de um
+-- erro estourado. security invoker: a RLS de equipe ja limita o resultado, e nao ha motivo para
+-- expor autor de outra equipe. Um so RPC para os tres campos, para o formulario fazer uma
+-- chamada por debounce. A saida bate com o tipo LeadConflict de src/types/team.ts:55-62.
+-- Diferenca deliberada em relacao ao trigger: o RPC nao recebe o id do lead em edicao, porque o
+-- formulario chama uma unica vez com tres campos e o `l.id is distinct from new.id` do trigger nao
+-- tem equivalente sem um quarto parametro. Quem consome descarta o proprio lead_id na Task 11 --
+-- assim editar o proprio telefone continua permitido, exatamente como o trigger permite.
+create or replace function public.find_lead_conflict(
+  p_phone text, p_email text, p_instagram text
+)
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = ''
+as $$
+  select pg_catalog.coalesce(
+    pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+      'field', c.field,
+      'lead_id', l.id,
+      'lead_name', l.name,
+      'status', l.status,
+      'owner_id', l.owner_id,
+      'owner_name', public.team_author_label(l.owner_id)
+    )),
+    '[]'::jsonb
+  )
+  from (
+    values
+      ('phone', public.canonical_phone(p_phone)),
+      ('email', public.canonical_email(p_email)),
+      ('instagram', public.canonical_instagram(p_instagram))
+  ) as c(field, value)
+  join public.leads as l
+    on (
+      c.value is not null
+      and l.id is not null
+      and (
+        (c.field = 'phone' and (l.phone_canonical = c.value or l.whatsapp_canonical = c.value))
+        or (c.field = 'email' and l.email_canonical = c.value)
+        or (c.field = 'instagram' and l.instagram_canonical = c.value)
+      )
+    )
+  where l.team_id = public.current_user_team_id()
+$$;
+
+revoke all on function public.find_lead_conflict(text, text, text) from public, anon;
+grant execute on function public.find_lead_conflict(text, text, text) to authenticated;
+
+-- ===========================================================================
+-- Fim da Seção 11 e fim da migration 0011.
+-- Nada acima persiste sem esta linha: o arquivo abre `begin;` antes da Seção 1, e um rollback
+-- involuntario no SQL Editor desfaz as Secoes 1 a 11 inteiras. Rodar a migration e o harness
+-- (supabase/tests/etapa3_teams.sql, que termina em `rollback;`) na MESMA sessao descarta a
+-- migration -- sao duas execucoes, duas sessoes.
+-- ===========================================================================
+commit;

@@ -12,10 +12,12 @@
 -- `auth.uid() = owner_id` legado (a garantia de que o autor e da equipe da linha). Os
 -- unicos estados alcancaveis desta bateria sao entao (1) 0011 NAO aplicada -- os casos que citam
 -- team_id abortam com "column team_id does not exist" e inutilizam o resto da sessao -- e
--- (2) 0011 aplicada ate a Seção 8.5, sem as Secoes 9 e 10 -- t3, t4b, t7, t8, t9, t11 e t13 devem
+-- (2) 0011 aplicada ate a Seção 8.5, sem as Secoes 9, 10 e 11 -- t3, t4b, t7, t8, t9, t11 e t13 devem
 -- passar; t10, t12 e t14..t18 continuam vermelhos porque as RPCs de negocio filtram por owner_id
--- e os joins de relatorio por autor ate a Seção 9/10 deste mesmo arquivo. Com as Secoes 9 e 10
--- aplicadas, os 22 blocos (t1..t18, incl. t4b/t6b/t6c/t6d) passam a ser a expectativa estatica.
+-- e os joins de relatorio por autor ate a Seção 9/10 deste mesmo arquivo, e t19..t23 continuam
+-- vermelhos porque as colunas geradas de e-mail/Instagram, os indices unicos por equipe, o trigger
+-- de bloqueio e o RPC de pre-checagem nascem na Seção 11. Com as Secoes 9, 10 e 11 aplicadas, os
+-- 27 blocos (t1..t23, incl. t4b/t6b/t6c/t6d) passam a ser a expectativa estatica.
 -- Os verbos acima sao expectativa estatica, nao resultado medido: nada deste arquivo foi executado
 -- aqui, e a Regra de leitura abaixo diz o que limita a leitura de qualquer resultado.
 --
@@ -745,11 +747,12 @@ end $$;
 reset role;
 rollback to savepoint t12;
 
--- Casos 19 a 23 (renomear equipe, guards de duplicidade na UI e o resto da bateria)
--- sao anexados na Task 6. A numeracao comeca no 14 porque o 13 deste arquivo ja esta
--- ocupado pelo caso de fechamento do C1 acima: os blocos da Task 5 e da Task 6 do plano, que
--- estao escritos como 13-17 e 18-22, entram aqui como t14..t18 e t19..t23 (renumere tambem os
--- cabecalhos "-- Caso N" e as mensagens "Caso N falhou" ao colar).
+-- Nota de numeracao (Tasks 5 e 6): os blocos que o plano escreve como casos 13-17 e 18-22 entram
+-- aqui como t14..t18 e t19..t23, porque o 13 deste arquivo ja estava ocupado pelo caso de
+-- fechamento do C1 acima. Os cabecalhos "-- Caso N" e as mensagens "Caso N falhou" seguem essa
+-- numeracao. Os cinco casos da Task 6 (normalizacao de identificadores e bloqueio de duplicidade
+-- por equipe) vao no fim do arquivo, depois de t18, na mesma ordem das Secoes do 0011: a unica
+-- guarda de renomear equipe pedida ao WP4 vive na UI (Task 8), nao aqui.
 
 -- Caso 14: membro 2 edita cliente do membro 1 (update_client é definer e filtrava por owner)
 savepoint t14;
@@ -926,6 +929,200 @@ begin
 end $$;
 reset role;
 rollback to savepoint t18;
+
+-- ---------------------------------------------------------------------------
+-- Casos 19 a 23 (Task 6, Seção 11 do 0011): normalizacao de identificadores e
+-- bloqueio de duplicidade DENTRO da equipe. dependem das colunas geradas
+-- leads.email_canonical / leads.instagram_canonical, do trigger
+-- leads_10_block_duplicate, do rotulo public.team_author_label e do RPC
+-- public.find_lead_conflict -- todos da Seção 11. Sem a Seção 11 aplicada, cada um
+-- dos cinco aborta em RED: 19 e 23 porque o insert duplicado e aceito, 20 porque a
+-- coluna gerada nao existe, 21 e 22 porque o RPC/o indice de equipe faltam.
+-- ---------------------------------------------------------------------------
+
+-- Caso 19: membro 2 cadastra o mesmo telefone (com formatacao diferente) do membro 1
+savepoint t19;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone) values ('Barbearia Norte', '5521988880000');
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  begin
+    insert into public.leads (name, phone) values ('Barbearia Norte Nova', '+55 (21) 98888-0000');
+    raise exception 'Caso 19 falhou: duplicidade de telefone nao foi bloqueada';
+  exception when unique_violation then
+    -- O handler exige 23505 COM a frase do trigger: o indice unico de 11.3 tambem devolve 23505,
+    -- mas com o nome do indice e a chave crua. Um bloqueio vindo do indice (trigger desligado ou
+    -- fora de ordem) e regressao, nao passagem -- por isso o like no sqlerrm e a assercao real.
+    if sqlerrm not like 'Lead duplicado na equipe: phone%' then
+      raise exception 'Caso 19 falhou: mensagem de conflito inesperada "%"', sqlerrm;
+    end if;
+  end;
+end $$;
+reset role;
+rollback to savepoint t19;
+
+-- Caso 20: mesmo telefone em EQUIPES diferentes continua permitido (isolamento nao virou global)
+savepoint t20;
+-- Fixture da equipe C gravado como dono da mesa, antes da troca de role (mesmo padrao do t4b):
+-- a Seção 3 so da SELECT de team_members a authenticated, entao sem isso nao ha como montar uma
+-- terceira equipe sem passar por create_own_team.
+insert into public.teams (id, name, founder_user_id)
+values ('c0000000-0000-4000-8000-000000000010', 'Equipe C', 'b0000000-0000-4000-8000-000000000001');
+insert into public.team_members (team_id, user_id, role)
+values ('c0000000-0000-4000-8000-000000000010', 'b0000000-0000-4000-8000-000000000001', 'admin');
+set local role authenticated;
+-- Contraparte na equipe A: o rollback to savepoint t19 desfez o telefone identico daquele caso,
+-- entao sem esta linha o caso seria vacuo (a equipe C nao teria com quem colidir) e passaria ate
+-- com um indice unico global. O canonical igual so prova algo se as duas linhas coexistirem.
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+begin
+  perform public.create_own_team('Ber Studio');
+  insert into public.leads (name, phone) values ('Barbearia Norte', '5521988880000');
+end $$;
+select set_config('request.jwt.claim.sub', 'b0000000-0000-4000-8000-000000000001', true);
+do $$
+begin
+  -- O insert nao pode levantar nada: se a unicidade virou global, ele estoura aqui.
+  insert into public.leads (name, phone) values ('Outra Barbearia Norte', '+55 21 98888-0000');
+  -- Vista do membro C, vale o que a RLS dele mostra: exatamente a linha da equipe C.
+  if (select count(*) from public.leads) <> 1 then
+    raise exception 'Caso 20 falhou: a equipe C ve % leads em vez de 1',
+      (select count(*) from public.leads);
+  end if;
+end $$;
+reset role;
+-- Leitura como dono da mesa (sem RLS) para conferir os dois lados da fronteira.
+do $$
+begin
+  if (select count(*) from public.leads where phone_canonical = '5521988880000') <> 2 then
+    raise exception 'Caso 20 falhou: o mesmo telefone nao coexistiu em duas equipes (% linhas)',
+      (select count(*) from public.leads where phone_canonical = '5521988880000');
+  end if;
+  if (select count(distinct team_id) from public.leads
+        where phone_canonical = '5521988880000') <> 2 then
+    raise exception 'Caso 20 falhou: as duas linhas do mesmo telefone cairam na mesma equipe';
+  end if;
+end $$;
+rollback to savepoint t20;
+
+-- Caso 21: canonical_instagram normaliza @, URL e maiusculas; find_lead_conflict enxerga
+savepoint t21;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_found jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  insert into public.leads (name, instagram) values ('Studio Pilates', 'https://instagram.com/StudioPilates/');
+  if (select instagram_canonical from public.leads
+      where name = 'Studio Pilates') is distinct from 'studiopilates' then
+    raise exception 'Caso 21 falhou: canonical_instagram nao normalizou a URL';
+  end if;
+  v_found := public.find_lead_conflict(null, null, '@studiopilates');
+  if jsonb_array_length(v_found) <> 1 then
+    raise exception 'Caso 21 falhou: find_lead_conflict nao encontrou o handle (got %)', v_found;
+  end if;
+  if v_found -> 0 ->> 'field' <> 'instagram' then
+    raise exception 'Caso 21 falhou: campo reportado errado';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t21;
+
+-- Caso 22: CNPJ e categoria de gasto agora colidem por equipe
+savepoint t22;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_invite jsonb; v_cnpj text := '12345678000199';
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  -- create_client cria cliente + contrato inicial: alem de nome e CNPJ, exige service,
+  -- total_value e contracted_at (as duas checagens em 0011:1508-1514), senao aborta com 22023
+  -- antes de chegar na guarda de CNPJ. creation_key muda a cada chamada porque ela e a chave de
+  -- idempotencia do RPC: repetir a chave devolveria already_existed sem olhar o CNPJ, e o caso
+  -- nao testaria nada.
+  perform public.create_client(jsonb_build_object(
+    'creation_key', gen_random_uuid(), 'name', 'Cliente A', 'cnpj', v_cnpj,
+    'service', 'Hospedagem do site', 'total_value', '60.00',
+    'contracted_at', to_char(current_date, 'YYYY-MM-DD')
+  ));
+  perform public.create_expense_category('Hospedagem');
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  -- O segundo cadastro deve falhar (23505 do indice de equipe, ou a guarda equivalente do RPC,
+  -- que devolve CLIENT_CNPJ_DUPLICATE com o nome do cliente antes do insert -- 0011:1531-1537).
+  -- O erro e engolido de proposito: a assercao abaixo e que prova a ausencia da linha, e nao o
+  -- sqlerrm. Levantar o "Caso 22 falhou" aqui dentro seria capturado pelo proprio handler.
+  begin
+    perform public.create_client(jsonb_build_object(
+      'creation_key', gen_random_uuid(), 'name', 'Cliente A duplicado', 'cnpj', v_cnpj,
+      'service', 'Hospedagem do site', 'total_value', '60.00',
+      'contracted_at', to_char(current_date, 'YYYY-MM-DD')
+    ));
+  exception when others then null;
+  end;
+  if (select count(*) from public.clients where cnpj_digits = v_cnpj) <> 1 then
+    raise exception 'Caso 22 falhou: CNPJ repetido na equipe criou % clientes',
+      (select count(*) from public.clients where cnpj_digits = v_cnpj);
+  end if;
+  begin
+    perform public.create_expense_category('  hospedagem ');
+  exception when others then null;
+  end;
+  if (select count(*) from public.expense_categories
+        where lower(btrim(name)) = 'hospedagem') <> 1 then
+    raise exception 'Caso 22 falhou: categoria repetida na equipe foi aceita';
+  end if;
+end $$;
+reset role;
+rollback to savepoint t22;
+
+-- Caso 23: editar o proprio lead nao gera falso positivo (spec 11.1)
+savepoint t23;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
+do $$
+declare v_lead uuid; v_invite jsonb;
+begin
+  perform public.create_own_team('Ber Studio');
+  v_invite := public.create_team_invite('membro2@test.ber');
+  insert into public.leads (name, phone, email)
+    values ('Barbearia Norte', '5521988880000', 'ber@exemplo.com')
+    returning id into v_lead;
+  -- Os canonicos continuam os mesmos: sem `l.id is distinct from new.id` no trigger,
+  -- o proprio update se denuncia e a edicao e abortada.
+  update public.leads set name = 'Barbearia Norte Ltda' where id = v_lead;
+  if (select name from public.leads where id = v_lead) <> 'Barbearia Norte Ltda' then
+    raise exception 'Caso 23 falhou: edicao do proprio lead foi bloqueada';
+  end if;
+  -- A guarda e por linha, nao por autor: outro membro tambem edita o mesmo registro
+  -- sem se denunciar (e nao por isso o conflito deixa de existir para uma outra linha).
+  perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
+  perform public.accept_team_invite(v_invite ->> 'token');
+  update public.leads set name = 'Barbearia Norte Ltda ME' where id = v_lead;
+  if (select name from public.leads where id = v_lead) <> 'Barbearia Norte Ltda ME' then
+    raise exception 'Caso 23 falhou: membro 2 nao conseguiu editar o lead do membro 1';
+  end if;
+  begin
+    insert into public.leads (name, phone) values ('Clone', '5521988880000');
+    raise exception 'Caso 23 falhou: a guarda por linha abriu espaco para duplicidade real';
+  exception when unique_violation then
+    if sqlerrm not like 'Lead duplicado na equipe: phone%' then
+      raise exception 'Caso 23 falhou: mensagem de conflito inesperada "%"', sqlerrm;
+    end if;
+  end;
+end $$;
+reset role;
+rollback to savepoint t23;
 
 reset role;
 rollback;
