@@ -24,6 +24,8 @@ vi.mock('../lib/db', async (importOriginal) => {
   return { ...actual, requireSupabase: vi.fn(() => ({ rpc: db.rpc })) }
 })
 
+const HOUR = 3_600_000
+
 const team: Team = {
   id: 'team-1', name: 'Ber Studio', founder_user_id: 'u1',
   created_at: '2026-11-20T12:00:00Z', updated_at: '2026-11-20T12:00:00Z',
@@ -41,12 +43,12 @@ function contextValue(overrides: Partial<TeamContextValue> = {}): TeamContextVal
       {
         id: 'i1', email: 'amigo@ber.dev', role: 'admin', status: 'pending',
         created_at: '2026-11-20T12:00:00Z', accepted_at: null, invited_by_name: 'Bernardo',
-        expires_at: '2026-12-20T12:00:00Z',
+        expires_at: new Date(Date.now() + 30 * 24 * HOUR).toISOString(),
       },
       {
         id: 'i2', email: 'velho@ber.dev', role: 'admin', status: 'pending',
         created_at: '2026-11-01T12:00:00Z', accepted_at: null, invited_by_name: 'Bernardo',
-        expires_at: '2026-11-08T12:00:00Z',
+        expires_at: new Date(Date.now() - 24 * HOUR).toISOString(),
       },
     ],
     loading: false,
@@ -92,6 +94,18 @@ describe('TeamPage', () => {
     expect(screen.getByRole('button', { name: 'Criar equipe' }).hasAttribute('disabled')).toBe(true)
   })
 
+  it('mostra o esqueleto enquanto a equipe nova carrega', () => {
+    const { container } = renderPage(contextValue({ team: null, snapshot: null, members: [], invites: [], loading: true }))
+    expect(container.querySelector('.animate-pulse')).toBeTruthy()
+    expect(screen.queryByLabelText('Nome da equipe')).toBeNull()
+  })
+
+  it('mantém a equipe na tela enquanto o refresh recarrega', () => {
+    const { container } = renderPage(contextValue({ loading: true }))
+    expect(container.querySelector('.animate-pulse')).toBeNull()
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+  })
+
   it('cria a equipe com o nome digitado e recarrega o snapshot', async () => {
     const value = contextValue({ team: null, snapshot: null, members: [], invites: [] })
     vi.mocked(createOwnTeam).mockResolvedValue('team-1')
@@ -113,12 +127,20 @@ describe('TeamPage', () => {
     expect(screen.getByText(/Pendente · expira em/)).toBeTruthy()
     expect(screen.getByText(/Expirado · expira em/)).toBeTruthy()
     expect(screen.getAllByRole('button', { name: /^Revogar convite para/ }).length).toBe(1)
+    expect(screen.getByText(/2 pessoas compartilham os mesmos cadastros/)).toBeTruthy()
+  })
+
+  it('concorda o verbo quando a equipe tem uma só pessoa', () => {
+    renderPage(contextValue({
+      members: [{ user_id: 'u1', email: 'eu@ber.dev', full_name: 'Bernardo', role: 'admin', joined_at: '2026-11-20T12:00:00Z' }],
+    }))
+    expect(screen.getByText(/1 pessoa compartilha os mesmos cadastros/)).toBeTruthy()
   })
 
   it('gera convite e apresenta o link com o token cru', async () => {
     vi.mocked(createTeamInvite).mockResolvedValue({
       invite_id: 'i3', token: 'abc123def456', email: 'amigo@ber.dev',
-      expires_at: '2026-12-07T12:00:00Z',
+      expires_at: new Date(Date.now() + 7 * 24 * HOUR).toISOString(),
     })
     renderPage(contextValue())
     fireEvent.change(screen.getByLabelText('E-mail para convidar'), { target: { value: ' amigo@ber.dev ' } })
@@ -177,7 +199,7 @@ describe('TeamPage', () => {
   it('esconde o link e o rascunho quando o convite exibido é revogado', async () => {
     vi.mocked(createTeamInvite).mockResolvedValue({
       invite_id: 'i1', token: 'abc123def456', email: 'amigo@ber.dev',
-      expires_at: '2026-12-07T12:00:00Z',
+      expires_at: new Date(Date.now() + 7 * 24 * HOUR).toISOString(),
     })
     vi.mocked(revokeTeamInvite).mockResolvedValue(undefined)
     renderPage(contextValue())
@@ -242,6 +264,7 @@ describe('TeamPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Criar equipe' }))
     })
     await waitFor(() => expect(toast).toHaveBeenCalledWith('Esta conta já pertence a uma equipe.', 'error'))
-    expect(toast.mock.calls.some((call) => String(call[0]).includes('23505'))).toBe(false)
+    // A frase do banco é o produto; engolir e.message e jogar o fallback genérico é o regresso que esta linha pega.
+    expect(toast).not.toHaveBeenCalledWith('Não foi possível criar a equipe.', 'error')
   })
 })

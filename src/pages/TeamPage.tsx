@@ -176,7 +176,7 @@ export function TeamPage() {
       <div>
         <h1 className="font-display text-xl font-bold text-ink">Equipe</h1>
         <p className="mt-1 text-sm text-muted">
-          {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'} compartilham os mesmos cadastros.
+          {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'} {members.length === 1 ? 'compartilha' : 'compartilham'} os mesmos cadastros.
         </p>
       </div>
 
