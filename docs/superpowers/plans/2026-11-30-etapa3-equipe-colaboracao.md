@@ -7403,6 +7403,15 @@ exibir. Os demais consumidores (páginas) usam o contexto normalmente.
 autoria. A tabela já tem 6 colunas e o Kanban é um grid compacto de cards; adicionar autor ali é mudança de
 layout sem pedido. A ficha do projeto cobre o caso de uso ("quem abriu este projeto?").
 
+**Doutrina de teste (regra da suíte, não sugestão):** as três regras abaixo vêm das correções I-1/I-2/M-2/N-1
+da Task 13, medidas com mutantes. Testes que não as cumprem são devolvidos na revisão.
+1. **Vincule o valor ao rótulo.** `rotulo.parentElement?.querySelector('dd')?.textContent` — nunca
+   `screen.getByText('Bernardo')` solto: com um `<dt>`/`<dd>` trocados o texto solto continua verde.
+2. **Pareie, não conte.** Com mais de uma linha, asserção o par `{nome, autor}` de cada linha com `toEqual`.
+   `getAllByText(...).length === N` sobrevive à permutação `projects[(i + 1) % n].owner_id`.
+3. **Pine o ramo do `'—'`.** `updated_by: null` (linha anterior à migration 0011) precisa de um caso próprio,
+   afirmado, não dependente de colisão de texto.
+
 **Files:**
 - Modify: `src/types/project.ts:10-34` (interface `Project` ganha `team_id?`/`updated_by?`; `ProjectListItem`
   em `:129` e `ProjectDetail` em `:133` estendem `Project` e herdam os campos)
@@ -7415,11 +7424,12 @@ layout sem pedido. A ficha do projeto cobre o caso de uso ("quem abriu este proj
 - Modify: `src/components/clients/ClientFinancePanel.tsx` (hook no componente) e `:162` (repasse)
 - Test: `src/pages/ProjectsPage.test.tsx` (16 sites `render(<MemoryRouter><ProjectsPage /></MemoryRouter>)`
   em 70, 79, 85, 96, 105, 125, 138, 151, 158, 179, 191, 218, 256, 279, 303, 350 + 2 casos novos)
-- Test: `src/pages/ProjectDetailPage.test.tsx` (`renderPage():73-75`, `renderNavigablePage():77-85` + 2 casos)
+- Test: `src/pages/ProjectDetailPage.test.tsx` (`renderPage():73-75`, `renderNavigablePage():77-85` + 4 casos)
 - Test: `src/pages/FinancePage.test.tsx` (10 sites: 72, 80, 95, 112, 125, 138, 164, 182, 202, 216 + 1 caso)
 - Test: `src/components/clients/ClientFinancePanel.test.tsx` (`renderPanel():82-88`, `rerender` em
   `:346-350` e `:370-374` + 1 caso)
-- Test: `src/components/finance/ExpensePanel.test.tsx` (1 caso novo, sem mexer nos 17 existentes)
+- Test: `src/components/finance/ExpensePanel.test.tsx` (3 casos novos — pareamento, `members={[]}` e sem prop;
+  os 17 sites `render(<ExpensePanel …` dos 19 casos existentes ficam intactos, o prop é opcional)
 
 **Interfaces:**
 - Consumes: `useTeamContext()` → `{ members }` (Task 7); `teamMemberName` e `UNKNOWN_AUTHOR_LABEL` (Task 1),
@@ -7438,8 +7448,7 @@ Nenhuma asserção nova — é refactor de harness, e por isso roda **verde** an
 
 ```tsx
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
-import { FIRST_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
-import type { TeamMember } from '../types/team'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
 
 function renderPage(value: TeamContextValue = teamValueFixture()) {
   return render(
@@ -7450,10 +7459,10 @@ function renderPage(value: TeamContextValue = teamValueFixture()) {
 }
 ```
 
-`render(<MemoryRouter><ProjectsPage /></MemoryRouter>)` → `renderPage()` nas 16 ocorrências. O arquivo já
-mocka `useToast` (`:19-23`), então não precisa de `ToastContext.Provider`. `memberFixtures` não é importado
-aqui porque a única referência de nome vem pelo fixture; `TeamMember` só é usado se você tipar um override
-de `members` — se não usar, não importe (oxlint reclama de import não usado).
+`render(<MemoryRouter><ProjectsPage /></MemoryRouter>)` → `renderPage()` nas 16 ocorrências (15 `it(` que
+viram 17 casos por causa do `it.each` de `:299`). O arquivo já mocka `useToast` (`:19-23`), então não precisa
+de `ToastContext.Provider`. Não importe `TeamMember` aqui: nenhuma asserção desta task usa o tipo neste
+arquivo e `noUnusedLocals` quebra o build.
 
 **b) `src/pages/ProjectDetailPage.test.tsx`.** Envolver os dois helpers, mantendo os `Routes` intactos:
 
@@ -7489,6 +7498,10 @@ function renderNavigablePage(value: TeamContextValue = teamValueFixture()) {
 `renderPage()`:
 
 ```tsx
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
+import type { TeamMember } from '../types/team'
+
 function renderPage(value: TeamContextValue = teamValueFixture()) {
   return render(
     <TeamContext.Provider value={value}>
@@ -7498,12 +7511,19 @@ function renderPage(value: TeamContextValue = teamValueFixture()) {
 }
 ```
 
+`TeamMember` entra pelo mock do `ExpensePanel` (Step 5) e `SECOND_MEMBER_ID` pelo caso do repasse — aqui os
+dois são usados, então o import não é morto.
+
 **d) `src/components/clients/ClientFinancePanel.test.tsx`.** O helper `renderPanel(clientId, clientName,
 refreshToken)` (`:82-88`) ganha o provider **e** os dois blocos `rerender(...)` de `:346-350` e `:370-374`
 precisam do mesmo wrapper — um `rerender` sem provider monta o painel fora do contexto e o `useTeamContext()`
 lança:
 
 ```tsx
+import { TeamContext } from '../../components/teams/teamContext'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../../test/teamFixtures'
+import type { TeamMember } from '../../types/team'
+
 function renderPanel(clientId = 'client-1', clientName = 'Empresa A', refreshToken?: number) {
   return render(
     <TeamContext.Provider value={teamValueFixture()}>
@@ -7514,6 +7534,9 @@ function renderPanel(clientId = 'client-1', clientName = 'Empresa A', refreshTok
   )
 }
 ```
+
+Caminhos com dois níveis (`src/components/clients/`): o contexto está em `../teams/teamContext` relativo a
+`components/`, então daqui é `../../components/teams/teamContext`.
 
 ```tsx
     rerender(
@@ -7527,11 +7550,13 @@ function renderPanel(clientId = 'client-1', clientName = 'Empresa A', refreshTok
 
 (idem para o bloco de `:370-374`, com `clientId="client-2" clientName="Empresa B"`.)
 
-- [ ] **Step 2: Rodar o harness e exigir verde total**
+- [ ] **Step 2: Rodar o harness focado e exigir verde total**
 
-Run: `npm test`
-Expected: **PASS** em todos os arquivos. Esta etapa não adiciona comportamento; qualquer falha aqui é wrap
-faltando (conte a linha do erro e volte ao Step 1), não um bug de produto.
+Run: `npm test src/pages/ProjectsPage.test.tsx src/pages/ProjectDetailPage.test.tsx src/components/finance/ExpensePanel.test.tsx src/pages/FinancePage.test.tsx src/components/clients/ClientFinancePanel.test.tsx`
+Expected: **5 arquivos, 83 casos PASS** (ProjectDetailPage 23, ProjectsPage 17, ExpensePanel 19,
+ClientFinancePanel 14, FinancePage 10). Esta etapa não adiciona comportamento; qualquer falha aqui é wrap
+faltando (conte a linha do erro e volte ao Step 1), não um bug de produto. **Não rode a suíte inteira** — o
+gate completo é do controlador no fim da task, e duas suítes Vitest simultâneas deadlock nesta máquina.
 
 - [ ] **Step 3: Escrever os testes RED da lista de projetos**
 
@@ -7540,43 +7565,83 @@ Em `src/pages/ProjectsPage.test.tsx`, dentro de `describe('ProjectsPage', …)`.
 porque o ícone é `aria-hidden`):
 
 ```tsx
-  it('mostra quem cadastrou cada projeto na lista', async () => {
-    listProjects.mockResolvedValue({ projects: [{ ...project, owner_id: FIRST_MEMBER_ID }], total: 1 })
-    renderPage()
+  it('pareia projeto e autor em cada linha da lista', async () => {
+    listProjects.mockResolvedValue({
+      projects: [
+        { ...project, id: 'p1', name: 'Projeto Alfa', owner_id: FIRST_MEMBER_ID },
+        { ...project, id: 'p2', name: 'Projeto Beta', owner_id: SECOND_MEMBER_ID },
+      ],
+      total: 2,
+    })
+    const { container } = renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Lista' }))
 
-    expect(await screen.findByRole('columnheader', { name: 'Cadastrado por' })).toBeTruthy()
-    expect(screen.getByRole('cell', { name: 'Bernardo' })).toBeTruthy()
+    const cabecalho = await screen.findByRole('columnheader', { name: 'Cadastrado por' })
+    const celulasDoCabecalho = Array.from(cabecalho.parentElement?.children ?? [])
+    const indice = celulasDoCabecalho.indexOf(cabecalho)
+    const pares = Array.from(container.querySelectorAll('tbody tr')).map((tr) => {
+      const celulas = Array.from(tr.children)
+      return {
+        projeto: celulas[0]?.querySelector('a')?.textContent?.trim(),
+        autor: celulas[indice]?.textContent,
+      }
+    })
+    expect(pares).toEqual([
+      { projeto: 'Projeto Alfa', autor: 'Bernardo' },
+      { projeto: 'Projeto Beta', autor: 'irmao@ber.dev' },
+    ])
   })
 
   it('não adiciona a coluna de autoria antes de existir equipe', async () => {
+    listProjects.mockResolvedValue({ projects: [{ ...project, owner_id: FIRST_MEMBER_ID }], total: 1 })
     renderPage(teamValueFixture({ members: [] }))
     fireEvent.click(await screen.findByRole('button', { name: 'Lista' }))
     await screen.findByRole('table')
 
     expect(screen.queryByRole('columnheader', { name: 'Cadastrado por' })).toBeNull()
+    expect(screen.getAllByRole('columnheader')).toHaveLength(6)
   })
 ```
 
-Use `columnheader`/`cell` em vez de texto solto: o mesmo arquivo já tem "Site da Empresa" e "Empresa A" em
-outros nós, e a coluna nova não pode colidir.
+`columnheader`/célula em vez de texto solto: o mesmo arquivo já tem "Site da Empresa" e "Empresa A" em outros
+nós, e a coluna nova não pode colidir. Importe `SECOND_MEMBER_ID` junto de `FIRST_MEMBER_ID` na linha do
+fixture. **O índice da coluna é lido do próprio `<th>`** — assim o teste morre se a célula de autoria nascer
+na coluna errada, e o par nome↔autor morre se as linhas forem permutadas. A versão antiga (uma linha só,
+`getByRole('cell', { name: 'Bernardo' })`) passava com `members[0].user_id` fixo: o `…0201` do `FIRST_MEMBER_ID`
+é o primeiro membro, então o atalho errado não era detectável. É o mesmo defeito I-1/M-2/N-1 fechado na
+Task 13 — a forma pareada é a que sobrevive.
 
 - [ ] **Step 4: Escrever os testes RED da ficha do projeto**
 
-Em `src/pages/ProjectDetailPage.test.tsx`. O fixture `project` (`:40-44`) tem `owner_id: 'owner-1'`, então o
-caso positivo sobrescreve os dois autores:
+Em `src/pages/ProjectDetailPage.test.tsx`. O `owner_id: 'owner-1'` mora em `projectRecord` (`:34`), que o
+fixture `project` (`:42-45`) espalha; cada caso abaixo sobrescreve os dois autores. Importe
+`SECOND_MEMBER_ID` junto de `FIRST_MEMBER_ID`.
 
 ```tsx
-  it('mostra quem cadastrou e quem alterou o projeto por último', async () => {
-    getProject.mockResolvedValue({
-      ...project, owner_id: FIRST_MEMBER_ID, updated_by: SECOND_MEMBER_ID,
-    })
+  it('pareia cada rótulo de autoria com o dd da própria linha', async () => {
+    getProject.mockResolvedValue({ ...project, owner_id: SECOND_MEMBER_ID, updated_by: FIRST_MEMBER_ID })
     renderPage()
 
-    expect((await screen.findByText('Cadastrado por')).textContent).toBe('Cadastrado por')
-    expect(screen.getByText('Bernardo')).toBeTruthy()
-    expect(screen.getByText('Última alteração por')).toBeTruthy()
-    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+    const criado = await screen.findByText('Cadastrado por')
+    expect(criado.parentElement?.querySelector('dd')?.textContent).toBe('irmao@ber.dev')
+    expect(screen.getByText('Última alteração por').parentElement?.querySelector('dd')?.textContent)
+      .toBe('Bernardo')
+  })
+
+  it('marca com traço o projeto anterior à migration de equipe', async () => {
+    getProject.mockResolvedValue({ ...project, owner_id: FIRST_MEMBER_ID, updated_by: null })
+    renderPage()
+
+    await screen.findByText('Cadastrado por')
+    expect(screen.getByText('Última alteração por').parentElement?.querySelector('dd')?.textContent).toBe('—')
+  })
+
+  it('omite a alteração quando quem cadastrou é quem alterou', async () => {
+    getProject.mockResolvedValue({ ...project, owner_id: FIRST_MEMBER_ID, updated_by: FIRST_MEMBER_ID })
+    renderPage()
+
+    await screen.findByText('Cadastrado por')
+    expect(screen.queryByText('Última alteração por')).toBeNull()
   })
 
   it('não exibe autoria na ficha antes de existir equipe', async () => {
@@ -7592,8 +7657,18 @@ caso positivo sobrescreve os dois autores:
   })
 ```
 
-O segundo membro tem `full_name: null` no fixture compartilhado, então `teamMemberName` cai no e-mail
-`irmao@ber.dev` — é o caminho `match?.full_name ?? match?.email` que queremos exercitar aqui também.
+O pareamento usa `owner_id: SECOND_MEMBER_ID` **de propósito**: `FIRST_MEMBER_ID` é `members[0]`, então uma
+implementação que lesse o primeiro membro em vez do `owner_id` da linha devolveria `'Bernardo'` e o teste
+passaria falso. Colocando o criador na segunda posição, o atalho `members[0]` produz o nome errado para
+`Cadastrado por` e o caso morre. (Fix round 1, M-1 — a versão original do case não distinguia lookup de
+atalho em nenhuma das duas linhas.)
+
+Quatro casos, não dois — cada um morre com um mutante diferente:
+`<dt>`/`<dd>` invertidos, `'—'` sumindo, e a regra de silêncio do trigger (`updated_by === owner_id` = linha
+nunca editada) trocada por "sempre mostra". O segundo membro tem `full_name: null` no fixture compartilhado,
+então `teamMemberName` cai no e-mail `irmao@ber.dev` — é o caminho `match?.full_name ?? match?.email` que
+queremos exercitar aqui também. As duas asserções soltas da versão anterior (`getByText('Bernardo')` /
+`getByText('irmao@ber.dev')`) passavam com rótulo e valor invertidos; `parentElement?.querySelector('dd')` não.
 
 - [ ] **Step 5: Escrever os testes RED das despesas e do repasse**
 
@@ -7602,19 +7677,56 @@ nenhum membro resolve; o caso sobrescreve para `FIRST_MEMBER_ID`. Como o `<span>
 parágrafo da categoria, a asserção é no texto do próprio span:
 
 ```tsx
-import { FIRST_MEMBER_ID, memberFixtures } from '../../test/teamFixtures'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, memberFixtures } from '../../test/teamFixtures'
 
-  it('mostra quem cadastrou a despesa quando a equipe é informada', async () => {
-    mocks.listExpenses.mockResolvedValue([{ ...expense, owner_id: FIRST_MEMBER_ID }])
-    render(<ExpensePanel projects={[]} contracts={[]} members={memberFixtures} />)
+  it('pareia despesa e autor no painel', async () => {
+    mocks.listExpenses.mockResolvedValue([
+      { ...expense, owner_id: FIRST_MEMBER_ID },
+      {
+        ...expense, id: 'expense-2', description: 'Luz', category_id: null,
+        expense_date: '2026-11-02', owner_id: SECOND_MEMBER_ID,
+      },
+    ])
+    const { container } = render(<ExpensePanel projects={[]} contracts={[]} members={memberFixtures} />)
+    await screen.findByText('Servidor')
 
-    expect(await screen.findByText(`por ${'Bernardo'}`)).toBeTruthy()
+    const pares = Array.from(container.querySelectorAll('article')).map((cartao) => ({
+      despesa: cartao.querySelector('h3')?.textContent?.trim(),
+      linha: cartao.querySelector('p')?.textContent,
+    }))
+    expect(pares).toEqual([
+      { despesa: 'Servidor', linha: 'Hospedagem · 2026-11-01 · por Bernardo' },
+      { despesa: 'Luz', linha: 'Sem categoria · 2026-11-02 · por irmao@ber.dev' },
+    ])
+  })
+
+  it('omite o autor no painel quando a conta não tem equipe', async () => {
+    const { container } = render(<ExpensePanel projects={[]} contracts={[]} members={[]} />)
+    await screen.findByText('Servidor')
+
+    expect(container.querySelector('article p')?.textContent).toBe('Hospedagem · 2026-11-01')
+  })
+
+  it('mantém a linha da despesa intacta sem o prop members', async () => {
+    const { container } = render(<ExpensePanel projects={[]} contracts={[]} />)
+    await screen.findByText('Servidor')
+
+    expect(container.querySelector('article p')?.textContent).toBe('Hospedagem · 2026-11-01')
   })
 ```
 
-Se preferir uma única string no teste, escreva `screen.findByText('por Bernardo')` — o texto do span é
-exatamente `por ${teamMemberName(members, expense.owner_id)}`. Os 17 casos existentes chamam
-`render(<ExpensePanel …` **sem** `members` e devem continuar verdes: a autoria é opcional.
+**Não use `findByText('por Bernardo')`** — o texto normalizado do `<span>` é `· por Bernardo` (o separador
+mora dentro do próprio span), então a string exata do plano nunca casa e o teste fica vermelho para sempre.
+A asserção vai na linha completa do `<p>` do cartão, pareada com o `<h3>` do mesmo cartão: é isso que detecta
+a permutação de autores entre despesas. O fixture tem `owner_id: 'owner'` (`:14`), que nenhum membro resolve
+por isso o caso sobrescreve; os 17 sites `render(<ExpensePanel …` que restam dos 19 casos anteriores seguem
+**sem** `members` e têm de continuar verdes — o prop é opcional.
+
+**O caso `members={[]}` não é redundante com o caso sem prop.** `TeamProvider.tsx:94` publica
+`members: snapshot?.members ?? NO_MEMBERS`, então `[]` é o valor real de toda conta sem equipe — é por prop
+vazio que o painel decide ocultar a autoria, não por prop ausente. Com `members?.length` mutado para
+`members`, um array vazio é truthy e o cartão passa a renderizar `· por Autor anterior` mentindo para a
+dona da conta; só este caso pega. (Fix round 1, achado I-1 da revisão da task.)
 
 `src/pages/FinancePage.test.tsx` — o mock local (`:28`) passa a expor o prop; não dá para assertion por
 texto porque o painel é stub:
@@ -7632,7 +7744,7 @@ vi.mock('../components/finance/ExpensePanel', () => ({
 ```tsx
   it('repassa os membros da equipe para o painel de despesas', async () => {
     renderPage()
-    fireEvent.click(screen.getByRole('button', { name: 'Despesas' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Despesas' }))
 
     const panel = await screen.findByTestId('expense-panel')
     expect(JSON.parse(panel.getAttribute('data-members') ?? '[]')).toEqual([
@@ -7640,6 +7752,11 @@ vi.mock('../components/finance/ExpensePanel', () => ({
     ])
   })
 ```
+
+O clique precisa ser **aguardado**: `FinancePage.tsx:112` e `:117` retornam skeleton ou erro antes do bloco
+de navegação (`:145`), então o `getByRole` síncrono do plano não encontra o botão na primeira renderização.
+A sentinela é o próprio `role=button` de `Despesas`, não um valor em reais — acoplar a espera a
+`R$ 1.000,00` quebraria o caso se o fixture de resumo mudasse por outro motivo. (Fix round 1, M-3.)
 
 `src/components/clients/ClientFinancePanel.test.tsx` — mesmo truque no mock `:33-40` (adicione
 `members = []` ao desestruturação e o `data-members`), mais um caso:
@@ -7659,12 +7776,16 @@ vi.mock('../components/finance/ExpensePanel', () => ({
 - [ ] **Step 6: Rodar para confirmar o RED**
 
 Run: `npm test src/pages/ProjectsPage.test.tsx src/pages/ProjectDetailPage.test.tsx src/components/finance/ExpensePanel.test.tsx src/pages/FinancePage.test.tsx src/components/clients/ClientFinancePanel.test.tsx`
-Expected: **FAIL** em exatamente 7 casos novos (2 + 2 + 1 + 1 + 1). Falas esperadas:
-`Unable to find role="columnheader" and name "Cadastrado por"`,
-`Unable to find an element with the text: Cadastrado por`,
-`Unable to find an element with the text: por Bernardo`,
-`expect(received).toEqual(expected) → []` nos dois `data-members`. Se um caso positivo falhar com o mesmo
-erro do caso negativo, o harness está errado, não o componente.
+Expected: **FAIL** em exatamente **7** dos 11 casos novos — ProjectsPage 1 (pareamento), ProjectDetailPage 3
+(pareamento, traço e silêncio), ExpensePanel 1 (pareamento), FinancePage 1 e ClientFinancePanel 1 (repasse).
+Os outros **4 são guardas verdes por construção** (a coluna ausente, a ficha sem equipe e as duas linhas da
+despesa sem autoria — `members={[]}` e sem prop) e **devem** passar já aqui; se um deles falhar, o wrap do
+Step 1 está errado. Os três casos da ficha começam por `await screen.findByText('Cadastrado por')`, que é a
+ancoragem rótulo→`dd` e só resolve depois do Step 11 — por isso o silêncio conta como RED, não como guarda.
+Falas esperadas: `Unable to find role="columnheader" and name "Cadastrado por"`,
+`Unable to find an element with the text: Cadastrado por` (três vezes), e diffs de `toEqual` na lista pareada
+e nos dois `data-members` (`[]` contra os dois ids). Se um caso positivo falhar com o mesmo erro do
+caso negativo, o harness está errado, não o componente.
 
 - [ ] **Step 7: Adicionar os campos opcionais nos tipos**
 
@@ -7816,36 +7937,66 @@ pessoa, antes das datas:
                 {members.length > 0 && (
                   <>
                     <div><dt className="text-xs text-muted">Cadastrado por</dt><dd className="mt-1 text-ink">{teamMemberName(members, project.owner_id)}</dd></div>
-                    <div><dt className="text-xs text-muted">Última alteração por</dt><dd className="mt-1 text-ink">{project.updated_by ? teamMemberName(members, project.updated_by) : null}</dd></div>
+                    {/* O trigger de 0011 carimba updated_by := auth.uid() no próprio INSERT: updated_by ===
+                        owner_id não registra nenhuma edição, então a linha fica ausente. updated_by nulo é
+                        linha anterior à migration e mantém a linha com '—'. */}
+                    {project.updated_by !== project.owner_id && (
+                      <div><dt className="text-xs text-muted">Última alteração por</dt><dd className="mt-1 text-ink">{project.updated_by ? teamMemberName(members, project.updated_by) : '—'}</dd></div>
+                    )}
                   </>
                 )}
                 <div><dt className="text-xs text-muted">Início</dt><dd className="mt-1 text-ink">{formatProjectDate(project.start_date)}</dd></div>
 ```
 
-`updated_by` é condicional: `teamMemberName` devolve `UNKNOWN_AUTHOR_LABEL` para `userId` nulo, e um registro
-nunca editado não tem "última alteração" — exibir "Autor anterior" ali seria uma afirmação falsa.
+Duas regras, ambas já firmadas em `src/pages/ClientDetailPage.tsx:309-315` e `src/pages/LeadDetailPage.tsx:389-395`:
+1. **Silêncio quando criador == alterador.** `updated_by` é escrito pelo trigger no próprio insert, então
+   `updated_by === owner_id` não prova nenhuma edição — mostrar "Última alteração por: Bernardo" seria uma
+   afirmação falsa (achado I-2 da Task 12). Sem o `!==`, o caso "omite a alteração" fica vermelho.
+2. **`'—'` explícito.** `updated_by` nulo é a linha anterior à 0011: mantém a linha com traço em vez de cair
+   em `UNKNOWN_AUTHOR_LABEL` ("Autor anterior"), que afirmaria que existe um membro desconhecido. Diferente
+   das duas fichas acima, aqui o `<dd>` é inline e **não** tem fallback — o `: '—'` precisa estar escrito, ou
+   o caso do traço recebe `''` e falha.
 
 - [ ] **Step 12: Rodar o GREEN focado**
 
 Run: `npm test src/pages/ProjectsPage.test.tsx src/pages/ProjectDetailPage.test.tsx src/components/finance/ExpensePanel.test.tsx src/pages/FinancePage.test.tsx src/components/clients/ClientFinancePanel.test.tsx`
-Expected: **PASS** — ProjectsPage 18 casos (16 existentes + 2), ProjectDetailPage todos os existentes + 2,
-ExpensePanel 17 + 1, FinancePage 10 + 1, ClientFinancePanel 13 + 1. Zero `console.error`/`console.warn`: o
-arquivo de `ClientFinancePanel.test.tsx` e o de `FinancePage.test.tsx` falham por log, e um provider
-esquecido produz exatamente o throw de `useTeamContext`.
+Expected: **94 casos PASS nos 5 arquivos** — ProjectsPage 19 (17 + 2), ProjectDetailPage 27 (23 + 4),
+ExpensePanel 22 (19 + 3), FinancePage 11 (10 + 1), ClientFinancePanel 15 (14 + 1). Zero
+`console.error`/`console.warn`: `ClientFinancePanel.test.tsx` e `FinancePage.test.tsx` falham por log, e um
+provider esquecido produz exatamente o throw de `useTeamContext`. As contagens acima são medidas, não
+estimadas — se fechar com número diferente, algum caso foi duplicado ou substituído em vez de adicionado.
 
-- [ ] **Step 13: Gate completo da suíte**
+- [ ] **Step 13: Gate da task (focus — Ruling R8 do ledger)**
 
-Run: `npm test && npm run build && npm run lint`
-Expected: **PASS** nos três. Pontos verificados que protegem esta task:
-- `src/routes/AppRoutes.test.tsx:48-50` mocka `ProjectsPage`, `ProjectNewPage` e `ProjectDetailPage`, então a
-  rota não sente o novo consumo de contexto; `:51` mocka `FinancePage` pelo mesmo motivo.
+**Não rode `npm test` inteiro** — o controlador é dono da suíte completa e duas suítes Vitest concorrentes
+deadlockam neste repo (testes verdes, exit 1). Rode o conjunto que consome os dois tipos e os dois pais:
+
+Run: `npx vitest run src/pages/ProjectsPage.test.tsx src/pages/ProjectDetailPage.test.tsx src/components/finance src/pages/FinancePage.test.tsx src/components/clients/ClientFinancePanel.test.tsx src/services/expenseService.test.ts src/services/projectService.test.ts`
+Expected: **13 arquivos / 209 casos PASS** (baseline medida: 13 / 198, mais os 11 novos).
+
+Run: `npm run build`
+Expected: exit 0 (`tsc -b` — `noUnusedLocals` quebra import não usado em `.test.tsx`, e o `TeamMember` do mock
+`data-members` precisa estar importado).
+
+Run: `npx oxlint src/pages/ProjectsPage.tsx src/pages/ProjectDetailPage.tsx src/components/finance/ExpensePanel.tsx src/pages/FinancePage.tsx src/components/clients/ClientFinancePanel.tsx src/types/project.ts src/types/finance.ts src/pages/ProjectsPage.test.tsx src/pages/ProjectDetailPage.test.tsx src/components/finance/ExpensePanel.test.tsx src/pages/FinancePage.test.tsx src/components/clients/ClientFinancePanel.test.tsx`
+Expected: exit 0, sem erro novo. A baseline do repo inteiro é 28 warnings / 0 errors — quem roda é o
+controlador.
+
+Pontos verificados que protegem esta task:
+- `src/routes/AppRoutes.test.tsx:50-53` mocka `ProjectsPage`, `ProjectNewPage`, `ProjectDetailPage` e
+  `FinancePage`, então a rota não sente o novo consumo de contexto.
 - `src/pages/ClientDetailPage.test.tsx:53-63` mocka `ClientFinancePanel` inteiro — por isso o painel continua
-  testável no arquivo dele (`ClientFinancePanel.test.tsx`) sem exigir provider no teste da ficha do cliente.
-- `tsc -b` typechecka os `.test.tsx`: os mocks `data-members` precisam do `TeamMember[]` importado, e os
-  fixtures `makeTask`/`makeRevision`/`makeActivity` (`ProjectDetailPage.test.tsx:46-71`) não mudam porque os
-  campos novos são opcionais.
+  testável no arquivo dele sem exigir provider na ficha do cliente.
+- `projectBase` (`src/services/projectService.ts:73-81`) e `toExpense` (`src/services/expenseService.ts:29-32`)
+  usam rest spread, e as queries usam `select('*')`: os campos opcionais novos **não** exigem mudança de
+  serviço. `REQUIRED_PROJECT_FIELDS` (`:29-34`) só valida presença de campos conhecidos, não descarta extras.
+- `ProjectListItem` (`src/types/project.ts:129`) e `ProjectDetail` (`:133`) estendem `Project`, e os fixtures
+  `makeTask`/`makeRevision`/`makeActivity` (`ProjectDetailPage.test.tsx:47-71`) não mudam.
 
-- [ ] **Step 14: Commitar (exige autorização explícita do usuário; nunca push)**
+- [ ] **Step 14: Commits locais (autorizados — Ruling R9; nunca push)**
+
+Commits locais fazem parte do dispatch; o push é do controlador no fechamento da task. Nunca `git add -A` — a
+workspace `.superpowers/` é ignorada, mas nada fora do escopo desta task entra.
 
 ```bash
 git add src/types/project.ts src/types/finance.ts src/pages/ProjectsPage.tsx src/pages/ProjectsPage.test.tsx \
@@ -7855,6 +8006,30 @@ git add src/types/project.ts src/types/finance.ts src/pages/ProjectsPage.tsx src
   src/components/clients/ClientFinancePanel.tsx src/components/clients/ClientFinancePanel.test.tsx
 git commit -m "feat: exibir quem cadastrou projetos e despesas"
 ```
+
+**Fix round 1 (2026-12-01, `5c65dd9`) — o que a revisão da task achou e este espelho incorpora:**
+
+- **I-1:** o `members?.length` do painel de despesas não tinha teste para o array vazio, que é o valor que o
+  `TeamProvider` publica para conta sem equipe (`src/components/teams/TeamProvider.tsx:94`). Mutar a guarda
+  para `members` deixava 21 casos verdes e imprimia `· por Autor anterior`. O 22º caso fecha o ramo; provado
+  com o mutante (falha exatamente nesse caso).
+- **M-1:** o pareamento da ficha usava `FIRST_MEMBER_ID` como criador — que é `members[0]` — então o atalho
+  "primeiro membro" passaria falso. Os dois ids foram trocados; o mutante `members[0]?.user_id` morre com
+  `expected 'Bernardo' to be 'irmao@ber.dev'`.
+- **M-3:** o caso de repasse em `FinancePage.test.tsx` espera o próprio `role=button` de `Despesas` em vez de
+  um valor em reais (a página só existe depois do snapshot).
+- **M-4:** o comentário de `ClientFinancePanel.tsx` citava um número de sites de render que ninguém mediu; a
+  justificativa fica sem contagem.
+- Contagens medidas depois do round: **94** casos nos 5 arquivos (ExpensePanel 22) e **13 arquivos / 209** no
+  gate focado. As âncoras do `Files:` acima são as da pré-validação; onde o código assentou:
+  `ProjectsPage.tsx:79,353,368-370`, `ProjectDetailPage.tsx:88,345-355`, `ExpensePanel.tsx:18-25,70,159`,
+  `FinancePage.tsx:35,158`, `ClientFinancePanel.tsx:60,167`.
+
+**Park da revisão (não é defeito desta task):** a JSX de silêncio+traço está na terceira cópia quase idêntica
+(`LeadDetailPage.tsx:389-395`, `ClientDetailPage.tsx:309-315`, `ProjectDetailPage.tsx:345-355`). Um quarto
+módulo com a mesma linha pede um `AuthorshipRows` (ou o `InfoRow` compartilhado) — decisão de Task 16, registrada
+no ledger. A cópia do painel de despesa (`· por X`, sem rótulo "Cadastrado por") é outro ponto de copy a
+decidir no fechamento do WP4.
 
 ---
 
