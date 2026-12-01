@@ -5,18 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LeadClientLink } from '../types/client'
 import { emptyLeadDraft, type Lead } from '../types/lead'
 
-const { getLead, createLead, updateLead, findDuplicateCandidates, getLeadClientLink, getSettings, toast } = vi.hoisted(() => ({
+const { getLead, createLead, updateLead, findDuplicateCandidates, getLeadClientLink, getSettings, findLeadConflict, toast } = vi.hoisted(() => ({
   getLead: vi.fn(),
   createLead: vi.fn(),
   updateLead: vi.fn(),
   findDuplicateCandidates: vi.fn(),
   getLeadClientLink: vi.fn(),
   getSettings: vi.fn(),
+  findLeadConflict: vi.fn(),
   toast: vi.fn(),
 }))
 vi.mock('../services/leadService', () => ({ getLead, createLead, updateLead, findDuplicateCandidates }))
 vi.mock('../services/clientService', () => ({ getLeadClientLink }))
 vi.mock('../services/settingsService', () => ({ getSettings }))
+vi.mock('../services/teamService', () => ({ findLeadConflict }))
 vi.mock('../hooks/useToast', () => ({ useToast: () => ({ toast }) }))
 
 import { LeadEditPage } from './LeadEditPage'
@@ -88,6 +90,7 @@ beforeEach(() => {
   updateLead.mockReset().mockResolvedValue(lead)
   findDuplicateCandidates.mockReset().mockResolvedValue([])
   getLeadClientLink.mockReset().mockResolvedValue(null)
+  findLeadConflict.mockReset().mockResolvedValue([])
   getSettings.mockReset().mockResolvedValue({
     owner_id: 'owner-1',
     service_prices: { site: 0, landing: 0, cardapio: 0, catalogo: 0, outros: 0 },
@@ -214,5 +217,17 @@ describe('LeadEditPage', () => {
     })
     expect((screen.getByLabelText('Nome do estabelecimento *') as HTMLInputElement).value).toBe('Empresa Dois')
     expect((screen.getByLabelText('Valor contratado (R$)') as HTMLInputElement).disabled).toBe(false)
+  })
+
+  it('não sai para a rede ao renderizar o formulário de lead', async () => {
+    const fetchSpy = vi.fn(() => Promise.reject(new Error('rede não permitida em teste')))
+    vi.stubGlobal('fetch', fetchSpy)
+
+    renderEditPage()
+    fireEvent.change(await screen.findByLabelText('Telefone'), { target: { value: '11 99999-0000' } })
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalled())
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
   })
 })

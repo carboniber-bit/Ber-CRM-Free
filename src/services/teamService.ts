@@ -71,11 +71,13 @@ export async function acceptTeamInvite(token: string): Promise<string> {
 
 export async function findLeadConflict(input: {
   phone?: string | null
+  whatsapp?: string | null
   email?: string | null
   instagram?: string | null
 }): Promise<LeadConflict[]> {
   const { data, error } = await requireSupabase().rpc('find_lead_conflict', {
     p_phone: input.phone?.trim() || null,
+    p_whatsapp: input.whatsapp?.trim() || null,
     p_email: input.email?.trim() || null,
     p_instagram: input.instagram?.trim() || null,
   })

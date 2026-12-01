@@ -235,7 +235,7 @@ describe('LeadForm', () => {
 
     expect(screen.queryByText(/Este contato já está na equipe/)).toBeNull()
     expect(findLeadConflict).toHaveBeenLastCalledWith({
-      phone: '11999990001', email: '', instagram: '',
+      phone: '11999990001', whatsapp: '', email: '', instagram: '',
     })
   })
 
@@ -258,7 +258,9 @@ describe('LeadForm', () => {
     expect(screen.queryByText(/Este contato já está na equipe/)).toBeNull()
   })
 
-  it('mostra a mensagem do banco quando o cadastro é bloqueado', async () => {
+  // Guarda da linha pré-existente (setSaveError(error.message) e {saveError && …}): a tradução da
+  // frase do trigger mora no serviço e já tem caso próprio em leadService.test.ts.
+  it('repassa a mensagem do serviço em vez de esconder o erro do banco', async () => {
     createLead.mockRejectedValue(new Error(
       'Já existe um lead com este Instagram: "Studio Pilates" (cadastrado por Ana). ' +
         'Edite o registro existente em vez de criar um novo.',
@@ -270,5 +272,45 @@ describe('LeadForm', () => {
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('Studio Pilates')
     expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  it('mostra o rótulo de autor quando o dono do lead em conflito não está resolvido', async () => {
+    findLeadConflict.mockResolvedValue([{
+      field: 'phone', lead_id: 'lead-9', lead_name: 'Barbearia Norte',
+      status: 'novo', owner_id: null, owner_name: null,
+    }])
+    renderForm()
+
+    fireEvent.change(screen.getByLabelText('Telefone'), { target: { value: '11 99999-0000' } })
+
+    const link = await screen.findByRole('link', { name: /Barbearia Norte/ }, { timeout: 3000 })
+    expect(link.textContent).toContain('Autor anterior')
+  })
+
+  it('silencia a pré-checagem quando a consulta falha, sem vazar erro técnico', async () => {
+    findLeadConflict.mockRejectedValue(new Error('PGRST202 could not find the function'))
+    renderForm()
+
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ber@exemplo.com' } })
+
+    await waitFor(() => expect(findLeadConflict).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    expect(screen.queryByText(/Este contato já está na equipe/)).toBeNull()
+    expect(screen.queryByText(/PGRST202/)).toBeNull()
+  })
+
+  it('avisa quando o número duplicado está só no campo WhatsApp', async () => {
+    findLeadConflict.mockResolvedValue([{
+      field: 'phone', lead_id: 'lead-9', lead_name: 'Barbearia Norte',
+      status: 'novo', owner_id: 'uu-2', owner_name: 'Carlos',
+    }])
+    renderForm()
+
+    fireEvent.change(screen.getByLabelText('WhatsApp'), { target: { value: '11 98888-7777' } })
+
+    const link = await screen.findByRole('link', { name: /Barbearia Norte/ }, { timeout: 3000 })
+    expect(link.getAttribute('href')).toBe('/leads/lead-9')
+    expect(findLeadConflict).toHaveBeenLastCalledWith({
+      phone: '', whatsapp: '11 98888-7777', email: '', instagram: '',
+    })
   })
 })

@@ -64,11 +64,12 @@ describe('teamService', () => {
     expect(db.rpc).toHaveBeenCalledWith('accept_team_invite', { p_token: 'abc123' })
   })
 
-  it('normaliza os três argumentos de find_lead_conflict', async () => {
+  it('normaliza os quatro argumentos de find_lead_conflict', async () => {
     db.rpc.mockResolvedValue({ data: [], error: null })
     await expect(findLeadConflict({ phone: '21 99999-0000' })).resolves.toEqual([])
     expect(db.rpc).toHaveBeenCalledWith('find_lead_conflict', {
       p_phone: '21 99999-0000',
+      p_whatsapp: null,
       p_email: null,
       p_instagram: null,
     })

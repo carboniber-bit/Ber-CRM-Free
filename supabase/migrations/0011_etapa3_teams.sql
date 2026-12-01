@@ -5423,14 +5423,23 @@ create trigger leads_10_block_duplicate
 
 -- 11.5 Consulta de conflito para a UI, que avisa durante a digitacao e nao pode depender de um
 -- erro estourado. security invoker: a RLS de equipe ja limita o resultado, e nao ha motivo para
--- expor autor de outra equipe. Um so RPC para os tres campos, para o formulario fazer uma
--- chamada por debounce. A saida bate com o tipo LeadConflict de src/types/team.ts:55-62.
+-- expor autor de outra equipe. Um so RPC para os quatro campos de contato do formulario, para a UI
+-- fazer uma chamada por debounce; a saida bate com o tipo LeadConflict de src/types/team.ts:55-62.
+-- O telefone dividido em duas entradas nao e redundancia: o lead guarda phone e whatsapp em colunas
+-- distintas e o trigger (11.4) trata as duas como a MESMA chave, rotulada 'phone'. Se a consulta so
+-- recebisse p_phone, um numero repetido apenas no WhatsApp passaria limpo na pre-checcagem e o save
+-- morreria no trigger -- exatamente o falso negativo que o aviso existe para evitar.
 -- Diferenca deliberada em relacao ao trigger: o RPC nao recebe o id do lead em edicao, porque o
--- formulario chama uma unica vez com tres campos e o `l.id is distinct from new.id` do trigger nao
--- tem equivalente sem um quarto parametro. Quem consome descarta o proprio lead_id na Task 11 --
--- assim editar o proprio telefone continua permitido, exatamente como o trigger permite.
+-- formulario chama uma unica vez e o `l.id is distinct from new.id` do trigger nao tem equivalente sem
+-- um quinto parametro. Quem consome descarta o proprio lead_id (Task 11) -- assim editar o proprio
+-- telefone continua permitido, exatamente como o trigger permite.
+-- O distinct dentro do jsonb_agg nao e enfeite: com p_phone e p_whatsapp iguais, as duas linhas de
+-- `values` casam o MESMO lead com o MESMO field='phone', e o consumidor usa `${field}-${lead_id}` como
+-- chave de lista no React (src/components/leads/LeadForm.tsx). Sem distinct a chave repetiria.
+drop function if exists public.find_lead_conflict(text, text, text);
+
 create or replace function public.find_lead_conflict(
-  p_phone text, p_email text, p_instagram text
+  p_phone text, p_whatsapp text, p_email text, p_instagram text
 )
 returns jsonb
 language sql
@@ -5439,7 +5448,7 @@ security invoker
 set search_path = ''
 as $$
   select pg_catalog.coalesce(
-    pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+    pg_catalog.jsonb_agg(distinct pg_catalog.jsonb_build_object(
       'field', c.field,
       'lead_id', l.id,
       'lead_name', l.name,
@@ -5452,6 +5461,7 @@ as $$
   from (
     values
       ('phone', public.canonical_phone(p_phone)),
+      ('phone', public.canonical_phone(p_whatsapp)),
       ('email', public.canonical_email(p_email)),
       ('instagram', public.canonical_instagram(p_instagram))
   ) as c(field, value)
@@ -5467,8 +5477,8 @@ as $$
   where l.team_id = public.current_user_team_id()
 $$;
 
-revoke all on function public.find_lead_conflict(text, text, text) from public, anon;
-grant execute on function public.find_lead_conflict(text, text, text) to authenticated;
+revoke all on function public.find_lead_conflict(text, text, text, text) from public, anon;
+grant execute on function public.find_lead_conflict(text, text, text, text) to authenticated;
 
 -- ===========================================================================
 -- Fim da Seção 11 e fim da migration 0011.

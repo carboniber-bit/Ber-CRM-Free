@@ -47,6 +47,10 @@ export function parseDuplicateError(message: string | null | undefined): ParsedD
 }
 
 export function duplicateErrorMessage(parsed: ParsedDuplicate): string {
+  if (!parsed.leadName) {
+    return `Já existe um lead com este ${DUPLICATE_FIELD_LABELS[parsed.field]} na equipe. ` +
+      'Edite o registro existente em vez de criar um novo.'
+  }
   const owner = parsed.ownerName === UNKNOWN_OWNER_SENTINEL ? UNKNOWN_AUTHOR_LABEL : parsed.ownerName
   return `Já existe um lead com este ${DUPLICATE_FIELD_LABELS[parsed.field]}: ` +
     `"${parsed.leadName}" (cadastrado por ${owner}). Edite o registro existente em vez de criar um novo.`

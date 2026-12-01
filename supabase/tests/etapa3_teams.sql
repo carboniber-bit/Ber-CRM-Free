@@ -1013,6 +1013,7 @@ end $$;
 rollback to savepoint t20;
 
 -- Caso 21: canonical_instagram normaliza @, URL e maiusculas; find_lead_conflict enxerga
+-- o instagram, o telefone e o WHATSAPP (mesmo rotulo 'phone' do trigger) e deduplica pelo distinct
 savepoint t21;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
@@ -1025,12 +1026,35 @@ begin
       where name = 'Studio Pilates') is distinct from 'studiopilates' then
     raise exception 'Caso 21 falhou: canonical_instagram nao normalizou a URL';
   end if;
-  v_found := public.find_lead_conflict(null, null, '@studiopilates');
+  v_found := public.find_lead_conflict(null, null, null, '@studiopilates');
   if jsonb_array_length(v_found) <> 1 then
     raise exception 'Caso 21 falhou: find_lead_conflict nao encontrou o handle (got %)', v_found;
   end if;
   if v_found -> 0 ->> 'field' <> 'instagram' then
     raise exception 'Caso 21 falhou: campo reportado errado';
+  end if;
+
+  -- Numero repetido apenas no WhatsApp: o trigger bloqueia ('phone', canonical_phone(new.whatsapp)),
+  -- entao a consulta precisa enxergar a mesma chave, ou o aviso mente para a UI.
+  insert into public.leads (name, whatsapp) values ('Barbearia Sul', '(11) 98888-7777');
+  v_found := public.find_lead_conflict(null, '11988887777', null, null);
+  if jsonb_array_length(v_found) <> 1 then
+    raise exception 'Caso 21 falhou: whatsapp duplicado nao apareceu na consulta (got %)', v_found;
+  end if;
+  if v_found -> 0 ->> 'field' <> 'phone' then
+    raise exception 'Caso 21 falhou: whatsapp foi rotulado como % em vez de phone', v_found -> 0 ->> 'field';
+  end if;
+  if v_found -> 0 ->> 'lead_name' <> 'Barbearia Sul' then
+    raise exception 'Caso 21 falhou: a consulta devolveu outro lead';
+  end if;
+
+  -- phone e whatsapp iguais no mesmo lead casam duas linhas de `values`; o distinct e o que impede a
+  -- chave de lista do React de repetir no formulario.
+  insert into public.leads (name, phone, whatsapp)
+    values ('Duplicado Interno', '21 97777-6666', '(21) 97777-6666');
+  v_found := public.find_lead_conflict('21977776666', '21 97777-6666', null, null);
+  if jsonb_array_length(v_found) <> 1 then
+    raise exception 'Caso 21 falhou: distinct nao deduplicou a mesma linha (got %)', v_found;
   end if;
 end $$;
 reset role;

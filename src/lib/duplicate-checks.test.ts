@@ -43,7 +43,8 @@ describe('parseDuplicateError', () => {
       'duplicate key value violates unique constraint "leads_team_phone_key"'
     )
     expect(parsed).toEqual({ field: 'phone', leadName: '', ownerName: '(desconhecido)' })
-    expect(duplicateErrorMessage(parsed!)).toContain('Autor anterior')
+    expect(duplicateErrorMessage(parsed!)).toContain('na equipe')
+    expect(duplicateErrorMessage(parsed!)).not.toContain('""')
   })
 
   it('reconhece o 23505 cru do índice de e-mail', () => {

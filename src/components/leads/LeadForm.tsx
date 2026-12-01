@@ -52,8 +52,7 @@ export function LeadForm({ initial, leadId, financialFieldsLocked = false, onSav
   const [saveError, setSaveError] = useState<string | null>(null)
   const [duplicates, setDuplicates] = useState<Lead[]>([])
   const [duplicateLookupFailed, setDuplicateLookupFailed] = useState(false)
-  const [conflicts, setConflicts] = useState<LeadConflict[]>([])
-  const conflictSeqRef = useRef(0)
+  const [conflictState, setConflictState] = useState<{ key: string; rows: LeadConflict[] }>({ key: '', rows: [] })
   const [prices, setPrices] = useState<ServicePrices | null>(null)
   const mountedRef = useRef(true)
   const requestRef = useRef(0)
@@ -76,32 +75,38 @@ export function LeadForm({ initial, leadId, financialFieldsLocked = false, onSav
     return () => { active = false }
   }, [])
 
+  const phone = draft.phone?.trim() ?? ''
+  const whatsapp = draft.whatsapp?.trim() ?? ''
+  const email = draft.email?.trim() ?? ''
+  const instagram = draft.instagram?.trim() ?? ''
+  const conflictKey = phone || whatsapp || email || instagram
+    ? `${phone}|${whatsapp}|${email}|${instagram}`
+    : ''
+
   useEffect(() => {
-    const phone = draft.phone?.trim() ?? ''
-    const email = draft.email?.trim() ?? ''
-    const instagram = draft.instagram?.trim() ?? ''
-    if (!phone && !email && !instagram) {
-      conflictSeqRef.current += 1
-      setConflicts([])
-      return
-    }
-    const request = ++conflictSeqRef.current
+    if (!conflictKey) return
     const timer = window.setTimeout(() => {
-      void findLeadConflict({ phone, email, instagram }).then(
+      void findLeadConflict({ phone, whatsapp, email, instagram }).then(
         (rows) => {
-          if (!mountedRef.current || request !== conflictSeqRef.current) return
+          // A guarda de desmonte só evita escrita de estado inútil: não tem cobertura observável em
+          // jsdom (depois de unmount() o container sai do document, então qualquer queryByText
+          // devolve null com ou sem ela).
+          if (!mountedRef.current) return
           // O RPC não recebe o id do lead em edição (Task 6); descartar o próprio registro aqui.
-          setConflicts(rows.filter((row) => row.lead_id !== leadId))
+          setConflictState({ key: conflictKey, rows: rows.filter((row) => row.lead_id !== leadId) })
         },
         () => {
-          if (!mountedRef.current || request !== conflictSeqRef.current) return
+          if (!mountedRef.current) return
           // A pré-checagem é informativa: o bloqueio real é o trigger, cujo erro já é traduzido.
-          setConflicts([])
+          setConflictState({ key: conflictKey, rows: [] })
         },
       )
     }, CONFLICT_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [draft.phone, draft.email, draft.instagram, leadId])
+  }, [conflictKey, phone, whatsapp, email, instagram, leadId])
+
+  // Resposta velha é a que chegou com chave diferente da atual: durante o debounce o aviso fica oculto.
+  const conflicts = conflictState.key === conflictKey ? conflictState.rows : []
 
   const set = <K extends keyof LeadWrite,>(key: K, value: LeadWrite[K]) => {
     setDraft((current) => ({ ...current, [key]: value }))
@@ -278,8 +283,8 @@ export function LeadForm({ initial, leadId, financialFieldsLocked = false, onSav
             <UsersRound className="h-4 w-4" /> Este contato já está na equipe
           </div>
           <p className="mt-1 text-xs text-muted">
-            Um telefone, e-mail ou Instagram idêntico já foi cadastrado por outra pessoa da equipe. O
-            cadastro será bloqueado — edite o registro existente:
+            Um telefone, e-mail ou WhatsApp idêntico já está cadastrado na equipe. O cadastro será
+            bloqueado — edite o registro existente:
           </p>
           <ul className="mt-2 flex flex-col gap-1">
             {conflicts.map((conflict) => (
