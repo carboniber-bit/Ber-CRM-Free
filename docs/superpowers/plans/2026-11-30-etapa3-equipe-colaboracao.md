@@ -7071,10 +7071,15 @@ Dentro de `describe('ClientsPage', …)`:
     })
     renderPage()
 
-    expect(await screen.findByText('Empresa B')).toBeTruthy()
-    expect(screen.getAllByText('Cadastrado por')).toHaveLength(2)
-    expect(screen.getAllByText('Bernardo')).toHaveLength(1)
-    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+    const empresaB = await screen.findByText('Empresa B')
+    expect(empresaB).toBeTruthy()
+    expect(screen.getAllByText('Cadastrado por').map((rotulo) => ({
+      empresa: rotulo.closest('.rounded-2xl')?.querySelector('h2')?.textContent?.trim(),
+      autor: rotulo.parentElement?.querySelector('dd')?.textContent,
+    }))).toEqual([
+      { empresa: 'Empresa A', autor: 'Bernardo' },
+      { empresa: 'Empresa B', autor: 'irmao@ber.dev' },
+    ])
   })
 
   it('não exibe autoria para uma conta sem equipe', async () => {
@@ -7089,16 +7094,22 @@ O `makeClient()` padrão usa `owner_id: 'owner-1'`, que não é membro do fixtur
 substitui por `FIRST_MEMBER_ID`. O `dt` existente é `Cadastro` (`src/pages/ClientsPage.tsx:272`) e o novo
 é `Cadastrado por` — o matcher de string do testing-library é exato, então não há colisão.
 
-**Reescrito na fix round 1 (I-1 + M-2).** A primeira versão usava um único card com
+**Reescrito na fix round 1 (I-1 + M-2) e endurecido no fechamento (N-1).** A primeira versão usava um único card com
 `owner_id: FIRST_MEMBER_ID` e asserções soltas (`findByText('Cadastrado por')` +
 `getByText('Bernardo')`); `FIRST_MEMBER_ID` **é** `members[0].user_id`, então trocar a resolução por
 `teamMemberName(members, members[0].user_id)` sobrevivia verde (medido: `Tests 14 passed (14)`, exit 0).
-Com dois clientes de autores diferentes, o atalho entregaria dois 'Bernardo' e nenhum 'irmao@ber.dev', e os
-comprimentos travam a resolução *por cliente*. Duas escolhas de matcher são deliberadas: o `await` ancora no
+Com dois clientes de autores diferentes o atalho entregaria dois 'Bernardo' e nenhum 'irmao@ber.dev'. A
+segunda versão travava os **comprimentos** (`getAllByText('Bernardo')` com `toHaveLength(1)`), e isso ainda
+deixa passar a **permutação**: medir `loadState.clients[(i + 1) % …].owner_id` em `ClientsPage.tsx:281` — cada
+card exibindo o autor do vizinho — ficou verde (`Tests 14 passed (14)`, exit 0). A forma final mapeia cada
+rótulo no par `{empresa, autor}` (a empresa vem de `rotulo.closest('.rounded-2xl')?.querySelector('h2')`, o
+autor do `dd` irmão do próprio `dt`) e compara com `toEqual`: o mesmo mutante agora falha, e o MU-A continua
+morto (`1 failed | 13 passed (14)`). Duas escolhas de matcher são deliberadas: o `await` ancora no
 **nome do cliente** (`findByText('Empresa B')`) e não no rótulo — com dois cards, `findByText('Cadastrado por')`
 lançaria `Found multiple elements with the text: Cadastrado por`, uma colisão que mataria o mutante pelo motivo
-errado (M-2); e a existência do rótulo é afirmada com `getAllByText(…)` + `toHaveLength(2)`. Na ficha o singular
-continua correto: há uma única superfície de render por página.
+errado (M-2); e `getAllByText('Cadastrado por')` é o que exige as duas linhas. Na ficha o singular
+continua correto: há uma única superfície de render por página. **Task 14 copia esta forma** — o pareamento
+nome↔cartão é o que define "quem cadastrou **este** cliente".
 
 - [ ] **Step 3: Rodar para confirmar o RED**
 
