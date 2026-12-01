@@ -7652,9 +7652,10 @@ pendência desde a Etapa 2) e a documentação do novo modelo de isolamento. Sem
 **Files:**
 - Executar: `supabase/migrations/0011_etapa3_teams.sql` e `supabase/tests/etapa3_teams.sql` (casos 1-23
   + 4b + 6b + 6c + 6d — 27 blocos de savepoint, escritos nas Tasks 3-6)
-- Modify: `README.md` — `### Segurança` (`:85-92`), `## Estrutura do projeto` (`:94-136`),
-  `## Roadmap por etapas` (`:201-213`) e uma seção nova `## Equipe e colaboração` inserida antes de
-  `## Estrutura do projeto`
+- Modify: `README.md` — `### Segurança` (`:85-92`, o bullet a substituir é `:89-90`),
+  `## Estrutura do projeto` (`:94-136`, árvore cercada em `:96-130` e parágrafo de rotas em `:132-136`),
+  `## Roadmap por etapas` (`:201-212`, tabela em `:203-212`) e uma seção nova `## Equipe e colaboração`
+  inserida antes de `## Estrutura do projeto`
 - Modificar nada em `src/` aqui. Se o smoke revelar defeito, ele volta como *fix round* da task dona do
   arquivo (12, 13, 14 ou 15), com teste RED próprio — não se corrige na Task 16.
 
@@ -7713,24 +7714,35 @@ se foi o editor).
 - [ ] **Step 3: Verificações estáticas do schema aplicado**
 
 ```bash
-grep -c "security definer" supabase/migrations/0011_etapa3_teams.sql
-grep -c "set search_path = ''" supabase/migrations/0011_etapa3_teams.sql
+grep -ac "^security definer" supabase/migrations/0011_etapa3_teams.sql
+grep -aA1 "^security definer" supabase/migrations/0011_etapa3_teams.sql | grep -ac "set search_path = ''"
+grep -ac "^security invoker" supabase/migrations/0011_etapa3_teams.sql
+grep -ac "set search_path = ''" supabase/migrations/0011_etapa3_teams.sql
 grep -n "owner_id = auth.uid()" supabase/migrations/0011_etapa3_teams.sql | grep -v "^[0-9]*:--"
 grep -n "using (auth.uid()\|with check (auth.uid()" supabase/migrations/0011_etapa3_teams.sql | grep -v "^[0-9]*:--"
 grep -n "placeholder\|TBD" supabase/migrations/0011_etapa3_teams.sql
 ```
 
-Expected: todo `security definer` tem `set search_path = ''` (as duas contagens conferem com a lista de
-funções), **as duas buscas da fórmula de dono devolvem zero linha**, e a última busca não retorna nada.
-Registre as contagens no relatório.
+Expected: **cada `security definer` tem o pin na linha seguinte** — por isso as duas primeiras contagens
+têm de ser iguais, e no estado medido deste plano são **38** e **38**. A terceira conta os pinos de
+`security invoker` (**17**) e a quarta é o total de pins do arquivo (**55 = 38 + 17**). Registre as quatro
+no relatório. **As duas buscas da fórmula de dono devolvem zero linha**, e a última busca não retorna nada.
+
+Não escrevi esse gate como `grep -c "security definer"` contra `grep -c "set search_path = ''"` porque as
+duas contagens **não** conferem e não há nada errado com a migration: `grep -c "security definer"` dá
+**44** (as 38 declarações + **6** menções dentro de comentário de documentação) e o `search_path` dá
+**55** (38 definer + 17 invoker). Comparei o conjunto errado com a contagem errada. A forma acima compara
+o que precisa ser comparado — a declaração e a linha imediatamente depois dela — e deixa os comentários e
+os pinos invoker fora do par. Se o número mudar, a divergência é uma linha por vez: confira com
+`grep -an "^security definer" | head` antes de concluir que falta um pin.
 
 O sufixo `grep -v "^[0-9]*:--"` não é cosmético: o `0011` **cita** a fórmula antiga em comentários de
 documentação, e sem excluir linhas de comentário o gate é insatisfaçável por construção. No estado deste
 plano após o fix round 2 da Task 4 as ocorrências reais são **3** de `owner_id = auth.uid()`, todas em
-comentário — cabeçalho do arquivo (`0011:9`), escopo das tabelas que ficam fora do swap (`0011:959`) e o
-mapa de continuação contratual do fim do arquivo (`0011:1212`) — mais **2** de
+comentário — cabeçalho do arquivo (`0011:9`), escopo das tabelas que ficam fora do swap (`0011:967`) e o
+mapa de continuação contratual do fim do arquivo (`0011:1222`) — mais **2** de
 `with check (auth.uid() = owner_id)`, também em comentário — o preâmbulo de `is_team_member_of`
-(`0011:144`) e a decisão da Seção 7.2 (`0011:998`). Recalcule essas linhas na hora de executar (cada
+(`0011:143`) e a decisão da Seção 7.2 (`0011:1006`). Recalcule essas linhas na hora de executar (cada
 edição do arquivo desloca âncoras) e anote no relatório o que sobreviveu à exclusão dos comentários:
 se sobreviver alguma linha, é policy de verdade e o swap está incompleto.
 
@@ -7818,7 +7830,8 @@ validação com dois usuários está pendente:
 
 - [ ] **Step 7: Atualizar `## Estrutura do projeto`**
 
-Quatro ajustes na árvore (`README.md:96-133`): em `components/` acrescente a linha
+Quatro ajustes na árvore (`README.md:96-130` — o bloco cercado fecha no fence de 130; a 131 é linha em
+branco e 132 já é o parágrafo de rotas): em `components/` acrescente a linha
 `    teams/          TeamProvider, teamContext, TeamNotice`; em `pages/` inclua `TeamPage, TeamInvitationPage,
 SignupPage` na lista; em `hooks/` acrescente `useTeamContext`; em `services/` acrescente `teamService` e em
 `lib/` acrescente `teams.ts, duplicate-checks.ts`. Em `types/` inclua `Team, TeamMember, TeamInvite`. E nas
@@ -7831,7 +7844,7 @@ supabase/
                 etapa3_finance.sql, etapa3_reports.sql e etapa3_teams.sql
 ```
 
-No parágrafo de rotas (`:131-136`), acrescente `/equipe` na lista protegida e as duas públicas novas:
+No parágrafo de rotas (`:132-136`), acrescente `/equipe` na lista protegida e as duas públicas novas:
 
 ```markdown
 Rotas protegidas: `/` (dashboard) · `/leads` · `/leads/novo` · `/leads/:id` ·
@@ -7843,7 +7856,8 @@ Rotas protegidas: `/` (dashboard) · `/leads` · `/leads/novo` · `/leads/:id` �
 
 - [ ] **Step 8: Atualizar `## Roadmap por etapas`**
 
-Acrescente uma linha à tabela (`README.md:203-213`) depois de `3 · Plano 3`:
+Acrescente uma linha à tabela (`README.md:203-212` — cabeçalho em 203, separador 204, linhas 205-212; o
+arquivo tem 212 linhas, a nova entra depois de `3 · Plano 3` que hoje é 211):
 
 ```markdown
 | 3 · WP4 Equipe | Equipe compartilhada, convites por e-mail, autoria ("Cadastrado por") e bloqueio de duplicidade | implementado; SQL `0011` aplicado e smoke multiusuário registrado |
@@ -7871,11 +7885,22 @@ doc `0010:393-1836`); as **15** igualdades de autor entre aliases re-keyed pelas
 `0010` na Seção 10, `0009:1486` na Seção 9, `0008:135` na Seção 9.1) mais as **5** igualdades
 `owner_id = old.owner_id` / `owner_id = new.owner_id` — `0008:136` pertence só ao segundo balde, porque é
 predicado `where` contra `old`/`new` e não join entre aliases, embora o regex de alias o conte; os **8**
-joins de autoria re-keyed na Seção 10 que o harness **não** asserta precisam ser exercitados na sessão
-remota com duas contas da mesma equipe e autores distintos, e são eles: 4 em `get_report_prospecting`
-(`0011:3855`, `3867`, `3879`, `3890`), 1 em `get_report_financial` (`0011:4503`, o join de alocação de
-`financial_payment_allocations`) e 3 em `enforce_contract_project_allocation` (dos 8 joins entre
-`0011:3575` e `0011:3678`, só 5 caem nos caminhos que os casos hoje percorrem); `team_author_label` existir
+joins re-keyed por `team_id` que a Seção 10 reescreve e o harness **não** asserta precisam ser exercitados
+na sessão remota com duas contas da mesma equipe e autores distintos. Chame-os pelo que são — pares
+`x.id = y.id and x.team_id = y.team_id`, não "joins de autoria": `0011` tem **zero** igualdades
+`owner_id = <alias>.user_id` (meça com `grep -ac`), porque o nome do autor vem de `public.team_author_label`
+e nunca de um join em `profiles`; os únicos joins a `auth.users`/`profiles` do arquivo são os 5 de nome de
+membro (`0011:285`, `286`, `346`, `355`, `5312`). A distinção importa porque o risco é outro: um re-key
+errado devolve **zero linhas em silêncio**, não um erro — é isso que exige duas contas, e não o `raise`.
+Quais desses joins os casos atuais percorrem se decide **executando** (o harness chama os `get_report_*` por
+`select`), não lendo o `.sql`. Meça as posições na hora —
+`grep -an "\.team_id = " supabase/migrations/0011_etapa3_teams.sql` — e no estado deste plano o conjunto é:
+4 em `get_report_prospecting` (`0011:3870`, `3882`, `3894`, `3905`), 1 em `get_report_financial`
+(`0011:4518`, `p.id = a.payment_id and p.team_id = a.team_id` sobre `financial_payment_allocations`) e os
+8 do bloco de views de dimensão `0011:3571-3694` — 3 em `report_client_dimensions` (`3590`, `3591`, `3598`)
+e 5 em `report_financial_entries` (`3646`, `3668`, `3691`, `3692`, `3693`). A redação anterior colocava os 3
+no trigger `enforce_contract_project_allocation`, que **não** tem nenhum join `team_id` no corpo
+(`0011:3520-3570`), e citava linhas ~15 posições mais cedo do que o arquivo está hoje; `team_author_label` existir
 porque `profiles` permanece pessoal; a escolha do rótulo "Cadastrado por" (colisão com `responsible_name`) e
 o custo de harness (~40 pontos de `render`); e os arquivos de documentação que **não** existem no
 repositório (`docs/supabase-schema.md`, `docs/TEST-PLAN.md`) — por isso a documentação foi para o README.
