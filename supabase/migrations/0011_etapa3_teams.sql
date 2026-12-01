@@ -98,8 +98,8 @@ alter table public.teams enable row level security;
 alter table public.team_members enable row level security;
 alter table public.team_invites enable row level security;
 
--- Os tres revokes nomeiam `public`, como 0009:150-154 e como as funcoes deste arquivo (121, 139,
--- 176, 526): se o default privileges do schema vier TO public, a ACL traz a linha `=/` e o
+-- Os tres revokes nomeiam `public`, como 0009:150-154 e como as funcoes deste arquivo (126, 144,
+-- 181, 531): se o default privileges do schema vier TO public, a ACL traz a linha `=/` e o
 -- privilegio vale para todo papel -- revoke de anon e authenticated sozinho e no-op, a linha `=/`
 -- continua la e o anon segue podendo escrever na tabela, segurado só pela RLS. Retirar `public` e
 -- o que da fundo a frase de baixo na ACL, e nao so no policy.
@@ -491,7 +491,7 @@ begin
   perform pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(coalesce(p_token, 'none'), 0)
   );
-  -- Corrida do team_members_one_team_idx: o lock por token nao serializa duas abas da mesma conta com convites diferentes; trava por usuario no mesmo namespace de create_own_team (210-212).
+  -- Corrida do team_members_one_team_idx: o lock por token nao serializa duas abas da mesma conta com convites diferentes; trava por usuario no mesmo namespace de create_own_team (215-217).
   perform pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(v_user::text || ':accept', 0)
   );
