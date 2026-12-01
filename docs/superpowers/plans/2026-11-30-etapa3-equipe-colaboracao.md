@@ -785,9 +785,14 @@ alter table public.teams enable row level security;
 alter table public.team_members enable row level security;
 alter table public.team_invites enable row level security;
 
-revoke all on public.teams from anon, authenticated;
-revoke all on public.team_members from anon, authenticated;
-revoke all on public.team_invites from anon, authenticated;
+-- Os três revokes nomeiam `public`, como `0009:150-154` e como as funções da própria 0011 (126, 144,
+-- 181, 531 revogam `from public, anon`): se o default privileges do schema vier TO public, a ACL traz a
+-- linha `=/` e o privilégio vale para todo papel — revoke só de anon e authenticated é no-op contra ela,
+-- a linha `=/` continua lá e o anon segue podendo escrever na tabela, segurado só pela RLS. Retirar
+-- `public` é o que dá fundo na frase de baixo na ACL, e não só no policy.
+revoke all on public.teams from public, anon, authenticated;
+revoke all on public.team_members from public, anon, authenticated;
+revoke all on public.team_invites from public, anon, authenticated;
 grant select on public.teams to authenticated;
 grant select on public.team_members to authenticated;
 grant select on public.team_invites to authenticated;
@@ -1181,6 +1186,10 @@ begin
   perform pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(coalesce(p_token, 'none'), 0)
   );
+  -- Corrida do team_members_one_team_idx: o lock por token nao serializa duas abas da mesma conta com convites diferentes; trava por usuario no mesmo namespace de create_own_team.
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(v_user::text || ':accept', 0)
+  );
 
   select i.id, i.team_id, i.email, i.status, i.expires_at, i.invited_by
     into v_invite
@@ -1242,6 +1251,15 @@ grant execute on function public.preview_team_invite(text) to anon, authenticate
 Ordem das seções é contratual: o backfill (Seção 6) precisa rodar **antes** dos triggers de
 imutabilidade (Seção 8), porque a normalização de `owner_id` para o dono da equipe reescreve a
 coluna. As policies da Seção 7 substituem as de dono na mesma transação.
+
+Os dois `pg_advisory_xact_lock` de `accept_team_invite` (token e usuário) não são redundância: o lock por
+token serializa duas abas no *mesmo* convite, e nada mais. Duas abas da mesma conta aceitando convites
+**diferentes** pegam locks diferentes, passam as duas pelo guard `if exists (select 1 from team_members …)`
+e a segunda morre no índice único `team_members_one_team_idx` com 23505 cru, que nenhum mapper de `src/`
+conhece. O lock por usuário fecha isso no mesmo namespace usado por `create_own_team` acima
+(`:create_team`/`:accept`). Medido na migration: token lock `0011:491-493`, nota `0011:494`, usuário lock
+`0011:495-497`; o lock de `create_own_team` está em `0011:215-217` (a nota de `0011:494` cita
+"210-212", que são os guards de sessão e de nome — referência deficiente, corrigida aqui).
 
 - [ ] **Step 5: Completar os casos 3 a 6c do teste SQL**
 
@@ -2384,6 +2402,16 @@ O ponto único de entrada é o insert: quem entra, entra com autor da equipe; qu
 
 Nomes com prefixo ordinal porque o PostgreSQL dispara triggers `BEFORE` do mesmo momento em **ordem alfabética**; o carimbo precisa rodar antes de qualquer validação que dependa de `team_id`.
 
+O segundo `if` do carimbo (o `raise` com `42501`) é o que decide o contrato de erro da escrita direta sem
+equipe, e não um chute sobre o plano de execução: um trigger `BEFORE` roda **antes** do check de `NOT NULL` e
+**antes** do `WITH CHECK` da policy (ordem documentada do PostgreSQL), então quem grava sem equipe passa a
+receber a frase humana em vez de um 23502 cru ou do genérico de RLS — a ordem saiu do contrato porque deixou
+de depender de qual porta fecha primeiro. A frase é byte-idêntica às levantadas na Seção 9 e `src/lib/db.ts`
+já tem `'Equipe não ativa'` em `PASSTHROUGH_MARKERS`, então nenhuma mudança em `src/` é necessária. O ramo só
+é alcançável depois da Seção 6 (`set not null` + `default current_user_team_id()`) para quem realmente não
+tem equipe. Medido na migration: corpo com o raise em `0011:1152-1163` (o segundo `if` em `0011:1157-1159`,
+nota do contrato em `0011:1141-1146`).
+
 ```sql
 -- ===========================================================================
 -- Seção 8 — Carimbo de equipe, última alteração e imutabilidade
@@ -2397,6 +2425,9 @@ as $$
 begin
   if new.team_id is null then
     new.team_id := public.current_user_team_id();
+  end if;
+  if new.team_id is null then
+    raise exception 'Equipe não ativa: crie sua equipe ou aceite um convite.' using errcode = '42501';
   end if;
   new.updated_by := auth.uid();
   return new;
@@ -2825,10 +2856,17 @@ Expected: **4** linhas, e zero depois da troca (`grep -c 'resolve_expense_client
 
 ```sql
 revoke all on function public.resolve_expense_client_id(uuid, uuid, uuid) from public, anon, authenticated;
-grant execute on function public.resolve_expense_client_id(uuid, uuid, uuid) to authenticated;
 ```
 
-   (é função auxiliar chamada por outras `security definer`; não deve ser executável do cliente.)
+   (é função auxiliar chamada por outras `security definer`; não deve ser executável do cliente, e por isso o
+   `revoke` acima fica **sem re-grant de propósito**. Os quatro chamadores — `create_expense` (`0009:1093`),
+   `update_expense` (`0009:1193`), `pay_expense` (`0009:1325`) e `cancel_expense` (`0009:1366`) — são `security
+   definer` e resolvem o EXECUTE pelo papel do definer, não pelo do cliente: sem grant nenhum dos quatro perde
+   acesso. Re-grant reabriria oráculo de pertinência, porque a função é `security definer` e lê
+   `contracts`/`projects` furando a RLS, filtrada apenas pelo `p_team` recebido e sem conferir `p_team` contra
+   `current_user_team_id()` — nas mãos de um membro viraria vazamento de `client_id` de equipe alheia.
+   Precedente: `0009:1384` revoga `public, anon, authenticated` e não re-grant, e assim os mesmos quatro
+   chamadores funcionam desde o WP3. Espelho exato de `0011:2768-2780`.)
 3. **Os 5 guards multi-linha** e o **1 `return null`** não são tocados pelo sed. São exatamente:
    `0006:268` (`convert_lead_to_client`), `0006:428` (`create_client`), `0006:651`
    (`archive_client`), `0009:558` (`update_client`), `0009:1638` (`get_expense_category_totals`) e
