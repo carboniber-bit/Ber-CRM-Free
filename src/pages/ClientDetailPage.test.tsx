@@ -473,10 +473,9 @@ describe('ClientDetailPage', () => {
     }))
     renderPage()
 
-    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
-    expect(screen.getByText('Bernardo')).toBeTruthy()
-    expect(screen.getByText('Última alteração por')).toBeTruthy()
-    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+    const criado = await screen.findByText('Cadastrado por')
+    expect(criado.parentElement?.querySelector('dd')?.textContent).toBe('Bernardo')
+    expect(screen.getByText('Última alteração por').parentElement?.querySelector('dd')?.textContent).toBe('irmao@ber.dev')
   })
 
   it('não diz que houve alteração quando quem alterou é quem cadastrou', async () => {
@@ -485,9 +484,19 @@ describe('ClientDetailPage', () => {
     }))
     renderPage()
 
-    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
-    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect((await screen.findByText('Cadastrado por')).parentElement?.querySelector('dd')?.textContent).toBe('Bernardo')
     expect(screen.queryByText('Última alteração por')).toBeNull()
+  })
+
+  it('mantém traço quando o cliente não tem updated_by registrado', async () => {
+    getClient.mockResolvedValue(makeDetail({
+      client: makeClient({ owner_id: FIRST_MEMBER_ID, updated_by: null }),
+    }))
+    renderPage()
+
+    const alterado = await screen.findByText('Última alteração por')
+    expect(alterado.parentElement?.querySelector('dd')?.textContent).toBe('—')
+    expect(screen.getByText('Cadastrado por').parentElement?.querySelector('dd')?.textContent).toBe('Bernardo')
   })
 
   it('não exibe autoria na ficha quando a conta ainda não tem equipe', async () => {

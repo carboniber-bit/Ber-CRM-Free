@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
-import { FIRST_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
 import type { Client } from '../types/client'
 
 const { listClients, stateUpdates } = vi.hoisted(() => ({
@@ -283,11 +283,19 @@ describe('ClientsPage', () => {
   })
 
   it('mostra quem cadastrou o cliente quando a conta tem equipe', async () => {
-    listClients.mockResolvedValue({ clients: [makeClient({ owner_id: FIRST_MEMBER_ID })], total: 1 })
+    listClients.mockResolvedValue({
+      clients: [
+        makeClient({ owner_id: FIRST_MEMBER_ID }),
+        makeClient({ id: 'client-2', name: 'Empresa B', owner_id: SECOND_MEMBER_ID }),
+      ],
+      total: 2,
+    })
     renderPage()
 
-    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
-    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect(await screen.findByText('Empresa B')).toBeTruthy()
+    expect(screen.getAllByText('Cadastrado por')).toHaveLength(2)
+    expect(screen.getAllByText('Bernardo')).toHaveLength(1)
+    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
   })
 
   it('não exibe autoria para uma conta sem equipe', async () => {
