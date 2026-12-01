@@ -4,6 +4,7 @@ import type { User } from '@supabase/supabase-js'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthContext } from '../components/auth/authContext'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
 import { ToastContext } from '../hooks/useToast'
 import {
   getProfileName, getSettings, saveSettings, updateProfileName,
@@ -27,6 +28,45 @@ const user = { id: settings.owner_id, email: 'ana@exemplo.com' } as User
 const toast = vi.fn()
 const signOut = vi.fn()
 
+// Padrão do harness: carga resolvida e conta sem equipe, para os 12 casos anteriores continuarem
+// chamando renderLoaded() sem argumento e só o caso novo ver equipe.
+const noTeamValue: TeamContextValue = {
+  snapshot: null,
+  team: null,
+  members: [],
+  invites: [],
+  loading: false,
+  error: null,
+  refresh: async () => {},
+}
+
+const teamValue: TeamContextValue = {
+  snapshot: {
+    team: {
+      id: 'team-1', name: 'Ber Studio', founder_user_id: 'ana-1',
+      created_at: '2026-11-20T12:00:00Z', updated_at: '2026-11-20T12:00:00Z',
+    },
+    members: [
+      { user_id: 'ana-1', email: 'ana@exemplo.com', full_name: 'Ana', role: 'admin', joined_at: '2026-11-20T12:00:00Z' },
+      { user_id: 'bruno-1', email: 'bruno@exemplo.com', full_name: null, role: 'admin', joined_at: '2026-11-21T12:00:00Z' },
+    ],
+    invites: [],
+    generated_at: '2026-11-30T12:00:00Z',
+  },
+  team: {
+    id: 'team-1', name: 'Ber Studio', founder_user_id: 'ana-1',
+    created_at: '2026-11-20T12:00:00Z', updated_at: '2026-11-20T12:00:00Z',
+  },
+  members: [
+    { user_id: 'ana-1', email: 'ana@exemplo.com', full_name: 'Ana', role: 'admin', joined_at: '2026-11-20T12:00:00Z' },
+    { user_id: 'bruno-1', email: 'bruno@exemplo.com', full_name: null, role: 'admin', joined_at: '2026-11-21T12:00:00Z' },
+  ],
+  invites: [],
+  loading: false,
+  error: null,
+  refresh: async () => {},
+}
+
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
   let reject!: (reason?: unknown) => void
@@ -37,22 +77,24 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-function renderPage() {
+function renderPage(value: TeamContextValue = noTeamValue) {
   return render(
     <MemoryRouter initialEntries={['/configuracoes']}>
       <AuthContext.Provider value={{ session: null, user, loading: false, signOut }}>
-        <ToastContext.Provider value={{ toast }}>
-          <Routes>
-            <Route path="/configuracoes" element={<SettingsPage />} />
-          </Routes>
-        </ToastContext.Provider>
+        <TeamContext.Provider value={value}>
+          <ToastContext.Provider value={{ toast }}>
+            <Routes>
+              <Route path="/configuracoes" element={<SettingsPage />} />
+            </Routes>
+          </ToastContext.Provider>
+        </TeamContext.Provider>
       </AuthContext.Provider>
     </MemoryRouter>,
   )
 }
 
-async function renderLoaded() {
-  renderPage()
+async function renderLoaded(value: TeamContextValue = noTeamValue) {
+  renderPage(value)
   await screen.findByRole('heading', { name: 'Configurações' })
 }
 
@@ -219,6 +261,20 @@ describe('SettingsPage carregamento e perfil', () => {
     })
 
     expect(toast).not.toHaveBeenCalled()
+  })
+
+  it('resume a equipe atual com os membros e leva para a página de equipe', async () => {
+    await renderLoaded(teamValue)
+    expect(screen.getByText('Ber Studio')).toBeTruthy()
+    expect(screen.getByText(/2 pessoas compartilham estes cadastros/)).toBeTruthy()
+    expect(screen.getByText(/Ana, bruno@exemplo\.com/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Gerenciar equipe/ }).getAttribute('href')).toBe('/equipe')
+  })
+
+  it('oferece criar equipe quando a conta ainda não tem equipe', async () => {
+    await renderLoaded()
+    expect(screen.getByText(/Sua conta ainda não tem equipe/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Criar equipe' }).getAttribute('href')).toBe('/equipe')
   })
 })
 

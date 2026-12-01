@@ -7,6 +7,7 @@ import {
 import { useAuth } from '../hooks/useAuth'
 import { countOverdue } from '../services/followupService'
 import { Logo } from '../components/ui/Logo'
+import { TeamNotice } from '../components/teams/TeamNotice'
 import { cn } from '../utils/cn'
 
 interface NavItem {
@@ -254,6 +255,7 @@ export function AppLayout() {
             </button>
           </div>
         </header>
+        <TeamNotice />
         <main className="dot-grid flex-1 p-4 md:p-8">
           <Outlet />
         </main>

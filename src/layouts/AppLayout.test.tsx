@@ -7,6 +7,7 @@ import { completeFollowup, countOverdue } from '../services/followupService'
 import type { Followup } from '../types/followup'
 import { ToastContext } from '../hooks/useToast'
 import { FollowupItem } from '../components/followups/FollowupItem'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
 import { AppLayout } from './AppLayout'
 
 vi.mock('../services/followupService', () => ({
@@ -20,18 +21,33 @@ vi.mock('../hooks/useAuth', () => ({
 
 const toast = vi.fn()
 
+// Conta sem equipe e carga resolvida: é o estado que faz o <TeamNotice /> do layout aparecer.
+// O aviso fica fora do <nav>, então a contagem dos dez links e o sino não mudam; só o caso novo
+// do aviso consulta role="status" neste arquivo.
+const teamContext: TeamContextValue = {
+  snapshot: null,
+  team: null,
+  members: [],
+  invites: [],
+  loading: false,
+  error: null,
+  refresh: async () => {},
+}
+
 function renderLayout(initialEntries = ['/'], followupsPage: ReactNode = <div>Follow-ups</div>) {
   return render(
     <ToastContext.Provider value={{ toast }}>
-      <MemoryRouter initialEntries={initialEntries}>
-        <Routes>
-          <Route element={<AppLayout />}>
-            <Route path="/" element={<div>Página inicial</div>} />
-            <Route path="/leads" element={<div>Lista de leads</div>} />
-            <Route path="/followups" element={followupsPage} />
-          </Route>
-        </Routes>
-      </MemoryRouter>
+      <TeamContext.Provider value={teamContext}>
+        <MemoryRouter initialEntries={initialEntries}>
+          <Routes>
+            <Route element={<AppLayout />}>
+              <Route path="/" element={<div>Página inicial</div>} />
+              <Route path="/leads" element={<div>Lista de leads</div>} />
+              <Route path="/followups" element={followupsPage} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </TeamContext.Provider>
     </ToastContext.Provider>,
   )
 }
@@ -199,5 +215,18 @@ describe('AppLayout sino de atrasados', () => {
     ])
     expect(within(nav).queryByRole('link', { name: 'Follow-ups' })).toBeNull()
     expect(screen.getByText('Etapa 3 — clientes, projetos e financeiro.')).toBeTruthy()
+  })
+
+  it('renderiza o aviso de conta sem equipe entre o cabeçalho e o conteúdo', async () => {
+    renderLayout()
+    await waitFor(() => expect(countOverdue).toHaveBeenCalled())
+
+    const notice = screen.getByRole('status')
+    expect(notice.textContent).toContain('ainda não pertence a uma equipe')
+    expect(notice.querySelector('a')?.getAttribute('href')).toBe('/equipe')
+    // Fixa o ponto de inserção: o aviso é irmão do header e antecessor do main, fora do nav.
+    expect(notice.previousElementSibling?.tagName).toBe('HEADER')
+    expect(notice.nextElementSibling?.tagName).toBe('MAIN')
+    expect(screen.getByRole('navigation').contains(notice)).toBe(false)
   })
 })

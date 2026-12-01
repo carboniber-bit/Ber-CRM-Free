@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Save } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Save, UsersRound } from 'lucide-react'
 import { getProfileName, getSettings, saveSettings, updateProfileName } from '../services/settingsService'
 import { DEFAULT_SETTINGS, SERVICE_LABELS, type ServicePrices } from '../types/settings'
 import { useAuth } from '../hooks/useAuth'
+import { useTeamContext } from '../hooks/useTeamContext'
 import { useToast } from '../hooks/useToast'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
@@ -12,6 +14,7 @@ import { Textarea } from '../components/ui/Textarea'
 
 export function SettingsPage() {
   const { user } = useAuth()
+  const { team, members } = useTeamContext()
   const { toast } = useToast()
   const [fullName, setFullName] = useState('')
   const [prices, setPrices] = useState<ServicePrices>({ ...DEFAULT_SETTINGS.service_prices })
@@ -90,6 +93,33 @@ export function SettingsPage() {
           />
           <Input label="E-mail" value={user?.email ?? ''} disabled />
         </div>
+      </Card>
+
+      <Card title="Equipe" dot="pink">
+        {team ? (
+          <>
+            <p className="text-sm text-ink">{team.name}</p>
+            <p className="mt-1 text-xs text-muted">
+              {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'} compartilham estes cadastros:
+              {' '}{members.map((member) => member.full_name ?? member.email ?? 'sem nome').join(', ')}.
+            </p>
+            <Link
+              to="/equipe"
+              className="mt-3 inline-flex h-9 items-center gap-2 rounded-xl border border-line bg-elevated px-3 text-sm text-ink transition-colors hover:bg-line"
+            >
+              <UsersRound className="h-4 w-4" aria-hidden="true" />
+              Gerenciar equipe
+            </Link>
+          </>
+        ) : (
+          <p className="text-sm text-muted">
+            Sua conta ainda não tem equipe.{' '}
+            <Link to="/equipe" className="text-mint underline underline-offset-2">
+              Criar equipe
+            </Link>
+            .
+          </p>
+        )}
       </Card>
 
       <Card title="Preços padrão por serviço" dot="lime">
