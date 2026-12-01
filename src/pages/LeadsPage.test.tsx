@@ -54,6 +54,7 @@ afterEach(cleanup)
 const createUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
 const revokeUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
 let anchorClick: ReturnType<typeof vi.spyOn>
+let downloadName = ''
 
 afterEach(() => {
   anchorClick.mockRestore()
@@ -68,13 +69,17 @@ beforeEach(() => {
   vi.mocked(listLeads).mockResolvedValue({ leads: [lead], total: 1 })
 })
 
-// Registrado depois do `vi.resetAllMocks()` acima: o reset limpa o `mockReturnValue` aplicado a
-// `csvLeadsToCsv` logo abaixo, então o espião e os stubs precisam ser instalados depois dele.
+// O `vi.resetAllMocks()` do hook anterior limpa o `mockReturnValue` aplicado a `csvLeadsToCsv` aqui,
+// então este hook precisa vir depois. O pin do texto do Blob, que depende desse valor, é o que
+// quebra a suíte se a ordem dos dois hooks for invertida (sonda `c15-mut-P1-invert.log`).
 beforeEach(() => {
   csvLeadsToCsv.mockReset().mockReturnValue('nome,criado_por\nEstabelecimento de teste,Bernardo')
   Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:leads') })
   Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
-  anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  downloadName = ''
+  anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    downloadName = this.download
+  })
 })
 
 describe('LeadsPage tabela responsiva', () => {
@@ -139,11 +144,14 @@ describe('LeadsPage tabela responsiva', () => {
     await waitFor(() => expect(csvLeadsToCsv).toHaveBeenCalledWith([lead], {
       [FIRST_MEMBER_ID]: 'Bernardo', [SECOND_MEMBER_ID]: 'irmao@ber.dev',
     }))
-    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob)))
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledTimes(1))
     const [blobArg] = vi.mocked(URL.createObjectURL).mock.calls[0]
     expect(blobArg).toBeInstanceOf(Blob)
-    expect(await (blobArg as Blob).text()).toContain('criado_por')
+    const blob = blobArg as Blob
+    expect(blob.type).toBe('text/csv;charset=utf-8')
+    expect(await blob.text()).toContain('criado_por')
     expect(anchorClick).toHaveBeenCalledTimes(1)
+    expect(downloadName).toBe('leads.csv')
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:leads')
   })
 })
