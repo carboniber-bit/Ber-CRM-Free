@@ -18,7 +18,7 @@ export const CSV_HEADERS = [
   'pais', 'estado', 'cidade', 'bairro', 'endereco', 'cep',
   'status', 'servico', 'valor_estimado', 'observacoes', 'origem',
   'tem_site', 'tem_instagram', 'tem_facebook', 'tem_cardapio',
-  'tem_catalogo', 'tem_landing', 'tem_whatsapp_comercial', 'maps_url',
+  'tem_catalogo', 'tem_landing', 'tem_whatsapp_comercial', 'maps_url', 'criado_por',
 ] as const
 
 const PRESENCE_EXPORT: Record<Presence, string> = { yes: 'sim', no: 'não', unverified: 'não verificado' }
@@ -30,7 +30,7 @@ export function protectCsvCell(value: string): string {
   return value
 }
 
-export function leadsToCsv(leads: Lead[]): string {
+export function leadsToCsv(leads: Lead[], authorNames: Record<string, string> = {}): string {
   const rows = leads.map((l) => [
     l.name, l.responsible_name ?? '', l.niche ?? '', l.phone ?? '', l.whatsapp ?? '',
     l.email ?? '', l.cnpj ?? '', l.instagram ?? '', l.facebook ?? '', l.website ?? '',
@@ -41,6 +41,8 @@ export function leadsToCsv(leads: Lead[]): string {
     PRESENCE_EXPORT[l.has_digital_menu], PRESENCE_EXPORT[l.has_digital_catalog],
     PRESENCE_EXPORT[l.has_landing_page], PRESENCE_EXPORT[l.has_business_whatsapp],
     l.maps_url ?? '',
+    // Autor desconhecido (saiu da equipe ou dado anterior à equipe) exporta vazio, nunca um rótulo.
+    authorNames[l.owner_id] ?? '',
   ])
   return Papa.unparse(
     { fields: [...CSV_HEADERS], data: rows.map((row) => row.map(protectCsvCell)) },

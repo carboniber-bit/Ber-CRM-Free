@@ -14,6 +14,14 @@ vi.mock('../services/leadService', () => ({
   deleteLead: vi.fn(),
 }))
 
+// `CsvImportModal` consome `parseLeadsCsv` do mesmo módulo — daí o spread do `importOriginal` em vez de
+// um mock fechado: só `leadsToCsv` é espiado.
+const csvLeadsToCsv = vi.hoisted(() => vi.fn())
+vi.mock('../lib/csv', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/csv')>()
+  return { ...actual, leadsToCsv: csvLeadsToCsv }
+})
+
 const lead: Lead = {
   ...emptyLeadDraft(),
   id: '00000000-0000-0000-0000-000000000401',
@@ -43,9 +51,30 @@ function renderPage(value: TeamContextValue = teamValueFixture()) {
 
 afterEach(cleanup)
 
+const createUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+const revokeUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+let anchorClick: ReturnType<typeof vi.spyOn>
+
+afterEach(() => {
+  anchorClick.mockRestore()
+  if (createUrlDescriptor) Object.defineProperty(URL, 'createObjectURL', createUrlDescriptor)
+  else Reflect.deleteProperty(URL, 'createObjectURL')
+  if (revokeUrlDescriptor) Object.defineProperty(URL, 'revokeObjectURL', revokeUrlDescriptor)
+  else Reflect.deleteProperty(URL, 'revokeObjectURL')
+})
+
 beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(listLeads).mockResolvedValue({ leads: [lead], total: 1 })
+})
+
+// Registrado depois do `vi.resetAllMocks()` acima: o hook de reset apagaria a implementação do stub de
+// `URL.createObjectURL` se ele fosse instalado antes.
+beforeEach(() => {
+  csvLeadsToCsv.mockReset().mockReturnValue('nome,criado_por\nEstabelecimento de teste,Bernardo')
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:leads') })
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 })
 
 describe('LeadsPage tabela responsiva', () => {
@@ -99,5 +128,16 @@ describe('LeadsPage tabela responsiva', () => {
 
     // O `:` do prefixo responsivo do Tailwind precisa de escape: '.md:hidden' lança SyntaxError.
     expect(container.querySelector('.md\\:hidden')?.textContent).toContain('Bernardo')
+  })
+
+  it('exporta o CSV com o mapa de autores da equipe', async () => {
+    renderPage()
+    await screen.findByRole('table')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exportar CSV' }))
+
+    await waitFor(() => expect(csvLeadsToCsv).toHaveBeenCalledWith([lead], {
+      [FIRST_MEMBER_ID]: 'Bernardo', [SECOND_MEMBER_ID]: 'irmao@ber.dev',
+    }))
   })
 })

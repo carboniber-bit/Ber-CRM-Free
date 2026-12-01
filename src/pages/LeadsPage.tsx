@@ -94,7 +94,11 @@ export function LeadsPage() {
         return
       }
 
-      const blob = new Blob([leadsToCsv(exported)], { type: 'text/csv;charset=utf-8' })
+      // Mesmo desempate de `teamMemberName`, mas devolve vazio: um CSV é dado reimportável.
+      const authorNames = Object.fromEntries(
+        members.map((member) => [member.user_id, member.full_name ?? member.email ?? '']),
+      )
+      const blob = new Blob([leadsToCsv(exported, authorNames)], { type: 'text/csv;charset=utf-8' })
       objectUrl = URL.createObjectURL(blob)
       anchor = document.createElement('a')
       anchor.href = objectUrl

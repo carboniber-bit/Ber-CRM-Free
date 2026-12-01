@@ -33,15 +33,15 @@ describe('leadsToCsv', () => {
     expect(lines[1]).toContain('não') // presença no exportada em pt-BR
   })
 
-  it('mantém os 31 cabeçalhos e a quebra de linha LF', () => {
+  it('mantém os 32 cabeçalhos e a quebra de linha LF', () => {
     const csv = leadsToCsv([makeLead()])
-    expect(CSV_HEADERS).toHaveLength(31)
-    expect(CSV_HEADERS.at(-1)).toBe('maps_url')
+    expect(CSV_HEADERS).toHaveLength(32)
+    expect(CSV_HEADERS.at(-1)).toBe('criado_por')
     expect(csv.split('\n')[0]).toBe(CSV_HEADERS.join(','))
     expect(csv).not.toContain('\r')
   })
 
-  it('exporta o link exato do Google Maps na última coluna', () => {
+  it('exporta o link exato do Google Maps na coluna maps_url', () => {
     const mapsUrl = 'https://maps.app.goo.gl/exemplo'
     const csv = leadsToCsv([makeLead({ maps_url: mapsUrl })])
     const parsed = Papa.parse<string[]>(csv)
@@ -61,6 +61,22 @@ describe('leadsToCsv', () => {
     const parsed = Papa.parse<string[]>(csv)
 
     expect(parsed.data[1][30]).toBe("'=HIJACK()")
+  })
+
+  it('escreve o nome de quem cadastrou o lead', () => {
+    const owner = '00000000-0000-0000-0000-000000000002'
+    const csv = leadsToCsv([makeLead()], { [owner]: 'Bernardo' })
+    const parsed = Papa.parse<string[]>(csv)
+
+    expect(parsed.data[0][31]).toBe('criado_por')
+    expect(parsed.data[1][31]).toBe('Bernardo')
+  })
+
+  it('deixa vazio o autor ausente do mapa de membros', () => {
+    const csv = leadsToCsv([makeLead()], {})
+    const parsed = Papa.parse<string[]>(csv)
+
+    expect(parsed.data[1][31]).toBe('')
   })
 
   it.each([
