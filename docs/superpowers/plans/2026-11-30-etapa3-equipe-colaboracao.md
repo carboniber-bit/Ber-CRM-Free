@@ -6855,10 +6855,9 @@ Adicionar os casos novos (mesmo `describe` dos existentes):
     }))
     renderPage()
 
-    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
-    expect(screen.getByText('Bernardo')).toBeTruthy()
-    expect(screen.getByText('Última alteração por')).toBeTruthy()
-    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+    const criado = await screen.findByText('Cadastrado por')
+    expect(criado.parentElement?.lastElementChild?.textContent).toBe('Bernardo')
+    expect(screen.getByText('Última alteração por').parentElement?.lastElementChild?.textContent).toBe('irmao@ber.dev')
   })
 
   it('usa o rótulo genérico quando o autor saiu da equipe', async () => {
@@ -6868,9 +6867,9 @@ Adicionar os casos novos (mesmo `describe` dos existentes):
     }))
     renderPage()
 
-    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
-    expect(screen.getByText('Autor anterior')).toBeTruthy()
-    expect(screen.getByText('Última alteração por')).toBeTruthy()
+    const saiu = await screen.findByText('Cadastrado por')
+    expect(saiu.parentElement?.lastElementChild?.textContent).toBe('Autor anterior')
+    expect(screen.getByText('Última alteração por').parentElement?.lastElementChild?.textContent).toBe('—')
   })
 
   it('não diz que houve alteração quando quem alterou é quem cadastrou', async () => {
@@ -6901,6 +6900,14 @@ alteração quando quem alterou é quem cadastrou`, é da fix round 1: o trigger
 `new.updated_by := auth.uid()` **sem distinguir insert** (`supabase/migrations/0011_etapa3_teams.sql:1138`
 e `:1185`), então num lead recém-criado `updated_by === owner_id` e a linha afirmaria uma edição que nunca
 houve — ela fica ausente nesse caso.
+
+**Endurecimento trazido da fix round da Task 13:** os dois primeiros casos acima amarram cada nome ao
+`lastElementChild` do próprio par (`InfoRow` do lead é `div > span + span`, `src/pages/LeadDetailPage.tsx:45-52`;
+na ficha de cliente é `div > dt + dd`). Antes era `getByText('Bernardo')` solto: inverter os campos em
+`src/pages/LeadDetailPage.tsx:389`/`:394` deixava os 9 casos verdes. Medido — mutante de troca:
+`1 failed | 8 passed`, `expected 'irmao@ber.dev' to be 'Bernardo'`; mutante sem o ternário de `updated_by`:
+`1 failed | 8 passed`, `expected 'Autor anterior' to be '—'`. A asserção do `'—'` também tira o ramo nulo da
+proteção por colisão, que era o único motivo pelo qual ele morria antes. Task 14 copia esta forma.
 
 - [ ] **Step 10: Rodar para confirmar o RED da ficha**
 
