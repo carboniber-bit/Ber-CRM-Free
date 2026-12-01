@@ -162,7 +162,7 @@ function ClientFinancePanelContent({ clientId, clientName, refreshToken = 0 }: C
     </Card>
     <ContractPanel clientId={clientId} clientName={clientName} contracts={snapshot.contracts} onChanged={refresh} />
     {/* `members` entra por prop, não por contexto dentro do painel: `ExpensePanel` é montado
-        isoladamente em 19 sites do próprio arquivo de teste e é reusado fora de qualquer provider.
+        isoladamente nos próprios testes e é reusado fora de qualquer provider.
         Quem é dono da equipe (esta página e a página financeira) decide o que exibir. */}
     <ExpensePanel clientId={clientId} onChanged={refresh} members={members} />
   </section>

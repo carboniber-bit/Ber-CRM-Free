@@ -244,8 +244,7 @@ describe('FinancePage', () => {
 
   it('repassa os membros da equipe para o painel de despesas', async () => {
     renderPage()
-    await screen.findByText('R$ 1.000,00')
-    fireEvent.click(screen.getByRole('button', { name: 'Despesas' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Despesas' }))
 
     const panel = await screen.findByTestId('expense-panel')
     expect(JSON.parse(panel.getAttribute('data-members') ?? '[]')).toEqual([

@@ -291,6 +291,13 @@ describe('ExpensePanel', () => {
     ])
   })
 
+  it('omite o autor no painel quando a conta não tem equipe', async () => {
+    const { container } = render(<ExpensePanel projects={[]} contracts={[]} members={[]} />)
+    await screen.findByText('Servidor')
+
+    expect(container.querySelector('article p')?.textContent).toBe('Hospedagem · 2026-11-01')
+  })
+
   it('mantém a linha da despesa intacta sem o prop members', async () => {
     const { container } = render(<ExpensePanel projects={[]} contracts={[]} />)
     await screen.findByText('Servidor')

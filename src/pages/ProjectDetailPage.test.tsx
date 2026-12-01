@@ -545,13 +545,13 @@ describe('ProjectDetailPage', () => {
   })
 
   it('pareia cada rótulo de autoria com o dd da própria linha', async () => {
-    getProject.mockResolvedValue({ ...project, owner_id: FIRST_MEMBER_ID, updated_by: SECOND_MEMBER_ID })
+    getProject.mockResolvedValue({ ...project, owner_id: SECOND_MEMBER_ID, updated_by: FIRST_MEMBER_ID })
     renderPage()
 
     const criado = await screen.findByText('Cadastrado por')
-    expect(criado.parentElement?.querySelector('dd')?.textContent).toBe('Bernardo')
+    expect(criado.parentElement?.querySelector('dd')?.textContent).toBe('irmao@ber.dev')
     expect(screen.getByText('Última alteração por').parentElement?.querySelector('dd')?.textContent)
-      .toBe('irmao@ber.dev')
+      .toBe('Bernardo')
   })
 
   it('marca com traço o projeto anterior à migration de equipe', async () => {
