@@ -40,6 +40,8 @@ export interface ClientWrite {
 export interface Client extends ClientWrite {
   id: string
   owner_id: string
+  team_id?: string | null
+  updated_by?: string | null
   creation_key: string
   cnpj_digits: string | null
   phone_canonical: string | null

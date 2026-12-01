@@ -15,6 +15,8 @@ import { Card } from '../components/ui/Card'
 import { EmptyState } from '../components/ui/EmptyState'
 import { Input } from '../components/ui/Input'
 import { Select } from '../components/ui/Select'
+import { teamMemberName } from '../lib/teams'
+import { useTeamContext } from '../hooks/useTeamContext'
 
 const PAGE_SIZE = 20
 const EMPTY_FILTERS: ClientFilters = { search: '', status: '', city: '' }
@@ -53,6 +55,7 @@ function messageFrom(error: unknown) {
 
 export function ClientsPage() {
   const navigate = useNavigate()
+  const { members } = useTeamContext()
   const [draftFilters, setDraftFilters] = useState<ClientFilters>(EMPTY_FILTERS)
   const [filters, setFilters] = useState<ClientFilters>(EMPTY_FILTERS)
   const [sort, setSort] = useState<ClientSort>('name_asc')
@@ -272,6 +275,12 @@ export function ClientsPage() {
                         <dt className="text-xs text-muted">Cadastro</dt>
                         <dd className="text-ink">{formatDate(client.created_at)}</dd>
                       </div>
+                      {members.length > 0 && (
+                        <div className="col-span-2">
+                          <dt className="text-xs text-muted">Cadastrado por</dt>
+                          <dd className="text-ink">{teamMemberName(members, client.owner_id)}</dd>
+                        </div>
+                      )}
                     </dl>
                   </Card>
                 ))}

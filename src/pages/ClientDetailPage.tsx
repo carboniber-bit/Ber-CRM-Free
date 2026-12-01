@@ -19,6 +19,8 @@ import { Skeleton } from '../components/ui/Skeleton'
 import { ClientForm } from '../components/clients/ClientForm'
 import { ClientFinancePanel } from '../components/clients/ClientFinancePanel'
 import { ClientHistory } from '../components/clients/ClientHistory'
+import { teamMemberName } from '../lib/teams'
+import { useTeamContext } from '../hooks/useTeamContext'
 
 const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
   not_started: 'Não iniciado',
@@ -101,6 +103,7 @@ export function ClientDetailPage() {
 function ClientDetailContent({ clientId }: { clientId: string }) {
   const navigate = useNavigate()
   const { toast } = useToast()
+  const { members } = useTeamContext()
   const [detailState, setDetailState] = useState<DetailState>({ status: 'loading' })
   const [refreshing, setRefreshing] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -301,6 +304,17 @@ function ClientDetailContent({ clientId }: { clientId: string }) {
                 <InfoRow label="Estado" value={detail.client.state} />
                 <InfoRow label="Nicho" value={detail.client.niche} />
                 <InfoRow label="Cadastrado em" value={formatDate(detail.client.created_at)} />
+                {members.length > 0 && (
+                  <>
+                    <InfoRow label="Cadastrado por" value={teamMemberName(members, detail.client.owner_id)} />
+                    {/* O trigger 0011 carimba updated_by := auth.uid() no próprio INSERT, então
+                        updated_by === owner_id não registra nenhuma edição: a linha fica ausente.
+                        updated_by nulo (linha anterior à migration) mantém a linha com '—'. */}
+                    {detail.client.updated_by !== detail.client.owner_id && (
+                      <InfoRow label="Última alteração por" value={detail.client.updated_by ? teamMemberName(members, detail.client.updated_by) : null} />
+                    )}
+                  </>
+                )}
                 <InfoRow label="Convertido em" value={detail.client.converted_at ? formatDate(detail.client.converted_at) : null} />
               </dl>
               {detail.client.notes && <p className="mt-3 whitespace-pre-wrap rounded-xl bg-elevated p-3 text-sm text-muted">{detail.client.notes}</p>}

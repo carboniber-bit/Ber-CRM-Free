@@ -2,6 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
 import type { Client, ClientDetail } from '../types/client'
 import type { Contract } from '../types/contract'
 import type { Project } from '../types/project'
@@ -168,14 +170,16 @@ function deferredDetail() {
 
 const detail = makeDetail()
 
-function renderPage() {
+function renderPage(value: TeamContextValue = teamValueFixture()) {
   return render(
-    <MemoryRouter initialEntries={['/clientes/client-1']}>
-      <Routes>
-        <Route path="/clientes" element={<div>Lista de clientes</div>} />
-        <Route path="/clientes/:id" element={<ClientDetailPage />} />
-      </Routes>
-    </MemoryRouter>,
+    <TeamContext.Provider value={value}>
+      <MemoryRouter initialEntries={['/clientes/client-1']}>
+        <Routes>
+          <Route path="/clientes" element={<div>Lista de clientes</div>} />
+          <Route path="/clientes/:id" element={<ClientDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    </TeamContext.Provider>,
   )
 }
 
@@ -461,5 +465,36 @@ describe('ClientDetailPage', () => {
     expect((await screen.findByRole('heading', { name: 'Cliente não encontrado.' })).textContent)
       .toBe('Cliente não encontrado.')
     expect(screen.getByRole('link', { name: 'Voltar para clientes' }).getAttribute('href')).toBe('/clientes')
+  })
+
+  it('mostra quem cadastrou e quem alterou o cliente por último', async () => {
+    getClient.mockResolvedValue(makeDetail({
+      client: makeClient({ owner_id: FIRST_MEMBER_ID, updated_by: SECOND_MEMBER_ID }),
+    }))
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect(screen.getByText('Última alteração por')).toBeTruthy()
+    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+  })
+
+  it('não diz que houve alteração quando quem alterou é quem cadastrou', async () => {
+    getClient.mockResolvedValue(makeDetail({
+      client: makeClient({ owner_id: FIRST_MEMBER_ID, updated_by: FIRST_MEMBER_ID }),
+    }))
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect(screen.queryByText('Última alteração por')).toBeNull()
+  })
+
+  it('não exibe autoria na ficha quando a conta ainda não tem equipe', async () => {
+    renderPage(teamValueFixture({ members: [] }))
+
+    expect(await screen.findByRole('heading', { name: 'Empresa A' })).toBeTruthy()
+    expect(screen.queryByText('Cadastrado por')).toBeNull()
+    expect(screen.queryByText('Última alteração por')).toBeNull()
   })
 })

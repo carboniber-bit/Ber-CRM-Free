@@ -3,6 +3,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
+import { FIRST_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
 import type { Client } from '../types/client'
 
 const { listClients, stateUpdates } = vi.hoisted(() => ({
@@ -79,6 +81,14 @@ function deferredList() {
 const clientA = makeClient()
 const clientB = makeClient({ id: 'client-2', name: 'Empresa B', city: 'Campinas' })
 
+function renderPage(value: TeamContextValue = teamValueFixture()) {
+  return render(
+    <TeamContext.Provider value={value}>
+      <MemoryRouter><ClientsPage /></MemoryRouter>
+    </TeamContext.Provider>,
+  )
+}
+
 afterEach(cleanup)
 
 beforeEach(() => {
@@ -88,7 +98,7 @@ beforeEach(() => {
 
 describe('ClientsPage', () => {
   it('mostra loading e depois os clientes reais', async () => {
-    render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    renderPage()
 
     expect(screen.getByText('Carregando clientes…').textContent).toBe('Carregando clientes…')
     expect((await screen.findByText('Empresa A')).textContent).toBe('Empresa A')
@@ -101,7 +111,7 @@ describe('ClientsPage', () => {
   })
 
   it('aplica busca, status e cidade somente quando os filtros são submetidos', async () => {
-    render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    renderPage()
     await screen.findByText('Empresa A')
 
     fireEvent.change(screen.getByLabelText('Buscar cliente'), { target: { value: 'Empresa' } })
@@ -117,7 +127,7 @@ describe('ClientsPage', () => {
 
   it('usa o total do Supabase para habilitar e executar a próxima página', async () => {
     listClients.mockResolvedValue({ clients: [clientA], total: 41 })
-    render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    renderPage()
     await screen.findByText('Empresa A')
 
     const next = screen.getByRole('button', { name: 'Próxima' }) as HTMLButtonElement
@@ -133,7 +143,7 @@ describe('ClientsPage', () => {
 
   it('volta à página zero ao submeter novos filtros', async () => {
     listClients.mockResolvedValue({ clients: [clientA], total: 41 })
-    render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    renderPage()
     await screen.findByText('Empresa A')
     fireEvent.click(screen.getByRole('button', { name: 'Próxima' }))
     await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(
@@ -148,7 +158,7 @@ describe('ClientsPage', () => {
   })
 
   it('oferece as quatro ordenações e submete a ordenação escolhida', async () => {
-    render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    renderPage()
     await screen.findByText('Empresa A')
 
     const sort = screen.getByLabelText('Ordenar por') as HTMLSelectElement
@@ -163,7 +173,7 @@ describe('ClientsPage', () => {
 
   it('mostra estado vazio sem inventar clientes e oferece cadastro', async () => {
     listClients.mockResolvedValue({ clients: [], total: 0 })
-    render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    renderPage()
 
     expect((await screen.findByText('Nenhum cliente encontrado.')).textContent).toBe('Nenhum cliente encontrado.')
     expect(screen.getByRole('link', { name: 'Cadastrar cliente' }).getAttribute('href')).toBe('/clientes/novo')
@@ -172,7 +182,7 @@ describe('ClientsPage', () => {
 
   it('preserva erro e oferece nova tentativa', async () => {
     listClients.mockRejectedValueOnce(new Error('Falha de conexão.')).mockResolvedValueOnce({ clients: [], total: 0 })
-    render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    renderPage()
 
     expect((await screen.findByRole('alert')).textContent).toContain('Falha de conexão.')
     fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
@@ -184,7 +194,7 @@ describe('ClientsPage', () => {
     listClients.mockResolvedValueOnce({ clients: [clientA], total: 1 })
       .mockRejectedValueOnce(new Error('Falha ao atualizar.'))
       .mockResolvedValueOnce({ clients: [clientA], total: 1 })
-    render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    renderPage()
     await screen.findByText('Empresa A')
 
     fireEvent.change(screen.getByLabelText('Buscar cliente'), { target: { value: 'Empresa' } })
@@ -201,7 +211,7 @@ describe('ClientsPage', () => {
     listClients.mockResolvedValueOnce({ clients: [clientA], total: 41 })
       .mockResolvedValueOnce({ clients: [clientB], total: 41 })
       .mockRejectedValueOnce(new Error('Falha na página 1.'))
-    render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    renderPage()
     await screen.findByText('Empresa A')
     fireEvent.click(screen.getByRole('button', { name: 'Próxima' }))
     expect(await screen.findByText('Página 2 de 3')).toBeTruthy()
@@ -219,7 +229,7 @@ describe('ClientsPage', () => {
     listClients.mockResolvedValueOnce({ clients: [clientA], total: 41 })
       .mockResolvedValueOnce({ clients: [clientB], total: 1 })
       .mockResolvedValueOnce({ clients: [clientA], total: 1 })
-    render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    renderPage()
     await screen.findByText('Empresa A')
     fireEvent.click(screen.getByRole('button', { name: 'Próxima' }))
 
@@ -235,7 +245,7 @@ describe('ClientsPage', () => {
     const first = deferredList()
     const second = deferredList()
     listClients.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
-    render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    renderPage()
     await waitFor(() => expect(listClients).toHaveBeenCalledTimes(1))
 
     fireEvent.change(screen.getByLabelText('Buscar cliente'), { target: { value: 'Empresa B' } })
@@ -259,7 +269,7 @@ describe('ClientsPage', () => {
   it('não atualiza estado depois do unmount quando a consulta termina', async () => {
     const pending = deferredList()
     listClients.mockReturnValue(pending.promise)
-    const { unmount } = render(<MemoryRouter><ClientsPage /></MemoryRouter>)
+    const { unmount } = renderPage()
     await waitFor(() => expect(listClients).toHaveBeenCalledTimes(1))
     unmount()
     stateUpdates.mockClear()
@@ -270,5 +280,20 @@ describe('ClientsPage', () => {
     })
 
     expect(stateUpdates).not.toHaveBeenCalled()
+  })
+
+  it('mostra quem cadastrou o cliente quando a conta tem equipe', async () => {
+    listClients.mockResolvedValue({ clients: [makeClient({ owner_id: FIRST_MEMBER_ID })], total: 1 })
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.getByText('Bernardo')).toBeTruthy()
+  })
+
+  it('não exibe autoria para uma conta sem equipe', async () => {
+    renderPage(teamValueFixture({ members: [] }))
+
+    expect(await screen.findByText('Empresa A')).toBeTruthy()
+    expect(screen.queryByText('Cadastrado por')).toBeNull()
   })
 })
