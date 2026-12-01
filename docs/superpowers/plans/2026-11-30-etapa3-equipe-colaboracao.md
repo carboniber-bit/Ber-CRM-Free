@@ -8011,17 +8011,24 @@ git commit -m "feat: exibir quem cadastrou projetos e despesas"
 
 - **I-1:** o `members?.length` do painel de despesas não tinha teste para o array vazio, que é o valor que o
   `TeamProvider` publica para conta sem equipe (`src/components/teams/TeamProvider.tsx:94`). Mutar a guarda
-  para `members` deixava 21 casos verdes e imprimia `· por Autor anterior`. O 22º caso fecha o ramo; provado
-  com o mutante (falha exatamente nesse caso).
+  para `members` deixava 21 casos verdes e imprimia `· por Autor anterior`. O caso `members={[]}` fecha o ramo;
+  provado com o mutante (falha exatamente nesse caso).
 - **M-1:** o pareamento da ficha usava `FIRST_MEMBER_ID` como criador — que é `members[0]` — então o atalho
   "primeiro membro" passaria falso. Os dois ids foram trocados; o mutante `members[0]?.user_id` morre com
   `expected 'Bernardo' to be 'irmao@ber.dev'`.
 - **M-3:** o caso de repasse em `FinancePage.test.tsx` espera o próprio `role=button` de `Despesas` em vez de
   um valor em reais (a página só existe depois do snapshot).
-- **M-4:** o comentário de `ClientFinancePanel.tsx` citava um número de sites de render que ninguém mediu; a
-  justificativa fica sem contagem.
-- Contagens medidas depois do round: **94** casos nos 5 arquivos (ExpensePanel 22) e **13 arquivos / 209** no
-  gate focado. As âncoras do `Files:` acima são as da pré-validação; onde o código assentou:
+- **M-4:** o comentário de `ClientFinancePanel.tsx` citava uma contagem de sítios de render válida na hora e
+  obsoleta no commit seguinte (medida: 20 sítios hoje, 19 no `bb67e83`); a justificativa fica sem número.
+- **Fix round 2 (re-review, `N-1`):** com dois membros, uma das duas linhas de autoria é sempre
+  `members[0]`, então o atalho continuava vivo na linha `Última alteração por`. Um terceiro membro local
+  (`THIRD_MEMBER`, `amigo@ber.dev`) permite o pareamento `owner_id: SECOND` / `updated_by: THIRD`, em que
+  nenhuma linha cai na posição zero; provado com o mutante `members[0]?.user_id` em
+  `ProjectDetailPage.tsx:352` (falha exatamente o caso novo, 1 failed / 27 passed — log
+  `t14f2-mut-m0b.log`). A equipe real tem três pessoas, então o fixture é mais fiel, não mais artificial.
+- Contagens medidas depois dos dois rounds: **95** casos nos 5 arquivos (ExpensePanel 22, ProjectDetailPage 28)
+  e **13 arquivos / 210** no gate focado (`t14f2-gate-13.log`). As âncoras do `Files:` acima são as da
+  pré-validação; onde o código assentou:
   `ProjectsPage.tsx:79,353,368-370`, `ProjectDetailPage.tsx:88,345-355`, `ExpensePanel.tsx:18-25,70,159`,
   `FinancePage.tsx:35,158`, `ClientFinancePanel.tsx:60,167`.
 
