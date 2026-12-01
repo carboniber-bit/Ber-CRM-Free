@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
   BarChart3, Bell, FolderKanban, LayoutDashboard, LogOut, Menu,
-  Settings, Target, Users, Wallet, X, type LucideIcon,
+  Settings, Target, Users, UsersRound, Wallet, X, type LucideIcon,
 } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 import { countOverdue } from '../services/followupService'
@@ -39,6 +39,7 @@ const navItems: NavItem[] = [
   { label: 'Projetos', icon: FolderKanban, to: '/projetos' },
   { label: 'Financeiro', icon: Wallet, to: '/financeiro' },
   { label: 'Relatórios', icon: BarChart3, to: '/relatorios' },
+  { label: 'Equipe', icon: UsersRound, to: '/equipe' },
   { label: 'Configurações', icon: Settings, to: '/configuracoes' },
 ]
 

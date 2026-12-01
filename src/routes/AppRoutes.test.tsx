@@ -41,6 +41,7 @@ vi.mock('../pages/LeadDetailPage', () => ({ LeadDetailPage: () => <h1>Detalhe do
 vi.mock('../pages/LeadEditPage', () => ({ LeadEditPage: () => <h1>Editar lead</h1> }))
 vi.mock('../pages/FollowUpsPage', () => ({ FollowUpsPage: () => <h1>Follow-ups</h1> }))
 vi.mock('../pages/SettingsPage', () => ({ SettingsPage: () => <h1>Configurações</h1> }))
+vi.mock('../pages/TeamPage', () => ({ TeamPage: () => <h1>Equipe</h1> }))
 vi.mock('../pages/ClientsPage', () => ({ ClientsPage: () => <h1>Clientes</h1> }))
 vi.mock('../pages/ClientNewPage', () => ({ ClientNewPage: () => <h1>Novo cliente</h1> }))
 vi.mock('../pages/ClientDetailPage', () => ({ ClientDetailPage: () => <h1>Detalhe do cliente</h1> }))
@@ -94,6 +95,7 @@ describe('AppRoutes', () => {
     ['/pipeline', 'Pipeline'],
     ['/followups', 'Follow-ups'],
     ['/configuracoes', 'Configurações'],
+    ['/equipe', 'Equipe'],
     ['/clientes', 'Clientes'],
     ['/clientes/novo', 'Novo cliente'],
     ['/clientes/cliente-1', 'Detalhe do cliente'],

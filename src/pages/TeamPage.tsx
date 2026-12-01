@@ -1,0 +1,285 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { KeyRound, Mail, UsersRound } from 'lucide-react'
+import { Button } from '../components/ui/Button'
+import { Card } from '../components/ui/Card'
+import { Input } from '../components/ui/Input'
+import { Skeleton } from '../components/ui/Skeleton'
+import { useAuth } from '../hooks/useAuth'
+import { useTeamContext } from '../hooks/useTeamContext'
+import { useToast } from '../hooks/useToast'
+import {
+  buildInviteEmailDraft,
+  formatInviteExpiry,
+  inviteDisplayStatus,
+  teamInviteUrl,
+} from '../lib/teams'
+import {
+  createOwnTeam,
+  createTeamInvite,
+  renameTeam,
+  revokeTeamInvite,
+} from '../services/teamService'
+import { TEAM_INVITE_STATUS_LABELS, type CreatedTeamInvite } from '../types/team'
+
+type BusyAction = 'create' | 'rename' | 'invite' | 'revoke'
+
+export function TeamPage() {
+  const { team, members, invites, loading, error, refresh } = useTeamContext()
+  const { user } = useAuth()
+  const { toast } = useToast()
+  const [teamName, setTeamName] = useState('')
+  const [renameValue, setRenameValue] = useState('')
+  const [inviteEmail, setInviteEmail] = useState('')
+  const [lastInvite, setLastInvite] = useState<CreatedTeamInvite | null>(null)
+  const [busy, setBusy] = useState<BusyAction | null>(null)
+
+  // `team` chega null enquanto o snapshot carrega, então useState(team.name) é impossível; o efeito precisa
+  // viver antes dos returns antecipados para não mudar a ordem dos hooks entre renders.
+  useEffect(() => {
+    setRenameValue(team?.name ?? '')
+  }, [team?.name])
+
+  if (loading && !team) return <Skeleton className="h-96" />
+
+  if (error && !team) {
+    return (
+      <div className="flex flex-col gap-5">
+        <h1 className="font-display text-xl font-bold text-ink">Equipe</h1>
+        <Card className="border-danger/40" role="alert">
+          <p className="text-sm text-danger">{error}</p>
+          <Button variant="outline" className="mt-3" onClick={() => void refresh()}>
+            Tentar novamente
+          </Button>
+        </Card>
+      </div>
+    )
+  }
+
+  if (!team) {
+    const nameTooShort = teamName.trim().length > 0 && teamName.trim().length < 2
+    const create = async (event: FormEvent) => {
+      event.preventDefault()
+      setBusy('create')
+      try {
+        await createOwnTeam(teamName)
+        setTeamName('')
+        await refresh()
+        toast('Equipe criada. Convide as outras contas para usarem os mesmos cadastros.')
+      } catch (e) {
+        toast(e instanceof Error ? e.message : 'Não foi possível criar a equipe.', 'error')
+      } finally {
+        setBusy(null)
+      }
+    }
+    return (
+      <div className="flex flex-col gap-5">
+        <h1 className="font-display text-xl font-bold text-ink">Equipe</h1>
+        <Card title="Sua equipe" dot="mint">
+          <p className="text-sm text-muted">
+            Hoje cada conta enxerga apenas os próprios dados. Ao criar uma equipe e convidar as outras
+            contas, os cadastros de leads, clientes, projetos e financeiro passam a ser os mesmos para
+            todos — inclusive o bloqueio de cadastro duplicado.
+          </p>
+          <form onSubmit={(e) => void create(e)} className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end" noValidate>
+            <Input
+              label="Nome da equipe"
+              placeholder="Ber Studio"
+              value={teamName}
+              onChange={(e) => setTeamName(e.target.value)}
+              error={nameTooShort ? 'Use pelo menos 2 caracteres.' : undefined}
+              className="sm:flex-1"
+            />
+            <Button type="submit" variant="mint" loading={busy === 'create'} disabled={teamName.trim().length < 2}>
+              <UsersRound className="h-4 w-4" />
+              Criar equipe
+            </Button>
+          </form>
+          <p className="mt-3 text-xs text-muted/70">
+            Esta conta vira administradora da equipe e tudo que ela já cadastrou passa a ser da equipe.
+          </p>
+        </Card>
+      </div>
+    )
+  }
+
+  const inviterName = members.find((member) => member.user_id === user?.id)?.full_name ?? null
+  const inviteUrl = lastInvite ? teamInviteUrl(window.location.origin, lastInvite.token) : null
+  const emailDraft = lastInvite && inviteUrl
+    ? buildInviteEmailDraft({
+        teamName: team.name,
+        inviterName,
+        inviteeEmail: lastInvite.email,
+        url: inviteUrl,
+      })
+    : null
+  const nowIso = new Date().toISOString()
+
+  const rename = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy('rename')
+    try {
+      await renameTeam(renameValue)
+      await refresh()
+      toast('Nome da equipe atualizado.')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Não foi possível renomear a equipe.', 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const invite = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy('invite')
+    try {
+      setLastInvite(await createTeamInvite(inviteEmail))
+      setInviteEmail('')
+      await refresh()
+      toast('Convite gerado. Envie o link manualmente — o sistema não dispara e-mails.')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Não foi possível gerar o convite.', 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const revoke = async (inviteId: string) => {
+    setBusy('revoke')
+    try {
+      await revokeTeamInvite(inviteId)
+      await refresh()
+      toast('Convite revogado.')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Não foi possível revogar o convite.', 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div>
+        <h1 className="font-display text-xl font-bold text-ink">Equipe</h1>
+        <p className="mt-1 text-sm text-muted">
+          {members.length} {members.length === 1 ? 'pessoa' : 'pessoas'} compartilham os mesmos cadastros.
+        </p>
+      </div>
+
+      <Card title="Equipe" dot="mint">
+        <p className="text-sm text-ink">{team.name}</p>
+        <form onSubmit={(e) => void rename(e)} className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end" noValidate>
+          <Input
+            label="Nome da equipe"
+            placeholder={team.name}
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            className="sm:flex-1"
+          />
+          <Button type="submit" variant="outline" loading={busy === 'rename'} disabled={renameValue.trim().length < 2}>
+            Salvar nome
+          </Button>
+        </form>
+        <p className="mt-3 text-xs text-muted/70">
+          O nome aparece nos convites. Ele não muda dados nem permissões: todos os membros são administradores.
+        </p>
+      </Card>
+
+      <Card title="Membros" dot="accent">
+        <ul className="flex flex-col divide-y divide-line">
+          {members.map((member) => (
+            <li key={member.user_id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+              <div>
+                <p className="text-sm text-ink">{member.full_name ?? member.email ?? 'Membro sem nome'}</p>
+                {/* Sem full_name o rótulo já é o e-mail; repetir a linha duplicaria o mesmo texto. */}
+                {member.full_name ? (
+                  <p className="text-xs text-muted">{member.email ?? 'e-mail indisponível'}</p>
+                ) : null}
+              </div>
+              <span className="text-xs text-muted">
+                {member.user_id === team.founder_user_id ? 'Fundador · ' : ''}
+                {member.user_id === user?.id ? 'você · ' : ''}
+                entrou em {formatInviteExpiry(member.joined_at)}
+              </span>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-3 text-xs text-muted/70">
+          Remover um membro não está disponível nesta versão: excluir contas afetaria o histórico das
+          linhas que ele criou. Isso entra no pacote de Segurança.
+        </p>
+      </Card>
+
+      <Card title="Convidar por e-mail" dot="lime">
+        <form onSubmit={(e) => void invite(e)} className="flex flex-col gap-4 sm:flex-row sm:items-end" noValidate>
+          <Input
+            label="E-mail para convidar"
+            type="email"
+            placeholder="irmao@exemplo.com"
+            value={inviteEmail}
+            onChange={(e) => setInviteEmail(e.target.value)}
+            className="sm:flex-1"
+          />
+          <Button type="submit" variant="mint" loading={busy === 'invite'} disabled={!inviteEmail.includes('@')}>
+            <Mail className="h-4 w-4" />
+            Gerar convite
+          </Button>
+        </form>
+        {lastInvite && inviteUrl && emailDraft && (
+          <div className="mt-4 rounded-2xl border border-lime/30 bg-lime/5 p-4" role="status">
+            <p className="text-sm font-medium text-ink">Convite para {lastInvite.email}</p>
+            <p className="mt-1 text-xs text-muted">
+              Expira em {formatInviteExpiry(lastInvite.expires_at)} e só pode ser usado uma vez, pelo e-mail
+              convidado. O Ber CRM não envia e-mails: copie o link ou abra o rascunho abaixo.
+            </p>
+            <Input
+              label="Link do convite"
+              readOnly
+              value={inviteUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              className="mt-3 bg-surface"
+            />
+            <a
+              href={`mailto:${lastInvite.email}?subject=${encodeURIComponent(emailDraft.subject)}&body=${encodeURIComponent(emailDraft.body)}`}
+              className="mt-3 inline-flex h-9 items-center gap-2 rounded-xl border border-line bg-surface px-3 text-sm text-ink transition-colors hover:bg-elevated"
+            >
+              <KeyRound className="h-4 w-4" />
+              Abrir rascunho de e-mail
+            </a>
+          </div>
+        )}
+      </Card>
+
+      <Card title="Convites" dot="pink">
+        {invites.length === 0 ? (
+          <p className="text-sm text-muted">Nenhum convite gerado ainda.</p>
+        ) : (
+          <ul className="flex flex-col divide-y divide-line">
+            {invites.map((invite) => {
+              const status = inviteDisplayStatus(invite, nowIso)
+              return (
+                <li key={invite.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div>
+                    <p className="text-sm text-ink">{invite.email}</p>
+                    <p className="text-xs text-muted">
+                      {TEAM_INVITE_STATUS_LABELS[status]} · expira em {formatInviteExpiry(invite.expires_at)}
+                    </p>
+                  </div>
+                  {status === 'pending' && (
+                    <Button
+                      variant="outline"
+                      loading={busy === 'revoke'}
+                      onClick={() => void revoke(invite.id)}
+                      aria-label={`Revogar convite para ${invite.email}`}
+                    >
+                      Revogar
+                    </Button>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </Card>
+    </div>
+  )
+}

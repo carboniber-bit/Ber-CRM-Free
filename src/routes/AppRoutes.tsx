@@ -22,6 +22,7 @@ import { ProjectNewPage } from '../pages/ProjectNewPage'
 import { ProjectDetailPage } from '../pages/ProjectDetailPage'
 import { FinancePage } from '../pages/FinancePage'
 import { NotFoundPage } from '../pages/NotFoundPage'
+import { TeamPage } from '../pages/TeamPage'
 
 const ReportsPage = lazy(() => import('../pages/ReportsPage').then((module) => ({ default: module.ReportsPage })))
 
@@ -50,6 +51,7 @@ export function AppRoutes() {
               <ReportsPage />
             </Suspense>
           )} />
+          <Route path="/equipe" element={<TeamPage />} />
           <Route path="/configuracoes" element={<SettingsPage />} />
           <Route path="/followups" element={<FollowUpsPage />} />
           <Route path="/leads/novo" element={<LeadNewPage />} />

@@ -183,7 +183,7 @@ describe('AppLayout sino de atrasados', () => {
     expect(within(bell()).queryByText('1')).toBeNull()
   })
 
-  it('exibe os nove links navegáveis na ordem e mantém Follow-ups apenas no sino', async () => {
+  it('exibe os dez links navegáveis na ordem e mantém Follow-ups apenas no sino', async () => {
     renderLayout()
     await waitFor(() => expect(countOverdue).toHaveBeenCalled())
 
@@ -191,11 +191,11 @@ describe('AppLayout sino de atrasados', () => {
     const links = within(nav).getAllByRole('link')
     expect(links.map((link) => link.textContent)).toEqual([
       'Dashboard', 'Leads', 'Oportunidades', 'Pipeline', 'Clientes', 'Projetos',
-      'Financeiro', 'Relatórios', 'Configurações',
+      'Financeiro', 'Relatórios', 'Equipe', 'Configurações',
     ])
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
       '/', '/leads', '/oportunidades', '/pipeline', '/clientes', '/projetos',
-      '/financeiro', '/relatorios', '/configuracoes',
+      '/financeiro', '/relatorios', '/equipe', '/configuracoes',
     ])
     expect(within(nav).queryByRole('link', { name: 'Follow-ups' })).toBeNull()
     expect(screen.getByText('Etapa 3 — clientes, projetos e financeiro.')).toBeTruthy()
