@@ -6992,7 +6992,8 @@ usuário era evitar repetição no cadastro de leads (a lista de leads é a de a
 - Modify: `src/pages/ClientsPage.tsx:1-17` (imports), `:54-56` (contexto), `:262-275` (bloco `dl` do card)
 - Modify: `src/pages/ClientDetailPage.tsx:1-21` (imports), `:101-103` (`ClientDetailContent`), `:303-304` (linhas de informação)
 - Test: `src/pages/ClientsPage.test.tsx` (12 sítios de render + 2 casos novos → 14 casos)
-- Test: `src/pages/ClientDetailPage.test.tsx:171-180` (harness) e **3** casos novos → 19 casos
+- Test: `src/pages/ClientDetailPage.test.tsx:171-180` (harness) e **4** casos novos → 20 casos
+  (3 da task + o quarto da fix round 1; o caso da lista não cresce — ele é reescrito com dois clientes)
 
 **Interfaces:**
 - Consumes: `useTeamContext()` → `{ members }` (Task 7), `teamMemberName` e `UNKNOWN_AUTHOR_LABEL` (Task 1), `teamValueFixture`/`FIRST_MEMBER_ID` (Task 12).
@@ -7025,7 +7026,9 @@ que impede 12 edições divergentes:
 
 ```tsx
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
-import { FIRST_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
+// SECOND_MEMBER_ID entra com a reescrita do caso da lista na fix round 1 (I-1): os dois cards precisam
+// de autores diferentes, e um único id não distingue a resolução por cliente do atalho members[0].
+import { FIRST_MEMBER_ID, SECOND_MEMBER_ID, teamValueFixture } from '../test/teamFixtures'
 ```
 
 ```tsx
@@ -7052,11 +7055,19 @@ Dentro de `describe('ClientsPage', …)`:
 
 ```tsx
   it('mostra quem cadastrou o cliente quando a conta tem equipe', async () => {
-    listClients.mockResolvedValue({ clients: [makeClient({ owner_id: FIRST_MEMBER_ID })], total: 1 })
+    listClients.mockResolvedValue({
+      clients: [
+        makeClient({ owner_id: FIRST_MEMBER_ID }),
+        makeClient({ id: 'client-2', name: 'Empresa B', owner_id: SECOND_MEMBER_ID }),
+      ],
+      total: 2,
+    })
     renderPage()
 
-    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
-    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect(await screen.findByText('Empresa B')).toBeTruthy()
+    expect(screen.getAllByText('Cadastrado por')).toHaveLength(2)
+    expect(screen.getAllByText('Bernardo')).toHaveLength(1)
+    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
   })
 
   it('não exibe autoria para uma conta sem equipe', async () => {
@@ -7071,12 +7082,28 @@ O `makeClient()` padrão usa `owner_id: 'owner-1'`, que não é membro do fixtur
 substitui por `FIRST_MEMBER_ID`. O `dt` existente é `Cadastro` (`src/pages/ClientsPage.tsx:272`) e o novo
 é `Cadastrado por` — o matcher de string do testing-library é exato, então não há colisão.
 
+**Reescrito na fix round 1 (I-1 + M-2).** A primeira versão usava um único card com
+`owner_id: FIRST_MEMBER_ID` e asserções soltas (`findByText('Cadastrado por')` +
+`getByText('Bernardo')`); `FIRST_MEMBER_ID` **é** `members[0].user_id`, então trocar a resolução por
+`teamMemberName(members, members[0].user_id)` sobrevivia verde (medido: `Tests 14 passed (14)`, exit 0).
+Com dois clientes de autores diferentes, o atalho entregaria dois 'Bernardo' e nenhum 'irmao@ber.dev', e os
+comprimentos travam a resolução *por cliente*. Duas escolhas de matcher são deliberadas: o `await` ancora no
+**nome do cliente** (`findByText('Empresa B')`) e não no rótulo — com dois cards, `findByText('Cadastrado por')`
+lançaria `Found multiple elements with the text: Cadastrado por`, uma colisão que mataria o mutante pelo motivo
+errado (M-2); e a existência do rótulo é afirmada com `getAllByText(…)` + `toHaveLength(2)`. Na ficha o singular
+continua correto: há uma única superfície de render por página.
+
 - [ ] **Step 3: Rodar para confirmar o RED**
 
 Run: `npx vitest run src/pages/ClientsPage.test.tsx`
-Expected: FAIL — 12 casos passam e `'mostra quem cadastrou o cliente…'` falha com `Unable to find an
-element with the text: Cadastrado por`. O segundo caso é guarda de regressão: já passa antes da
-implementação porque a linha ainda não existe, e não deve ser apresentado como RED.
+Expected: FAIL — **13 casos passam** (os 12 pré-existentes + `'não exibe autoria para uma conta sem equipe'`,
+que é guarda de regressão) e **1 falha**: `'mostra quem cadastrou o cliente…'` com `Unable to find an
+element with the text: Cadastrado por`. Medido: `Tests 1 failed | 13 passed (14)`
+(`t13rev-red-list.clean.txt`). A contagem anterior ("12 casos passam") estava errada em uma unidade e se
+contradizia com a frase seguinte, que já declarava o segundo caso como guarda verde — corrigido na fix
+round 1 (M-1). Com o caso reescrito (I-1), o RED continua pelo mesmo motivo: `findByText('Empresa B')`
+resolve na lista sem autoria, e a primeira asserção que exige a linha é `getAllByText('Cadastrado por')`.
+O caso de guarda não deve ser apresentado como RED.
 
 - [ ] **Step 4: Estender o tipo**
 
@@ -7171,10 +7198,9 @@ Adicionar os casos ao `describe('ClientDetailPage', …)` existente:
     }))
     renderPage()
 
-    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
-    expect(screen.getByText('Bernardo')).toBeTruthy()
-    expect(screen.getByText('Última alteração por')).toBeTruthy()
-    expect(screen.getByText('irmao@ber.dev')).toBeTruthy()
+    const criado = await screen.findByText('Cadastrado por')
+    expect(criado.parentElement?.querySelector('dd')?.textContent).toBe('Bernardo')
+    expect(screen.getByText('Última alteração por').parentElement?.querySelector('dd')?.textContent).toBe('irmao@ber.dev')
   })
 
   it('não diz que houve alteração quando quem alterou é quem cadastrou', async () => {
@@ -7183,9 +7209,19 @@ Adicionar os casos ao `describe('ClientDetailPage', …)` existente:
     }))
     renderPage()
 
-    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
-    expect(screen.getByText('Bernardo')).toBeTruthy()
+    expect((await screen.findByText('Cadastrado por')).parentElement?.querySelector('dd')?.textContent).toBe('Bernardo')
     expect(screen.queryByText('Última alteração por')).toBeNull()
+  })
+
+  it('mantém traço quando o cliente não tem updated_by registrado', async () => {
+    getClient.mockResolvedValue(makeDetail({
+      client: makeClient({ owner_id: FIRST_MEMBER_ID, updated_by: null }),
+    }))
+    renderPage()
+
+    const alterado = await screen.findByText('Última alteração por')
+    expect(alterado.parentElement?.querySelector('dd')?.textContent).toBe('—')
+    expect(screen.getByText('Cadastrado por').parentElement?.querySelector('dd')?.textContent).toBe('Bernardo')
   })
 
   it('não exibe autoria na ficha quando a conta ainda não tem equipe', async () => {
@@ -7197,7 +7233,26 @@ Adicionar os casos ao `describe('ClientDetailPage', …)` existente:
   })
 ```
 
-O caso do meio é o espelho do caso 9 que a Task 12 fechou na fix round 1: `makeClient()` do arquivo tem
+**Os quatro casos acima são a forma final da fix round 1** (I-2 + I-3), não a primeira. Duas mudanças de
+força, cada uma com um mutante medido contra ela:
+
+- **Cada nome amarrado ao `dd` do próprio `dt` (I-2).** `InfoRow` (`src/pages/ClientDetailPage.tsx:79-86`)
+  renderiza `div > dt + dd` com `<dd>{value || '—'}</dd>`, então o par é alcançável pelo `parentElement` do
+  `dt`. As asserções soltas da primeira versão (`getByText('Bernardo')` + `getByText('irmao@ber.dev')`)
+  deixavam sobreviver a inversão dos dois campos — `Cadastrado por` recebendo `updated_by` e vice-versa
+  (medido: `Tests 19 passed (19)`, exit 0). Trocados os rótulos, os dois nomes continuam presentes no
+  documento; amarrando cada um ao seu `dd`, não.
+- **Quarto caso, o traço de `updated_by` nulo (I-3).** É o único registro positivo do ramo `: null` de
+  `:314`: `makeClient()` do arquivo não declara `updated_by`, então os 16 pré-existentes já caem nesse ramo
+  sem asser nada sobre ele, e `'—'` aparece em dezenas de linhas da ficha. Remover o ternário sobrevivia
+  (medido: `Tests 19 passed (19)`, exit 0); com o caso, morre com
+  `expected 'Autor anterior' to be '—'` (exit 1).
+  A distinção que o caso grava é a mesma do comentário de `:310-312`: **`'—'` = linha anterior à migration**
+  (`updated_by` nulo, a linha existe porque `null !== owner_id` passa na guarda) versus **`'Autor anterior'` =
+  autor fora da equipe** (id presente que não está em `members`, valor de `UNKNOWN_AUTHOR_LABEL`,
+  `src/lib/teams.ts:9`). São coisas diferentes e não devem ser confundidas num teste.
+
+O segundo caso é o espelho do caso 9 que a Task 12 fechou na fix round 1: `makeClient()` do arquivo tem
 `owner_id: 'owner-1'` e os fixtures pré-existentes não declaram `updated_by`, então **sem a condição do
 Step 9 o caso simplesmente não existe** — é ele que mata o mutante de renderizar a linha sempre. Use os
 dois ids do fixture (`FIRST_MEMBER_ID`/`SECOND_MEMBER_ID`), nunca `'owner-1'`, que viraria 'Autor anterior'.
@@ -7205,12 +7260,18 @@ dois ids do fixture (`FIRST_MEMBER_ID`/`SECOND_MEMBER_ID`), nunca `'owner-1'`, q
 - [ ] **Step 8: Rodar para confirmar o RED da ficha**
 
 Run: `npx vitest run src/pages/ClientDetailPage.test.tsx`
-Expected: FAIL — os 16 casos existentes passam e **dois** dos novos falham com `Unable to find an element
-with the text: Cadastrado por`: `'mostra quem cadastrou e quem alterou…'` **e** `'não diz que houve
-alteração…'`, porque ambos abrem com `findByText('Cadastrado por')` e a linha só nasce no Step 9. O
-terceiro caso (`'não exibe autoria na ficha…'`) já passa antes do Step 9 e é guarda de regressão contra o
-mutante do gate `members.length > 0` — registre assim, não como RED. (Correção da implementação: o texto
-original prometia que só o primeiro caso falhava e contava o do meio como guarda.) Se aparecer
+Expected: FAIL — os 16 casos existentes passam e **três** dos novos falham, porque cada um abre com
+`findByText` de um rótulo que só nasce no Step 9: `'mostra quem cadastrou e quem alterou…'` e `'não diz que
+houve alteração…'` com `Unable to find an element with the text: Cadastrado por`, e
+`'mantém traço quando o cliente não tem updated_by registrado'` com
+`Unable to find an element with the text: Última alteração por`. Ou seja, `3 failed | 17 passed (20)` — os
+17 verdes são os 16 pré-existentes mais a guarda `'não exibe autoria na ficha…'`, que já passa antes do
+Step 9 e é guarda de regressão contra o mutante do gate `members.length > 0`; registre assim, não como RED.
+(Contagem corrigida duas vezes: o texto original prometia que só o primeiro caso falhava e contava o do meio
+como guarda; a fix round 1 desta task acrescentou o quarto caso, que também é RED, então o par medido com os
+três casos originais — `2 failed | 17 passed (19)`, `t13rev-red-detail.clean.txt` — passa a
+`3 failed | 17 passed (20)`. A mensagem do quarto caso é derivada do mesmo mecanismo dos outros dois, não
+corrida: reproduzir o RED agora exigiria reverter produção, fora do escopo desta round.) Se aparecer
 `useTeamContext deve ser usado dentro <TeamProvider>` nos casos existentes, o harness não foi aplicado —
 o arquivo só tem um `renderPage()`, então a correção é no helper. Não ajuste caso pré-existente que quebrar
 ao ganhar o provider: a causa seria a página, não o teste.
@@ -7253,15 +7314,20 @@ na mesma forma que a ficha de lead entregou na fix round da Task 12:
 Não usar `updated_by ? ... : null` sozinho: como o trigger carimba `updated_by` no INSERT, um cliente que
 ninguém editou ainda chega com `updated_by === owner_id` e a ficha afirmaria uma alteração que não existiu
 (é exatamente o I-2 que a Task 12 fechou; a ficha de lead em `src/pages/LeadDetailPage.tsx:389-395` é a
-referência). `null` mantém a linha com `—` porque significa "linha anterior à migration", não "autor
-desconhecido". O rótulo **Responsável** já existe na mesma lista
+referência). `null` mantém a linha com `—` porque significa **"linha anterior à migration"**, que é outra
+coisa do que **"autor fora da equipe"** — esse sim renderiza o rótulo `'Autor anterior'`
+(`UNKNOWN_AUTHOR_LABEL`, `src/lib/teams.ts:9`), porque `teamMemberName` recebe um id presente que não está
+em `members`. Não colapsar os dois casos num só: o quarto caso da fix round 1 existe justamente para gravar
+o primeiro. O rótulo **Responsável** já existe na mesma lista
 (`src/pages/ClientDetailPage.tsx:290`, `responsible_name`), então a autoria usa **Cadastrado por** —
 mesma decisão da Task 12.
 
 - [ ] **Step 10: Rodar para confirmar o GREEN da ficha**
 
 Run: `npx vitest run src/pages/ClientDetailPage.test.tsx`
-Expected: PASS — todos os casos do arquivo (16 pré-existentes + 3 novos = 19).
+Expected: PASS — todos os casos do arquivo (**16 pré-existentes + 4 novos = 20**). A soma era 19 com os três
+casos originais; o quarto (`'mantém traço quando o cliente não tem updated_by registrado'`) é da fix round 1
+desta task. Medido na round: `Tests 20 passed (20)` (`t13f1-detail-green.txt`).
 
 - [ ] **Step 11: Gate da task (focus — Ruling R8 do ledger)**
 
@@ -7272,7 +7338,10 @@ diretos do tipo `Client`:
 Run: `npx vitest run src/pages/ClientsPage.test.tsx src/pages/ClientDetailPage.test.tsx src/components/clients src/services/clientService.test.ts src/pages/PipelinePage.test.tsx`
 Expected: PASS — 7 arquivos (ClientsPage, ClientDetailPage, PipelinePage, `src/components/clients/ClientForm`,
 `src/components/clients/ClientFinancePanel`, `src/components/clients/ClientHistory` e `clientService`).
-Não existe `src/pages/ClientForm.test.tsx`.
+Não existe `src/pages/ClientForm.test.tsx`. Na fix round 1 o gate acresce **`src/pages/LeadDetailPage.test.tsx`**
+(8 arquivos): o quarto caso trava o par `'—'`/`'Autor anterior'`, que é exatamente o contrato da ficha de
+lead — é a regressão dele que se roda como vizinha. Continua sendo gate focado: `npm test` inteiro é do
+controlador.
 
 Run: `npm run build`
 Expected: exit 0 (`tsc -b` — imports não usados em `.test.tsx` quebram aqui, `noUnusedLocals`).
