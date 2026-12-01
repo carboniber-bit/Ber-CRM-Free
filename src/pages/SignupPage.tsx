@@ -19,7 +19,12 @@ export function SignupPage() {
   const [submitting, setSubmitting] = useState(false)
   const [done, setDone] = useState(false)
 
-  if (done && !inviteToken) return <Navigate to="/" replace />
+  if (done) {
+    // Com convite na URL e conta já confirmada (projeto com Auto Confirm), o caminho útil é o
+    // aceite: a sessão existe, então /convite/:token renderiza o botão "Aceitar convite".
+    if (inviteToken) return <Navigate to={`/convite/${encodeURIComponent(inviteToken)}`} replace />
+    return <Navigate to="/" replace />
+  }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()

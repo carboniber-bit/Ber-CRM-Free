@@ -71,8 +71,12 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
    As migrations criam tabelas privadas, índices, políticas RLS, triggers e RPCs transacionais.
    A migration `0009` está incluída no schema, mas não há reivindicação de que ela já tenha sido
    aplicada ou validada autenticadamente no ambiente atual.
-4. **Crie seu usuário**: Dashboard → Authentication → Users → *Add user* →
-   informe e-mail e senha (marque *Auto Confirm User*). Não há cadastro público.
+4. **Crie seu usuário**: Dashboard → Authentication → Users → *Add user* → informe e-mail e senha,
+   **deixe *Auto Confirm User* desligado** e confirme o e-mail pelo link do Supabase. Manter a
+   confirmação ligada é parte do desenho da equipe: com ela desligada, `/criar-conta` vira
+   auto-cadastro aberto no plano gratuito. Desde o WP4 existe a rota pública `/criar-conta`, criada para
+   quem recebe convite de equipe — ela cria linha em `auth.users` e conta para a cota de MAU/e-mails do
+   plano gratuito; a conta nova fica sem equipe e sem acesso a dado de terceiros até aceitar um convite.
 5. Acesse `/status` no app para validar configuração, conexão, sessão e schema de perfis; depois faça login em `/login`.
 6. Com uma sessão autenticada, execute os testes SQL
    [`etapa3_clients.sql`](supabase/tests/etapa3_clients.sql),

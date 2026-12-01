@@ -89,6 +89,21 @@ describe('SignupPage', () => {
     expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeTruthy()
   })
 
+  // F1 (I-1): com ?invite= e projeto que autoconfirma, a conta já entra logada — o caminho
+  // útil é o convite, não a tela muda no formulário.
+  it('leva de volta ao convite quando a conta já entra confirmada', async () => {
+    vi.mocked(signUp).mockResolvedValue({ needsConfirmation: false })
+    renderPage()
+    fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'Irmão' } })
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'irmao@ber.dev' } })
+    fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'secret123' } })
+    fireEvent.change(screen.getByLabelText('Repetir senha'), { target: { value: 'secret123' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Criar conta' }))
+    })
+    expect(await screen.findByRole('heading', { name: 'Convite' })).toBeTruthy()
+  })
+
   it('mostra a mensagem do servidor sem maquiar', async () => {
     vi.mocked(signUp).mockRejectedValue(new Error('Este e-mail já tem uma conta.'))
     renderPage('/criar-conta')

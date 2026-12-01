@@ -11,7 +11,20 @@ import { Input } from '../components/ui/Input'
 function internalNext(raw: string | null): string | null {
   if (!raw) return null
   if (!raw.startsWith('/')) return null
-  if (raw.startsWith('//') || raw.startsWith('/\\')) return null
+  // O que torna o guard exaustivo é a checagem de origem: o parser WHATWG já remove TAB/LF/CR
+  // e trata "\\" como "/" antes de dar o origin, então "/%09/evil.tld" (decodificado) colapsa em
+  // "//evil.tld" e cai fora. A rejeição explícita de "\\" preserva o contrato antigo
+  // (o WHATWG mapeia "/\evil.tld" para o caminho interno /evil.tld, sem lançar).
+  if (raw.includes('\\')) return null
+  let probe: URL
+  try {
+    probe = new URL(raw, 'http://ber.internal')
+  } catch {
+    // Entrada que lança não é interna: é o caso defensivo de um guard que lê query string de link.
+    return null
+  }
+  if (probe.origin !== 'http://ber.internal') return null
+  if (!probe.pathname.startsWith('/') || probe.pathname.startsWith('//')) return null
   return raw
 }
 

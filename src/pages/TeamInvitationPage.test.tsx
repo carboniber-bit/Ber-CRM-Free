@@ -111,4 +111,44 @@ describe('TeamInvitationPage', () => {
     expect(await screen.findByText('Esta conta já pertence a uma equipe.')).toBeTruthy()
     expect(refresh).not.toHaveBeenCalled()
   })
+
+  // F4 (M-1): o flag `active` do efeito de preview é a proteção contra setState depois do
+  // unmount. Este caso trava o contrato de não-vazamento: resolver o preview após desmontar
+  // não pode produzir erro de console (update em instância morta).
+  it('ignora a resposta do preview quando a página desmonta antes', async () => {
+    let resolvePreview: (value: InvitePreview) => void = () => {}
+    vi.mocked(previewTeamInvite).mockReturnValue(
+      new Promise<InvitePreview>((resolve) => { resolvePreview = resolve }),
+    )
+    const { result } = renderPage(null)
+    await waitFor(() => expect(previewTeamInvite).toHaveBeenCalled())
+    result.unmount()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    resolvePreview(pending)
+    await act(async () => { await Promise.resolve() })
+    expect(errorSpy).not.toHaveBeenCalled()
+    errorSpy.mockRestore()
+  })
+
+  // F5 (M-2): o Button força disabled={disabled || loading}; sem loading={accepting} o duplo
+  // clique dispara dois acceptTeamInvite concorrentes. O caminho de sucesso navega (o botão
+  // desaparece), então a volta ao habilitado é observada pelo caminho de falha do finally.
+  it('mantém o botão de aceite desabilitado durante o voo do aceite', async () => {
+    vi.mocked(previewTeamInvite).mockResolvedValue({ ...pending, is_mine: true })
+    let rejectAccept: (reason: Error) => void = () => {}
+    vi.mocked(acceptTeamInvite).mockReturnValue(
+      new Promise<string>((_resolve, reject) => { rejectAccept = reject }),
+    )
+    renderPage({ user: { id: 'u2', email: 'irmao@ber.dev' } } as unknown as Session)
+    const button = (await screen.findByRole('button', { name: /Aceitar convite/ })) as HTMLButtonElement
+    expect(button.disabled).toBe(false)
+    fireEvent.click(button)
+    expect(button.disabled).toBe(true)
+    await act(async () => {
+      rejectAccept(new Error('Convite expirado.'))
+      await Promise.resolve()
+    })
+    expect(button.disabled).toBe(false)
+    expect(acceptTeamInvite).toHaveBeenCalledTimes(1)
+  })
 })
