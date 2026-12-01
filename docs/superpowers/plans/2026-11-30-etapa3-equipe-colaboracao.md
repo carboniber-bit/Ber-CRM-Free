@@ -134,8 +134,10 @@ que este plano implementa, é **mover a integridade referencial composta para `t
 Consequências operacionais (todas verificáveis):
 
 1. Em cada RPC, `v_owner uuid := auth.uid()` **permanece** para os `insert`s; o que muda são os
-   103 predicados `owner_id = v_owner` → `team_id = v_team`, o guard de equipe ativa e a chave do
-   advisory lock (`v_owner` → `v_team`), para não serializar a equipe inteira por autor.
+   91 predicados `owner_id = v_owner` → `team_id = v_team` das 26 funções vivas, o guard de equipe
+   ativa e a chave do advisory lock (`v_owner` → `v_team`, 21 ocorrências), para não serializar a
+   equipe inteira por autor. (103/24 são a contagem dos arquivos inteiros, que inclui as duas
+   redefinições mortas de `update_client` — ver o inventário da Task 5.)
 2. A UI mostra **`owner_id`** como "Cadastrado por" e **`updated_by`** como "Última alteração por",
    ambos resolvidos pelo mapa de membros (`teamMemberName`). O rótulo "Responsável" já existe e aponta
    para `responsible_name` (a pessoa de contato no estabelecimento), por isso a autoria usa outro nome.
@@ -2497,10 +2499,10 @@ com `owner_id` sobrevive ao fim da migration é da **Task 6** (dona do `commit;`
 
 ---
 
-### Task 5: Seção 9 e 10 — reescrita das 26 RPCs de negócio e dos joins de relatório
+### Task 5: Seção 9, 9.1 e 10 — reescrita das 26 RPCs de negócio, das 3 triggers de 0008 e dos joins de relatório
 
 **Files:**
-- Modify: `supabase/migrations/0011_etapa3_teams.sql` (acrescentar Seção 9 e Seção 10)
+- Modify: `supabase/migrations/0011_etapa3_teams.sql` (acrescentar Seção 9, Seção 9.1 e Seção 10)
 - Modify: `supabase/tests/etapa3_teams.sql` (acrescentar casos 14 a 18 — a numeração original
   13-17 subiu uma casa porque o `savepoint t13` do harness é o caso de fechamento do C1, anexado
   pela Task 4; os blocos abaixo já estão renumerados)
@@ -2518,14 +2520,28 @@ conversão de um lead do irmão falha com "Lead não encontrado".
 
 **Inventário verificado (obtido por `grep -c` em 2026-11-30):**
 
-| Forma no SQL | Ocorrências em 0006+0008+0009 | Regra |
-| --- | --- | --- |
-| `owner_id = v_owner` | 103 | → `team_id = v_team` |
-| `v_owner::text` (todos dentro de `hashtextextended(`) | 24 | → `v_team::text` |
-| `<a>.owner_id = <b>.owner_id` (join entre tabelas) | 3 | → `<a>.team_id = <b>.team_id` |
-| `owner_id = old.owner_id` / `owner_id = new.owner_id` | 2 / 3 | → `team_id = old.team_id` / `new.team_id` |
-| `p_owner` em `resolve_expense_client_id` | 2 usos + assinatura | → `p_team` (exige `drop function`) |
-| `on conflict (owner_id, …)` | **0** | nada a fazer — os conflitos são `(creation_key)` (`0006:338`, `0009:242`), `(idempotency_key)` (`0009:921`) e um `on conflict do nothing` **sem cláusula de inferência** (`0009:1024`, dentro de `create_expense_category`), que nenhuma re-key afeta |
+| Forma no SQL | Arquivos inteiros | Só o código vivo (26 funções) | Regra |
+| --- | --- | --- | --- |
+| `owner_id = v_owner` | 103 | **91** | → `team_id = v_team` |
+| `v_owner::text` (todos dentro de `hashtextextended(`) | 24 | **21** | → `v_team::text` |
+| `<a>.owner_id = <b>.owner_id` (join entre tabelas) | 3 | 3 | → `<a>.team_id = <b>.team_id` |
+| `owner_id = old.owner_id` / `owner_id = new.owner_id` | 2 / 3 | 2 / 3 | → `team_id = old.team_id` / `new.team_id` |
+| `p_owner` em `resolve_expense_client_id` | 2 usos + assinatura | idem | → `p_team` (exige `drop function`) |
+| `on conflict (owner_id, …)` | **0** | **0** | nada a fazer — os conflitos são `(creation_key)` (`0006:338`, `0009:242`), `(idempotency_key)` (`0009:921`) e um `on conflict do nothing` **sem cláusula de inferência** (`0009:1024`, dentro de `create_expense_category`), que nenhuma re-key afeta |
+
+A coluna "arquivos inteiros" e a "só o código vivo" diferem por 12 predicados e 3 hashes por um
+motivo que o gate precisa conhecer: `update_client` é redefinido três vezes (`0006:523`,
+`0008:296`, `0009:533`) e **só a versão de `0009` é a vigente**. Os corpos mortos carregam
+6 `owner_id = v_owner` + 1 `v_owner::text` em `0006:523-638` e 6 + 2 em `0008:296-417` — 12 e 3,
+respectivamente. A extração do Step 3 é feita por nome dentro de um arquivo específico
+(`extract 0006_etapa3_clients.sql …` só puxa as quatro funções listadas, e `update_client` é pedido
+a `0009`), então os dois corpos mortos **não** entram no bruto: 103 − 12 = 91 e 24 − 3 = 21 são os
+alvos reais do arquivo derivado. Usar 103/24 como Expected é pedir um número inatingível — e um
+implementador que "fechar" a diferença re-keyando algo a mais está introduzindo predicado de
+equipe em código morto, não corrigindo a task. Quem contar o arquivo de destino (`0011`) tem ainda
+de somar os 6 `team_id = v_team` que já vinham das RPCs de equipe da Task 3 (`0011:288`, `309`,
+`348`, `364`, `375`, `421`): **91 + 6 = 97**, e `v_team::text` continua 21 (as Seções 9.1 e 10 não
+têm `hashtextextended`).
 
 Fonte autorizada por RPC (26 funções; `update_client` é redefinido 3× ao longo das migrations e a
 versão de `0009` é a vigente):
@@ -2726,7 +2742,7 @@ a saída revisada.
 
 ```bash
 : > /tmp/wp4_rpcs_raw.sql
-extract() { sed -n "/^create or replace function public\.$2(/,/^\$\$;$/p" "supabase/migrations/$1.sql" >> /tmp/wp4_rpcs_raw.sql; }
+extract() { sed -n "/^create or replace function public\.$2(/,/^\$\$;$/p" "supabase/migrations/${1%.sql}.sql" >> /tmp/wp4_rpcs_raw.sql; }
 for fn in guard_converted_lead_financials convert_lead_to_client create_client archive_client; do
   extract 0006_etapa3_clients.sql "$fn"; done
 for fn in create_project update_project set_project_status deliver_project lock_project_task_mutations reorder_project_tasks; do
@@ -2740,7 +2756,10 @@ grep -c '^create or replace function public\.' /tmp/wp4_rpcs_raw.sql
 ```
 
 Expected: `26`. Qualquer outro número significa que um nome de função está errado — corrigir a
-lista antes de continuar.
+lista antes de continuar. O `${1%.sql}` existe porque as chamadas abaixo passam o nome **com** a
+extensão (`extract 0006_etapa3_clients.sql "$fn"`); um segundo `.sql` montaria um caminho
+inexistente e o `sed` devolveria zero linhas sem erro — `raw_functions=0` é esse bug, não uma
+lista errada. Conferir também `wc -l /tmp/wp4_rpcs_raw.sql` ≈ 2.069 linhas.
 
 ```bash
 sed -E \
@@ -2758,11 +2777,14 @@ grep -c 'Equipe não ativa' /tmp/wp4_rpcs_team.sql
 grep -n 'owner_id = v_owner\|v_owner::text' /tmp/wp4_rpcs_team.sql
 ```
 
-Expected: `103`, `24`, `18`, e a última busca **vazia**. As regras têm essa ordem porque
+Expected: `91`, `21`, `18`, e a última busca **vazia**. Os dois primeiros números vêm da subtração
+dos corpos mortos do inventário acima (103 − 12 e 24 − 3); `18` são os guards de sessão que
+ganharam o guard de equipe, e os 8 restantes não declaram `v_owner` no padrão exato (trigger,
+guard multi-linha, ou `return null`) e são tratados no Step 4. As regras têm essa ordem porque
 `p.owner_id = old.owner_id` precisa casar na regra de join (com alias dos dois lados) antes da
 regra de trigger; invertê-las produziria `p.owner_id = old.team_id`.
 
-- [ ] **Step 4: Corrigir à mão as 5 exceções que o sed não cobre**
+- [ ] **Step 4: Corrigir à mão as 6 exceções que o sed não cobre**
 
 1. **`guard_converted_lead_financials`** não declara `v_owner` (é trigger `security definer`), então o
    sed só trocou os joins. Conferir linha a linha: `where lead_id = old.id and owner_id = old.owner_id`
@@ -2777,10 +2799,16 @@ drop function if exists public.resolve_expense_client_id(uuid, uuid, uuid);
 create function public.resolve_expense_client_id(p_team uuid, p_project_id uuid, p_contract_id uuid)
 ```
 
-   e no corpo, `where ... owner_id = p_owner` → `where ... team_id = p_team`. Os dois chamadores
-   dentro da Seção 9 passam `v_team` (o sed já fez isso em `create_expense`/`update_expense` se a
-   chamada for `resolve_expense_client_id(v_owner, …)` — verificar com
-   `grep -n "resolve_expense_client_id(" /tmp/wp4_rpcs_team.sql` e trocar `v_owner` por `v_team`).
+   e no corpo, `where ... owner_id = p_owner` → `where ... team_id = p_team` (são **dois** usos no
+   corpo: `0009:990` contrato e `0009:` projeto). Os chamadores são **quatro funções, cinco call
+   sites**: `create_expense` (`0009:1093`), `update_expense` (`0009:1193`), `pay_expense`
+   (`0009:1325`) e `cancel_expense` (`0009:1366` e `0009:1384`). O sed **não** troca o argumento
+   (ele só toca `owner_id = v_owner`), então trocar `resolve_expense_client_id(v_owner, …)` por
+   `(v_team, …)` é manual nos cinco:
+
+```bash
+grep -n 'resolve_expense_client_id(v_owner' /tmp/wp4_rpcs_team.sql
+```
    Reaplicar o controle de acesso com o par de novos argumentos:
 
 ```sql
@@ -2789,13 +2817,20 @@ grant execute on function public.resolve_expense_client_id(uuid, uuid, uuid) to 
 ```
 
    (é função auxiliar chamada por outras `security definer`; não deve ser executável do cliente.)
-3. **Os 7 guards multi-linha** e o **1 `return null`** não são tocados pelo sed. São exatamente:
-   `0006:268`, `0006:428`, `0006:543`, `0006:651`, `0008:316`, `0009:558`, `0009:1638` e
-   `0008:713`. Inserir manualmente o `if v_team is null …` logo após o `end if;` do guard de
-   sessão nos sete primeiros; no último (`lock_project_task_mutations`, que retorna `null` sem
-   equipe), trocar por `if v_owner is null or public.current_user_team_id() is null then return null; end if;`
-   — sem equipe não há lock a tomar, e o `null` já é o sinal de "nada travável" para o chamador.
-4. **`hashtextextended`**: os 24 `v_owner::text` são todos chaves de advisory lock, então a
+3. **Os 5 guards multi-linha** e o **1 `return null`** não são tocados pelo sed. São exatamente:
+   `0006:268` (`convert_lead_to_client`), `0006:428` (`create_client`), `0006:651`
+   (`archive_client`), `0009:558` (`update_client`), `0009:1638` (`get_expense_category_totals`) e
+   `0008:713` (`lock_project_task_mutations`). Inserir manualmente o `if v_team is null …` logo após
+   o `end if;` do guard de sessão nos cinco primeiros; no último (`lock_project_task_mutations`, que
+   retorna `null` sem equipe), trocar por `if v_owner is null or public.current_user_team_id() is null
+   then return null; end if;` — sem equipe não há lock a tomar, e o `null` já é o sinal de "nada
+   travável" para o chamador. A contagem fecha em `18 + 5 = 23` mensagens: as 26 funções menos
+   `guard_converted_lead_financials` (trigger, sem sessão), `resolve_expense_client_id` (auxiliar,
+   chamada por outras definer) e `lock_project_task_mutations` (o `return null`). Duas linhas que
+   uma versão anterior deste plano listava — `0006:543` e `0008:316` — **não** entram: são o guard de
+   sessão das duas redefinições mortas de `update_client`, o mesmo corpo morto que explica o
+   91/103 e o 21/24 acima.
+4. **`hashtextextended`**: os 21 `v_owner::text` vivos são todos chaves de advisory lock, então a
    substituição por `v_team::text` está correta, mas a semântica muda de "serialize por autor" para
    "serialize por equipe". Isso é **intencional** e desejável: parcelas de um contrato da equipe
    precisam de serialização independente de quem clicou. Registrar no comentário do cabeçalho da
@@ -2804,6 +2839,34 @@ grant execute on function public.resolve_expense_client_id(uuid, uuid, uuid) to 
    predicado `owner_id = v_owner`; permanecem `default auth.uid()` e o check continua válido. Se
    alguma RPC do inventário inserir `created_by` explicitamente com `v_owner`, deixar como está —
    é o autor, não a fronteira.
+6. **As três funções de trigger de `0008` que carregam os outros 4 predicados `old`/`new` do
+   inventário e 1 join entre tabelas** não estão na lista das 26 RPCs, porque não são chamáveis pelo
+   cliente — moram em `before`/`after` trigger. Se ficarem de fora, o re-key das policies da Task 4
+   mais a reescrita da Seção 9 produz um CRM onde dois membros existem mas o histórico do projeto é
+   decidido por autor. Acrescentar uma **Seção 9.1** depois da Seção 9, com as três funções
+   reexecutadas por `create or replace` e apenas as igualdades de autor trocadas:
+
+| Função | Local original | De | Para |
+| --- | --- | --- | --- |
+| `log_project_task_event` | `0008:136` | `where p.id = old.project_id and p.owner_id = old.owner_id` | `… and p.team_id = old.team_id` |
+| `log_project_task_event` (join `clients`) | `0008:135` | `join public.clients c on c.owner_id = p.owner_id and c.id = p.client_id` | `on c.team_id = p.team_id and c.id = p.client_id` |
+| `log_project_task_event` | `0008:142` | `where id = new.project_id and owner_id = new.owner_id` | `… and team_id = new.team_id` |
+| `log_project_revision_event` | `0008:243` | `where id = new.project_id and owner_id = new.owner_id` | `… and team_id = new.team_id` |
+| `enforce_contract_project_allocation` | `0008:277` | `where owner_id = new.owner_id and contract_id = new.id and status <> 'cancelled'` | `where team_id = new.team_id and contract_id = new.id and status <> 'cancelled'` |
+
+   Autoria não se toca: os `insert into public.client_activities (…) values (v_project.owner_id, …)`
+   continuam carimbando o autor do projeto pai — é a regra central (o `owner_id` só é garantido no
+   INSERT), e estas funções são `security definer`, portanto o INSERT escapa da RLS e não precisa
+   passar em nenhum `with check`. O que a troca conserta é o caminho de dados: com o autor do filho
+   diferente do autor do projeto, `v_project` ficava nulo e (a) o ramo `DELETE` silenciava o log e
+   (b) o ramo `UPDATE` caía em `client_activities.client_id not null` com **23502** — completar a
+   tarefa do irmão daria erro de constraint, não erro de equipe. `enforce_contract_project_allocation`
+   sem a troca somaria só os projetos do mesmo autor, ou seja, a trava de alocação do contrato
+   deixaria de ver os projetos do outro membro e permitiria alocar acima do valor contratado.
+   Grants: as três já são revogadas de `public`/`anon`/`authenticated` em `0008:290-294` e
+   `create or replace` preserva a entrada do catálogo, então nada a reaplicar. A quarta ocorrência de
+   `owner_id = old.owner_id` (`0006:25`, em `guard_converted_lead_financials`) **já** está na lista das
+   26 e é coberta pelo item 1 — não duplicar.
 
 Depois das correções:
 
@@ -2820,14 +2883,44 @@ seleções de exibição. Nenhuma delas pode ser predicado de isolamento.
 -- ===========================================================================
 -- Seção 9 — Reescrita das 26 RPCs de negocio: fronteira passa a ser a equipe
 -- ---------------------------------------------------------------------------
--- Derivada mecanicamente de 0006/0008/0009 (sed, Task 5) com as 5 exceções
+-- Derivada mecanicamente de 0006/0008/0009 (sed, Task 5) com as 6 excecoes
 -- corrigidas a mao. Regras aplicadas:
---   owner_id = v_owner        -> team_id = v_team          (103x)
---   v_owner::text (locks)     -> v_team::text              (24x, serializa por equipe)
---   a.owner_id = b.owner_id   -> a.team_id = b.team_id     (3x)
---   owner_id = old/new.owner  -> team_id = old/new.team_id (5x)
--- As 400 linhas de INSERT continuam usando v_owner := auth.uid() como autor da
--- linha; o que mudou e apenas o criterio de alcance.
+--   owner_id contra v_owner          -> team_id contra v_team     (91x)
+--   v_owner em hashtextextended      -> v_team                    (21x, serializa por equipe)
+--   owner_id dos dois lados do join  -> team_id dos dois lados    (1x + 2x na 9.1)
+--   owner_id igual a old/new da linha-> team_id igual a old/new   (1x + 4x na 9.1)
+-- As ~400 linhas de INSERT continuam usando v_owner := auth.uid() como autor da
+-- linha; o que mudou e apenas o criterio de alcance. guard_team_immutable (Seção 8)
+-- e a forca que impede reatribuir o autor depois do INSERT.
+--
+-- Contagem vs inventario (nao e ajuste de regra, e diferenca de universo): o
+-- inventario da task mede os arquivos 0006+0008+0009 inteiros (103 / 24 / 3 / 2+3).
+-- As 26 RPCs vigentes contem 91 / 21 / 1 / 1. Os 12 + 3 que faltam sao as duas
+-- redefinicoes mortas de update_client (0006:523 e 0008:296), substituidas pela de
+-- 0009:533 — codigo que esta secao NAO reescreve porque a extracao e por nome e a
+-- versao vigente ja era a de 0009. Os 4 predicados old/new e o join que moram em
+-- triggers de 0008 (0008:135, 136, 142, 243, 277) vao na subsecao 9.1 abaixo: sem
+-- eles restariam predicados de isolamento por autor vivos, e a Regra 4 da task
+-- pede zero.
+--
+-- Semantica dos advisory locks: os 21 hashtextextended sobre a equipe sao chaves de
+-- pg_advisory_xact_lock, nao predicados de alcance. A serializacao passa de "por
+-- autor" para "por equipe" — intencional e desejavel: parcelas de um contrato da
+-- equipe precisam de serializacao independentemente de quem clicou. Consequencia
+-- aceita: dois membros que gravam ao mesmo tempo competem pela mesma lock (mais
+-- espera, nunca menos correcao).
+--
+-- Autoria preservada (regra do WP): owner_id continua auth.uid() em todo INSERT e
+-- updated_by / created_by seguem o mesmo. So isolamento, hashes de idempotencia e
+-- joins entre tabelas mudaram para team_id.
+--
+-- Guards de equipe: 18 inseridos pelo sed (forma de linha unica), 5 inseridos a mao
+-- (forma multi-linha: convert_lead_to_client, create_client, archive_client,
+-- update_client, get_expense_category_totals) e 1 em lock_project_task_mutations,
+-- que nao levanta excecao: sem equipe nao ha lock a tomar, entao o return null ja e
+-- o sinal de "nada travavel" para o chamador.
+-- Mensagem unica: 'Equipe não ativa: crie sua equipe ou aceite um convite.' com
+-- SQLSTATE 42501 — a Task 7 traduz este texto exato, paraphrase quebra o binding.
 -- ===========================================================================
 ```
 
@@ -2848,11 +2941,27 @@ silencia o cliente (caso 16).
 -- ===========================================================================
 -- Seção 10 — Views e RPCs de relatorio: joins de integridade passam a ser de equipe
 -- ===========================================================================
--- Reexecuta, ja re-keyed, as cinco views e as seis RPCs de 0010 que possuem
--- predicado "<alias>.owner_id = <alias>.owner_id". Todas as definicoes de 0010
--- usam "create or replace", entao reexecutar aqui e idempotente.
+-- Reexecuta, ja re-keyed, as cinco views e as nove funcoes de 0010 que possuem
+-- igualdade de autor entre os dois aliases do join, ou dependem delas. Todas as
+-- definicoes de 0010 usam "create or replace", entao reexecutar aqui e idempotente.
 -- Isolamento nao muda: as funcoes continuam security invoker e dependem das
--- policies _team_* da Secao 7.
+-- policies _team_* da Seção 7.
+--
+-- Dos 13 joins do inventario (0010:189, 190, 197, 247, 269, 292, 293, 294, 437,
+-- 449, 461, 472, 1109) os 13 viram team_id = team_id e nenhum owner_id sobra nas
+-- dez definicoes reexecutadas. Com dois autores na equipe, um INNER JOIN desses
+-- descartava dinheiro (harness t15) e um LEFT JOIN silenciava o cliente (t16).
+--
+-- 0010:472 (join lead_client_links dentro de cohort_conversions, em
+-- get_report_prospecting): conferido — a query agrupa por l.id, l.created_at e nao
+-- seleciona owner_id em lugar nenhum, entao o re-key nao converte agrupamento por
+-- autor em agrupamento por equipe. Nada a registrar na Task 12 por esse motivo.
+--
+-- Nao reexecutado de proposito: report_require_session, report_validate_period,
+-- report_normalize_niche, report_bucket(s), report_rate(_json) e
+-- report_consolidated_groups — nenhum deles tem join por autor (verificado por
+-- grep no arquivo inteiro: as 13 ocorrencias estao todas nas dez definicoes acima).
+-- ===========================================================================
 ```
 
 Gerar o corpo com o mesmo processo mecânico:
@@ -2861,7 +2970,7 @@ Gerar o corpo com o mesmo processo mecânico:
 : > /tmp/wp4_reports_raw.sql
 for fn in report_client_dimensions report_project_dimensions report_financial_entries \
           report_consolidated_facts report_export_detail; do
-  sed -n "/^create or replace view public\.$fn$/,/^;$/p" supabase/migrations/0010_etapa3_reports.sql >> /tmp/wp4_reports_raw.sql
+  sed -n "/^create or replace view public\.$fn$/,/;$/p" supabase/migrations/0010_etapa3_reports.sql >> /tmp/wp4_reports_raw.sql
 done
 for fn in get_report_prospecting get_report_opportunities get_report_clients get_report_projects \
           get_report_financial get_report_consolidated get_report_export get_report_filter_options \
@@ -2879,13 +2988,27 @@ grep -c '\.team_id = .*\.team_id' /tmp/wp4_reports_team.sql
 grep -n '\.owner_id = .*\.owner_id' /tmp/wp4_reports_team.sql
 ```
 
-Expected: a primeira contagem do bruto é `13` e a do transformado é `0`. A segunda regra é
-redundante de propósito (protege contra alias com `as`); se ela aparecer no diff final, remover.
+O terminator da view é `/;$/`, **não** `/^;$/`: nenhuma linha de `0010` é um `;` sozinho (as views
+terminam grudadas no alias do `lateral`, por exemplo `) latest_contract on true;`), e `/^;$/` faria o
+`sed` varrer o arquivo até o próximo `$$;` e devolver blocos gigantes ou zero. Contar as definições
+extraídas antes de colar:
 
-Cole o resultado na Seção 10. **Atenção a um caso que o sed não pode cobrir**: `0010:472` é
-`join public.lead_client_links lc on lc.lead_id = l.id and lc.owner_id = l.owner_id` dentro de uma
-contagem de conversões — conferir se a query também seleciona `owner_id` para agrupar; se sim, o
-agrupamento por autor vira agrupamento por equipe e a Task 12 precisa registrar isso.
+```bash
+echo "views=$(grep -c '^create or replace view public\.' /tmp/wp4_reports_raw.sql) funcs=$(grep -c '^create or replace function public\.' /tmp/wp4_reports_raw.sql) linhas=$(wc -l < /tmp/wp4_reports_raw.sql)"
+```
+
+Expected: `views=5 funcs=9` e `linhas` ≈ 1.530. A primeira contagem do bruto é `13`, a do
+transformado é `0`, e a contagem de `\.team_id = .*\.team_id` no transformado é `13` — os mesmos 13
+casos do inventário, trocados de chave. A segunda regra do `sed` é redundante de propósito (protege
+contra alias com `as`); se ela aparecer no diff final, remover. Nem todas as 14 definições carregam o predicado: só
+`report_client_dimensions` (3), `report_financial_entries` (5), `get_report_prospecting` (4) e
+`get_report_financial` (1) têm `owner_id` em `0010` — os outros dez nomes são reexecutados porque
+consultam essas views ou porque a lista foi mantida como superconjunto conservador; como todos os
+`create or replace` de `0010` são idempotentes e `security invoker`, reexecutar não muda
+comportamento nem grants.
+
+Cole o resultado na Seção 10.
+
 
 - [ ] **Step 7: Gate estático da reescrita**
 
@@ -2895,11 +3018,31 @@ grep -c 'owner_id = v_owner' supabase/migrations/0011_etapa3_teams.sql
 grep -c 'Equipe não ativa' supabase/migrations/0011_etapa3_teams.sql
 grep -c 'v_team::text' supabase/migrations/0011_etapa3_teams.sql
 grep -c '^create or replace function public\.' supabase/migrations/0011_etapa3_teams.sql
+grep -cE '\b[a-z_]+\.owner_id = [a-z_]+\.owner_id\b' supabase/migrations/0011_etapa3_teams.sql
+grep -cE 'owner_id = (old|new)\.owner_id' supabase/migrations/0011_etapa3_teams.sql
+grep -c 'p_owner' supabase/migrations/0011_etapa3_teams.sql
 ```
 
-Expected: `≥ 103`, **`0`**, `≥ 18`, `≥ 24`, e a contagem total de funções `= 26 (Task 5) + 7
-(Task 3) + 2 helpers (Task 3) + as views/RPCs de relatório como funções`. Se `owner_id = v_owner`
-for diferente de zero, existe predicado de isolamento antigo vivo — corrigir antes de aplicar.
+Expected: **`97`, `0`, `25`, `21`, `50`, `0`, `1` (comentário), `0`**. Cada número é
+o fechado, não um piso — a aritmética está no inventário acima:
+
+- `97` = 91 da Seção 9 + os 6 `team_id = v_team` que já vinham das RPCs de equipe da Task 3
+  (`0011:288`, `309`, `348`, `364`, `375`, `421`). As Seções 9.1 e 10 contribuem **zero** para este
+  contador porque re-keyam `= old.team_id` / `= new.team_id` / join entre aliases, não `= v_team`.
+  Um Expected de `≥ 103` aqui é inatingível por construção: os 12 a mais vivem nas duas redefinições
+  mortas de `update_client`.
+- `0` em `owner_id = v_owner`: qualquer resíduo é predicado de isolamento antigo vivo.
+- `25` = 23 mensagens `Equipe não ativa` lançadas de fato (18 do sed + 5 à mão) + 2 citações em
+  comentário (`0011:553` e `0011:1276`). As RPCs de equipe da Seção 5 usam outra mensagem.
+- `21` = os 21 `v_team::text`; nada em 9.1/10 usa `hashtextextended`.
+- `50` = 12 funções das Seções 1-8.5 + 26 da Seção 9 + 3 da Seção 9.1 + 9 da Seção 10. As 5 views da
+  Seção 10 não contam (são `create or replace view`).
+- `0` igualdade de autor entre aliases e `0` `p_owner`: resíduo puro. O `1` de
+  `owner_id = (old|new)\.owner_id` é a linha `0011:147`, que é prosa sobre o audit trail legado — se
+  aparecer em código, a Seção 9.1 ficou incompleta.
+
+Se `owner_id = v_owner` for diferente de zero, existe predicado de isolamento antigo vivo — corrigir
+antes de aplicar.
 
 - [ ] **Step 8: Rodar o harness completo e o gate do projeto**
 
@@ -7520,7 +7663,9 @@ Relatório do WP4, no mesmo formato usado nos WPs anteriores, contendo no mínim
 ponto de backup; as contagens do Step 3; o resultado caso a caso do Step 2; o smoke do Step 4 com
 passou/falhou/pendente; o filtro de autor agregado de Relatórios que ficou **adiado** de propósito (as 8
 funções de agregação têm ~1.450 linhas de corpo e `create or replace` não muda lista de argumentos —
-doc `0010:393-1836`); os 16 joins de igualdade de dono re-keyed pela Seção 10; `team_author_label` existir
+doc `0010:393-1836`); as 16 igualdades de autor entre aliases re-keyed pelas Seções 9, 9.1 e 10 (13 de
+`0010` na Seção 10, `0009:1486` na Seção 9, `0008:135`/`0008:136` na Seção 9.1; as duas últimas contam
+uma vez cada porque `0008:136` casa tanto na regra de join quanto na de trigger); `team_author_label` existir
 porque `profiles` permanece pessoal; a escolha do rótulo "Cadastrado por" (colisão com `responsible_name`) e
 o custo de harness (~40 pontos de `render`); e os arquivos de documentação que **não** existem no
 repositório (`docs/supabase-schema.md`, `docs/TEST-PLAN.md`) — por isso a documentação foi para o README.

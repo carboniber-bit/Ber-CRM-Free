@@ -1238,7 +1238,7 @@ create index if not exists expense_categories_team_active_idx on public.expense_
 -- ===========================================================================
 -- Seção 9 — Reescrita das 26 RPCs de negocio: fronteira passa a ser a equipe
 -- ---------------------------------------------------------------------------
--- Derivada mecanicamente de 0006/0008/0009 (sed, Task 5) com as 5 excecoes
+-- Derivada mecanicamente de 0006/0008/0009 (sed, Task 5) com as 6 excecoes
 -- corrigidas a mao. Regras aplicadas:
 --   owner_id contra v_owner          -> team_id contra v_team     (91x)
 --   v_owner em hashtextextended      -> v_team                    (21x, serializa por equipe)
@@ -1251,11 +1251,12 @@ create index if not exists expense_categories_team_active_idx on public.expense_
 -- Contagem vs inventario (nao e ajuste de regra, e diferenca de universo): o
 -- inventario da task mede os arquivos 0006+0008+0009 inteiros (103 / 24 / 3 / 2+3).
 -- As 26 RPCs vigentes contem 91 / 21 / 1 / 1. Os 12 + 3 que faltam sao as duas
--- redefinicoes mortas de update_client (0006:523 e 0008:296, substituidas pela de
--- 0009:533) — codigo que esta secao reescreve justamente por nao existir mais. Os
--- 4 predicados old/new e o join que moram em triggers de 0008 (0008:135, 136, 142,
--- 243, 277) vao na subsecao 9.1 abaixo: sem eles restariam predicados de
--- isolamento por autor vivos, e a Regra 4 da task pede zero.
+-- redefinicoes mortas de update_client (0006:523 e 0008:296), substituidas pela de
+-- 0009:533 — codigo que esta secao NAO reescreve porque a extracao e por nome e a
+-- versao vigente ja era a de 0009. Os 4 predicados old/new e o join que moram em
+-- triggers de 0008 (0008:135, 136, 142, 243, 277) vao na subsecao 9.1 abaixo: sem
+-- eles restariam predicados de isolamento por autor vivos, e a Regra 4 da task
+-- pede zero.
 --
 -- Semantica dos advisory locks: os 21 hashtextextended sobre a equipe sao chaves de
 -- pg_advisory_xact_lock, nao predicados de alcance. A serializacao passa de "por
