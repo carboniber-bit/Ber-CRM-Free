@@ -90,8 +90,9 @@
 -- se o cliente interrompe no primeiro erro, nada depois do primeiro RED executa. **Qual dos dois
 -- ocorre depende do comportamento do cliente diante do primeiro erro e sera estabelecido pela
 -- sessao da Task 16** - este cabecalho nao afirma nem uma coisa nem outra, entao "t13 verde" so
--- pode ser lido junto dessa observacao. Os casos que ainda dependem da Task 5 (t10, t12) ficam
--- por ultimo de proposito, justamente para que o erro deles nao seja a causa de o t13 (que prova
+-- pode ser lido junto dessa observacao. Os casos que dependem da Task 5 (t10, t12 e
+-- os casos 14..18, todos vermelhos ate a reescrita das RPCs) ficam depois do t13 de
+-- proposito, justamente para que o erro deles nao seja a causa de o t13 (que prova
 -- o C1 e depende so das Secoes 5 a 8.5) nunca executar.
 -- ===========================================================================
 begin;

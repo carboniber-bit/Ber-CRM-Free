@@ -1242,9 +1242,12 @@ create index if not exists expense_categories_team_active_idx on public.expense_
 -- corrigidas a mao. Regras aplicadas:
 --   owner_id contra v_owner          -> team_id contra v_team     (91x)
 --   v_owner em hashtextextended      -> v_team                    (21x, serializa por equipe)
---   owner_id dos dois lados do join  -> team_id dos dois lados    (1x + 2x na 9.1)
+--   owner_id dos dois lados do join  -> team_id dos dois lados    (1x + 1x na 9.1)
 --   owner_id igual a old/new da linha-> team_id igual a old/new   (1x + 4x na 9.1)
--- As ~400 linhas de INSERT continuam usando v_owner := auth.uid() como autor da
+-- Os dois baldes nao se sobrepoe: 0008:136, o predicado do projeto contra a
+-- propria linha, tem aparencia de join entre aliases mas e a forma old/new —
+-- portanto conta so no segundo balde.
+-- As 247 linhas de INSERT continuam usando v_owner := auth.uid() como autor da
 -- linha; o que mudou e apenas o criterio de alcance. guard_team_immutable (Seção 8)
 -- e a forca que impede reatribuir o autor depois do INSERT.
 --
@@ -1905,7 +1908,7 @@ declare
   v_owner uuid := auth.uid();
   v_team uuid := public.current_user_team_id();
 begin
-  if v_owner is null or public.current_user_team_id() is null then return null; end if;
+  if v_owner is null or v_team is null then return null; end if;
   perform pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(v_team::text || ':project_tasks', 0)
   );
@@ -3535,7 +3538,7 @@ $$;
 --
 -- Dos 13 joins do inventario (0010:189, 190, 197, 247, 269, 292, 293, 294, 437,
 -- 449, 461, 472, 1109) os 13 viram team_id = team_id e nenhum owner_id sobra nas
--- dez definicoes reexecutadas. Com dois autores na equipe, um INNER JOIN desses
+-- catorze definicoes reexecutadas. Com dois autores na equipe, um INNER JOIN desses
 -- descartava dinheiro (harness t15) e um LEFT JOIN silenciava o cliente (t16).
 --
 -- 0010:472 (join lead_client_links dentro de cohort_conversions, em
@@ -3546,7 +3549,9 @@ $$;
 -- Nao reexecutado de proposito: report_require_session, report_validate_period,
 -- report_normalize_niche, report_bucket(s), report_rate(_json) e
 -- report_consolidated_groups — nenhum deles tem join por autor (verificado por
--- grep no arquivo inteiro: as 13 ocorrencias estao todas nas dez definicoes acima).
+-- grep no arquivo inteiro: as 13 ocorrencias estao todas em quatro das catorze
+-- reexecutadas — report_client_dimensions 3, report_financial_entries 5,
+-- get_report_prospecting 4, get_report_financial 1).
 -- ===========================================================================
 create or replace view public.report_client_dimensions
 with (security_invoker = true)

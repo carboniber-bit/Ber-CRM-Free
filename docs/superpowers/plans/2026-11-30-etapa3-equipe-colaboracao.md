@@ -2800,15 +2800,19 @@ create function public.resolve_expense_client_id(p_team uuid, p_project_id uuid,
 ```
 
    e no corpo, `where ... owner_id = p_owner` → `where ... team_id = p_team` (são **dois** usos no
-   corpo: `0009:990` contrato e `0009:` projeto). Os chamadores são **quatro funções, cinco call
-   sites**: `create_expense` (`0009:1093`), `update_expense` (`0009:1193`), `pay_expense`
-   (`0009:1325`) e `cancel_expense` (`0009:1366` e `0009:1384`). O sed **não** troca o argumento
-   (ele só toca `owner_id = v_owner`), então trocar `resolve_expense_client_id(v_owner, …)` por
-   `(v_team, …)` é manual nos cinco:
+   corpo: `0009:990` o contrato e `0009:996` o projeto). Os chamadores são **quatro funções, quatro
+   call sites**: `create_expense` (`0009:1093`), `update_expense` (`0009:1193`), `pay_expense`
+   (`0009:1325`) e `cancel_expense` (`0009:1366`). A linha `0009:1384` **não** é chamada — é o
+   `revoke all on function public.resolve_expense_client_id(uuid, uuid, uuid)` que vem logo depois
+   de `cancel_expense`; contá-la como call site produziria um gate de `5` inatingível. O sed **não**
+   troca o argumento (ele só toca `owner_id = v_owner`), então trocar
+   `resolve_expense_client_id(v_owner, …)` por `(v_team, …)` é manual nos quatro:
 
 ```bash
 grep -n 'resolve_expense_client_id(v_owner' /tmp/wp4_rpcs_team.sql
 ```
+
+Expected: **4** linhas, e zero depois da troca (`grep -c 'resolve_expense_client_id(v_team' ` = `4`).
    Reaplicar o controle de acesso com o par de novos argumentos:
 
 ```sql
@@ -2822,8 +2826,10 @@ grant execute on function public.resolve_expense_client_id(uuid, uuid, uuid) to 
    (`archive_client`), `0009:558` (`update_client`), `0009:1638` (`get_expense_category_totals`) e
    `0008:713` (`lock_project_task_mutations`). Inserir manualmente o `if v_team is null …` logo após
    o `end if;` do guard de sessão nos cinco primeiros; no último (`lock_project_task_mutations`, que
-   retorna `null` sem equipe), trocar por `if v_owner is null or public.current_user_team_id() is null
-   then return null; end if;` — sem equipe não há lock a tomar, e o `null` já é o sinal de "nada
+   retorna `null` sem equipe), trocar por `if v_owner is null or v_team is null then return null;
+   end if;` — `v_team` já está declarado e inicializado no bloco `declare` dessa função, então a
+   forma curta evita a segunda chamada e não deixa as duas fontes divergirem na mesma frase. Sem
+   equipe não há lock a tomar, e o `null` já é o sinal de "nada
    travável" para o chamador. A contagem fecha em `18 + 5 = 23` mensagens: as 26 funções menos
    `guard_converted_lead_financials` (trigger, sem sessão), `resolve_expense_client_id` (auxiliar,
    chamada por outras definer) e `lock_project_task_mutations` (o `return null`). Duas linhas que
@@ -2887,9 +2893,12 @@ seleções de exibição. Nenhuma delas pode ser predicado de isolamento.
 -- corrigidas a mao. Regras aplicadas:
 --   owner_id contra v_owner          -> team_id contra v_team     (91x)
 --   v_owner em hashtextextended      -> v_team                    (21x, serializa por equipe)
---   owner_id dos dois lados do join  -> team_id dos dois lados    (1x + 2x na 9.1)
+--   owner_id dos dois lados do join  -> team_id dos dois lados    (1x + 1x na 9.1)
 --   owner_id igual a old/new da linha-> team_id igual a old/new   (1x + 4x na 9.1)
--- As ~400 linhas de INSERT continuam usando v_owner := auth.uid() como autor da
+-- Os dois baldes nao se sobrepoe: 0008:136, o predicado do projeto contra a
+-- propria linha, tem aparencia de join entre aliases mas e a forma old/new —
+-- portanto conta so no segundo balde.
+-- As 247 linhas de INSERT continuam usando v_owner := auth.uid() como autor da
 -- linha; o que mudou e apenas o criterio de alcance. guard_team_immutable (Seção 8)
 -- e a forca que impede reatribuir o autor depois do INSERT.
 --
@@ -2949,7 +2958,7 @@ silencia o cliente (caso 16).
 --
 -- Dos 13 joins do inventario (0010:189, 190, 197, 247, 269, 292, 293, 294, 437,
 -- 449, 461, 472, 1109) os 13 viram team_id = team_id e nenhum owner_id sobra nas
--- dez definicoes reexecutadas. Com dois autores na equipe, um INNER JOIN desses
+-- catorze definicoes reexecutadas. Com dois autores na equipe, um INNER JOIN desses
 -- descartava dinheiro (harness t15) e um LEFT JOIN silenciava o cliente (t16).
 --
 -- 0010:472 (join lead_client_links dentro de cohort_conversions, em
@@ -2960,7 +2969,9 @@ silencia o cliente (caso 16).
 -- Nao reexecutado de proposito: report_require_session, report_validate_period,
 -- report_normalize_niche, report_bucket(s), report_rate(_json) e
 -- report_consolidated_groups — nenhum deles tem join por autor (verificado por
--- grep no arquivo inteiro: as 13 ocorrencias estao todas nas dez definicoes acima).
+-- grep no arquivo inteiro: as 13 ocorrencias estao todas em quatro das catorze
+-- reexecutadas — report_client_dimensions 3, report_financial_entries 5,
+-- get_report_prospecting 4, get_report_financial 1).
 -- ===========================================================================
 ```
 
@@ -3296,23 +3307,37 @@ bloqueada pelo trigger (11.4), que é a linha de defesa primária.
 -- 11.3 Unicidade por equipe. O indice e condicional: NULL nunca colide, entao
 -- lead sem telefone fica livre. phone_canonical e whatsapp_canonical formam um
 -- par unico separado para nao impedir que o mesmo numero apareca nos dois campos.
+-- Cada tupla da lista abaixo espelha EXATAMENTE a definicao do indice criado logo
+-- depois: se a expressao divergir, a auditoria passa e o create unique index falha
+-- 23505 no meio da transacao — o custo que este DO existe para evitar.
 do $$
 declare
+  v_spec record;
   v_conflicts bigint;
 begin
-  select count(*) into v_conflicts from (
-    select phone_canonical from public.leads
-    where phone_canonical is not null
-    group by team_id, phone_canonical having count(*) > 1
-  ) as dup;
-  if v_conflicts > 0 then
-    raise exception
-      '% telefone(s) repetido(s) dentro da mesma equipe. Resolver com '
-      || '''select team_id, phone_canonical, count(*), array_agg(name) from public.leads '
-      || 'where phone_canonical is not null group by 1,2 having count(*) > 1;'' antes de aplicar 0011.',
-      v_conflicts
-      using errcode = 'P0001';
-  end if;
+  for v_spec in
+    select * from (values
+      ('leads', 'phone_canonical', 'phone_canonical is not null'),
+      ('leads', 'email_canonical', 'email_canonical is not null'),
+      ('leads', 'instagram_canonical', 'instagram_canonical is not null'),
+      ('clients', 'cnpj_digits', 'cnpj_digits is not null'),
+      ('expense_categories', 'lower(pg_catalog.btrim(name))', 'true')
+    ) as s(tbl, expr, pred)
+  loop
+    execute format(
+      'select count(*) from (select team_id, %1$s as k from public.%2$s where %3$s '
+      || 'group by team_id, %1$s having count(*) > 1) d',
+      v_spec.expr, v_spec.tbl, v_spec.pred
+    ) into v_conflicts;
+    if v_conflicts > 0 then
+      raise exception
+        '% conflito(s) de duplicidade por equipe em public.%. Resolver antes de aplicar 0011 com: '
+        || 'select team_id, % as chave, count(*), array_agg(id) from public.% where % '
+        || 'group by 1, 2 having count(*) > 1;',
+        v_conflicts, v_spec.tbl, v_spec.expr, v_spec.tbl, v_spec.pred
+        using errcode = 'P0001';
+    end if;
+  end loop;
 end $$;
 
 create unique index if not exists leads_team_phone_key
@@ -3330,6 +3355,16 @@ create unique index if not exists clients_team_cnpj_idx
 create unique index if not exists expense_categories_team_name_key
   on public.expense_categories (team_id, lower(pg_catalog.btrim(name)));
 ```
+
+As cinco tuplas da lista `values` são literais deste arquivo — nenhuma vem de entrada do usuário,
+então o `format` não é vetor de injeção. A auditoria cobre os **cinco** índices `unique` (três de
+`leads`, um de `clients`, um de `expense_categories`) e deixa fora o
+`leads_team_whatsapp_idx`, que não é único. O motivo de não auditar só o telefone: dois irmãos que
+cadastraram o mesmo CNPJ em suas equipes pessoais trazem os dois clientes para a mesma equipe na
+fusão da Seção 6, e nesse caso o `clients_team_cnpj_idx` estouraria 23505 no meio da transação sem
+dizer quais linhas reconciliar — exatamente o cenário que a decisão "Bloquear duplicidade" da spec
+prevê. Antes, a migration falha com a lista de `team_id` e `cnpj_digits`; depois, ela falha com um
+`index key contains duplicate values` que exige consulta manual para descobrir.
 
 Os índices antigos `clients_owner_cnpj_idx` (0006:78) e `expense_categories_owner_name_key`
 (0009:14) **permanecem**: são mais restritivos que os de equipe? Não — são mais fracos (escopo por
