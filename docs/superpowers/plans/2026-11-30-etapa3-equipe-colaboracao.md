@@ -6526,7 +6526,7 @@ provider nenhum — `ClientsPage.test.tsx` tem 12 sítios de `render`, `Projects
 
 ```ts
 import type { TeamContextValue } from '../components/teams/teamContext'
-import type { Team, TeamMember, TeamSnapshot } from '../types/team'
+import type { Team, TeamInvite, TeamMember, TeamSnapshot } from '../types/team'
 
 export const FIRST_MEMBER_ID = '00000000-0000-0000-0000-000000000201'
 export const SECOND_MEMBER_ID = '00000000-0000-0000-0000-000000000202'
@@ -6544,19 +6544,29 @@ export const memberFixtures: TeamMember[] = [
   { user_id: SECOND_MEMBER_ID, email: 'irmao@ber.dev', full_name: null, role: 'admin', joined_at: '2026-11-21T12:00:00Z' },
 ]
 
+// Identidades estáveis: `invites` e `refresh` são constantes de módulo, não valores novos por chamada,
+// porque o contrato de `teamContext.ts:14-17` exige que as listas do valor não mudem de identidade a
+// cada render. `refresh` é noop (não `vi.fn()`): nenhum consumidor atual do fixture asser a chamada
+// — quem precisa de espião sobrescreve `refresh` no `overrides`.
+const EMPTY_INVITES: TeamInvite[] = []
+const NOOP_REFRESH = async () => {}
+
+// `snapshot` e `team` são derivados de `members`. Quem sobrescreve `team` ou `snapshot` explicitamente
+// assume a coerência dos três: o provider real nunca publica `snapshot: null` com `members` cheios, e
+// o contrato de quando `snapshot === null` está em `src/components/teams/teamContext.ts:7-11`.
 export function teamValueFixture(overrides: Partial<TeamContextValue> = {}): TeamContextValue {
   const members = overrides.members ?? memberFixtures
   const snapshot: TeamSnapshot | null = members.length > 0
-    ? { team: teamFixture, members, invites: [], generated_at: '2026-11-30T12:00:00Z' }
+    ? { team: teamFixture, members, invites: EMPTY_INVITES, generated_at: '2026-11-30T12:00:00Z' }
     : null
   return {
     snapshot,
     team: members.length > 0 ? teamFixture : null,
     members,
-    invites: [],
+    invites: EMPTY_INVITES,
     loading: false,
     error: null,
-    refresh: async () => {},
+    refresh: NOOP_REFRESH,
     ...overrides,
   }
 }
@@ -6565,7 +6575,9 @@ export function teamValueFixture(overrides: Partial<TeamContextValue> = {}): Tea
 `refresh` é um noop `async` em vez de `vi.fn()` para o módulo não importar o Vitest; quem precisar
 espiar usa `teamValueFixture({ refresh: vi.fn() })`. O segundo membro tem `full_name: null` de propósito
 — exercita o caminho `match?.full_name ?? match?.email` de `teamMemberName` (Task 1), que aparece como
-`irmao@ber.dev`.
+`irmao@ber.dev`. `invites` e `refresh` **não** podem ser literais novos por chamada: as Tasks 9/10/12
+colocam `members`/`invites` em array de dependências, e o fixture vai ser copiado para harnesses com
+re-render nas Tasks 13/14.
 
 `src/pages/LeadsPage.test.tsx` tem hoje um único teste e renderiza `LeadsPage` sem provider de equipe
 (linhas 38-45). Como `LeadsPage` vai chamar `useTeamContext()` — que **lança** fora do provider, decisão
@@ -6645,12 +6657,14 @@ describe('LeadsPage tabela responsiva', () => {
 
   it('aplica o filtro do autor escolhido', async () => {
     renderPage()
-    const select = await screen.findByLabelText('Cadastrado por')
+    const status = await screen.findByLabelText('Status')
+    fireEvent.change(status, { target: { value: 'negociando' } })
 
+    const select = await screen.findByLabelText('Cadastrado por')
     fireEvent.change(select, { target: { value: SECOND_MEMBER_ID } })
 
     await waitFor(() => expect(listLeads).toHaveBeenLastCalledWith(
-      { ownerId: SECOND_MEMBER_ID }, 'created_desc', 0, 20,
+      { status: 'negociando', ownerId: SECOND_MEMBER_ID }, 'created_desc', 0, 20,
     ))
   })
 
@@ -6660,22 +6674,37 @@ describe('LeadsPage tabela responsiva', () => {
 
     expect(screen.queryByLabelText('Cadastrado por')).toBeNull()
     expect(screen.queryByRole('columnheader', { name: 'Cadastrado por' })).toBeNull()
+    expect(screen.getAllByRole('cell')).toHaveLength(8)
+  })
+
+  it('repete o autor no card da versão mobile', async () => {
+    const { container } = renderPage()
+    await screen.findByRole('table')
+
+    // O `:` do prefixo responsivo do Tailwind precisa de escape: '.md:hidden' lança SyntaxError.
+    expect(container.querySelector('.md\\:hidden')?.textContent).toContain('Bernardo')
   })
 })
 ```
 
-Quatro casos no arquivo: o pré-existente de rolagem, a coluna, o filtro e a ausência de coluna sem
-equipe. O `lead` do fixture usa `owner_id: FIRST_MEMBER_ID`, que `teamMemberName` resolve como
-"Bernardo".
+Cinco casos no arquivo: o pré-existente de rolagem, a coluna, o filtro, a ausência de coluna sem equipe
+e o card da versão mobile. O `lead` do fixture usa `owner_id: FIRST_MEMBER_ID`, que `teamMemberName`
+resolve como "Bernardo". As duas asserções que a fix round 1 acrescentou são mata-mutantes, não RED:
+`getAllByRole('cell')` vale 8 porque `<th>` e `<td>` têm a **mesma** guarda `members.length > 0` — se a
+guarda do `<td>` cair, a linha passa a ter 9 células sob 8 cabeçalhos e o caso falha; o caso do card é o
+único que lê o bloco `.md:hidden`, onde vive o sufixo `· {teamMemberName(...)}`. O filtro ativa **Status**
+antes de escolher o autor para que a asserção de objeto exatório distinga mesclar de substituir
+(`LeadFiltersBar` faz `onChange({ ...filters, ...patch })`).
 
 - [ ] **Step 6: Rodar para confirmar o RED da lista**
 
 Run: `npx vitest run src/pages/LeadsPage.test.tsx`
-Expected: FAIL em 2 dos 4 casos — `mostra quem cadastrou cada lead` (sem `columnheader` "Cadastrado por")
-e `aplica o filtro do autor escolhido` (sem select com esse rótulo). Os outros dois já passam antes da
-implementação: `mantém a rolagem horizontal…` é o teste pré-existente e `não oferece o filtro de autor…`
-é uma asserção negativa, que por definição vale no estado atual do código. Registrar isso no relatório da
-task como guarda de regressão, não como RED. O erro
+Expected: FAIL em 2 dos 5 casos — `mostra quem cadastrou cada lead` (sem `columnheader` "Cadastrado por")
+e `aplica o filtro do autor escolhido` (sem select com esse rótulo). Os outros três já passam antes da
+implementação: `mantém a rolagem horizontal…` é o teste pré-existente, `não oferece o filtro de autor…`
+é uma asserção negativa e `repete o autor no card da versão mobile` é mata-mutante do sufixo já existente
+no card — os três são guarda de regressão, não RED. Registrar isso no relatório da
+task. O erro
 `useTeamContext deve ser usado dentro <TeamProvider>` não deve aparecer em nenhum caso — se aparecer, o
 provider foi esquecido em `renderPage`.
 
@@ -6690,6 +6719,7 @@ import {
   PRESENCE_LABELS, PRESENCE_VALUES, STATUS_LABELS,
   type LeadFilters, type LeadSort, type Presence, type PresenceField,
 } from '../../types/lead'
+import { teamMemberName } from '../../lib/teams'
 import type { TeamMember } from '../../types/team'
 import { Input } from '../ui/Input'
 import { Select } from '../ui/Select'
@@ -6719,11 +6749,16 @@ export function LeadFiltersBar({ filters, sort, members, onChange, onSortChange 
           onChange={(e) => set({ ownerId: e.target.value || undefined })}
           options={members.map((member) => ({
             value: member.user_id,
-            label: member.full_name ?? member.email ?? 'Membro da equipe',
+            label: teamMemberName(members, member.user_id),
           }))}
         />
       )}
 ```
+
+O `label` da opção usa `teamMemberName` — não `member.full_name ?? member.email ?? 'Membro da equipe'`.
+Sem isso, um membro sem nome **e** sem e-mail aparece "Membro da equipe" no select e "Autor anterior" na
+coluna que o próprio filtro acabou de selecionar: duas strings para a mesma pessoa, uma por caminho de
+render. `teamMemberName` é o caminho único (`src/lib/teams.ts:19-23`).
 
 Em `src/pages/LeadsPage.tsx`, adicionar o contexto (depois de `useToast`, linha 24) e os imports:
 
@@ -6776,7 +6811,7 @@ mapear — mostrar "Autor anterior" em todas as linhas seria pior que omitir a c
 - [ ] **Step 8: Rodar para confirmar o GREEN da lista**
 
 Run: `npx vitest run src/pages/LeadsPage.test.tsx`
-Expected: PASS — 4 casos. `AppRoutes.test.tsx` não é afetado: mocka `../pages/LeadsPage`
+Expected: PASS — 5 casos. `AppRoutes.test.tsx` não é afetado: mocka `../pages/LeadsPage`
 (`src/routes/AppRoutes.test.tsx:36`), então nunca monta o `LeadsPage` real.
 
 - [ ] **Step 9: Escrever o teste RED da ficha**
@@ -6810,7 +6845,7 @@ O fixture `makeLead()` da linha 22 já usa `owner_id: '00000000-0000-0000-0000-0
 `FIRST_MEMBER_ID` do fixture de equipe — os 5 casos existentes passam a renderizar "Bernardo" na ficha,
 sem asserção que dependa disso.
 
-Adicionar os dois casos novos (mesmo `describe` dos existentes):
+Adicionar os casos novos (mesmo `describe` dos existentes):
 
 ```tsx
   it('mostra quem cadastrou e quem alterou por último', async () => {
@@ -6838,6 +6873,17 @@ Adicionar os dois casos novos (mesmo `describe` dos existentes):
     expect(screen.getByText('Última alteração por')).toBeTruthy()
   })
 
+  it('não diz que houve alteração quando quem alterou é quem cadastrou', async () => {
+    vi.mocked(getLead).mockResolvedValue(makeLead({
+      owner_id: FIRST_MEMBER_ID,
+      updated_by: FIRST_MEMBER_ID,
+    }))
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.queryByText('Última alteração por')).toBeNull()
+  })
+
   it('não exibe autoria quando a conta ainda não tem equipe', async () => {
     renderPage(teamValueFixture({ members: [] }))
 
@@ -6850,13 +6896,17 @@ Adicionar os dois casos novos (mesmo `describe` dos existentes):
 O terceiro caso usa `renderPage(value)` com parâmetro — adaptar o harness para
 `function renderPage(value: TeamContextValue = teamValueFixture())`. Sem equipe, mostrar "Autor
 anterior" para o próprio autor da linha afirmaria algo falso, então as duas linhas só existem quando
-há equipe carregada (mesma regra da coluna da lista, Step 7).
+há equipe carregada (mesma regra da coluna da lista, Step 7). O quarto caso, `não diz que houve
+alteração quando quem alterou é quem cadastrou`, é da fix round 1: o trigger da Task 4 faz
+`new.updated_by := auth.uid()` **sem distinguir insert** (`supabase/migrations/0011_etapa3_teams.sql:1138`
+e `:1185`), então num lead recém-criado `updated_by === owner_id` e a linha afirmaria uma edição que nunca
+houve — ela fica ausente nesse caso.
 
 - [ ] **Step 10: Rodar para confirmar o RED da ficha**
 
 Run: `npx vitest run src/pages/LeadDetailPage.test.tsx`
 Expected: FAIL — 6 casos passam (5 existentes + `'não exibe autoria quando a conta ainda não tem
-equipe'`, que é guarda de regressão e já vale antes da implementação) e os 2 novos que exigem as
+equipe'`, que é guarda de regressão e já vale antes da implementação) e os 3 novos que exigem as
 linhas falham com `Unable to find an element with the text: Cadastrado por`.
 
 - [ ] **Step 11: Implementar as linhas da ficha**
@@ -6884,14 +6934,25 @@ Inserir as duas linhas depois de **Serviço oferecido** e antes de **Cadastrado 
               {members.length > 0 && (
                 <>
                   <InfoRow label="Cadastrado por" value={teamMemberName(members, lead.owner_id)} />
-                  <InfoRow label="Última alteração por" value={lead.updated_by ? teamMemberName(members, lead.updated_by) : null} />
+                  {/* O trigger da migration 0011 carimba updated_by no próprio insert, então
+                      updated_by === owner_id não registra nenhuma edição: a linha fica ausente.
+                      updated_by nulo (linha anterior à migration) mantém a linha com '—'. */}
+                  {lead.updated_by !== lead.owner_id && (
+                    <InfoRow label="Última alteração por" value={lead.updated_by ? teamMemberName(members, lead.updated_by) : null} />
+                  )}
                 </>
               )}
               <InfoRow label="Cadastrado em" value={formatDateTime(lead.created_at)} />
 ```
 
-`updated_by` é condicional: `teamMemberName` devolve `UNKNOWN_AUTHOR_LABEL` para `userId` nulo, e
-"Autor anterior" numa linha que significa "ninguém alterou ainda" afirmaria algo falso. O gate
+`updated_by` tem **duas** condições, não uma: o `updated_by !== owner_id` decide se a linha existe, e o
+`lead.updated_by ? … : null` decide o valor. `InfoRow` renderiza o rótulo sempre e `value || '—'`
+(`src/pages/LeadDetailPage.tsx:45-52`), então só a segunda condição deixaria a linha na tela — com a
+primeira, um lead que ninguém jamais editou não ganha nenhuma afirmação de alteração. `updated_by` nulo
+(linha anterior à migration 0011, ou conta sem trigger) mantém a linha com `—`, que é a convenção do
+`InfoRow` para "desconhecido": é ausência de informação, não informação falsa. `teamMemberName` devolve
+`UNKNOWN_AUTHOR_LABEL` para `userId` nulo, e "Autor anterior" numa linha que significa "ninguém alterou
+ainda" afirmaria algo falso. O gate
 `members.length > 0` existe pela mesma razão: sem equipe não há segundo autor, e a ficha de uma conta
 solitária diria "Autor anterior" para os leads dela própria. O rótulo **Cadastrado por** foi escolhido
 em vez de **Responsável** porque a ficha já tem `InfoRow label="Responsável"` para `responsible_name`
@@ -6901,7 +6962,7 @@ CRM.
 - [ ] **Step 12: Rodar para confirmar o GREEN da ficha**
 
 Run: `npx vitest run src/pages/LeadDetailPage.test.tsx`
-Expected: PASS — 8 casos (5 existentes + 3 novos).
+Expected: PASS — 9 casos (5 existentes + 4 novos).
 
 - [ ] **Step 13: Gate da task**
 
