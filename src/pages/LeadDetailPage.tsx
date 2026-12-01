@@ -387,7 +387,12 @@ function LeadDetailContent({ leadId }: { leadId: string }) {
               {members.length > 0 && (
                 <>
                   <InfoRow label="Cadastrado por" value={teamMemberName(members, lead.owner_id)} />
-                  <InfoRow label="Última alteração por" value={lead.updated_by ? teamMemberName(members, lead.updated_by) : null} />
+                  {/* O trigger da migration 0011 carimba updated_by no próprio insert, então
+                      updated_by === owner_id não registra nenhuma edição: a linha fica ausente.
+                      updated_by nulo (linha anterior à migration) mantém a linha com '—'. */}
+                  {lead.updated_by !== lead.owner_id && (
+                    <InfoRow label="Última alteração por" value={lead.updated_by ? teamMemberName(members, lead.updated_by) : null} />
+                  )}
                 </>
               )}
               <InfoRow label="Cadastrado em" value={formatDateTime(lead.created_at)} />

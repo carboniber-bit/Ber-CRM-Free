@@ -4,6 +4,7 @@ import {
   PRESENCE_LABELS, PRESENCE_VALUES, STATUS_LABELS,
   type LeadFilters, type LeadSort, type Presence, type PresenceField,
 } from '../../types/lead'
+import { teamMemberName } from '../../lib/teams'
 import type { TeamMember } from '../../types/team'
 import { Input } from '../ui/Input'
 import { Select } from '../ui/Select'
@@ -61,7 +62,7 @@ export function LeadFiltersBar({ filters, sort, members, onChange, onSortChange 
           onChange={(e) => set({ ownerId: e.target.value || undefined })}
           options={members.map((member) => ({
             value: member.user_id,
-            label: member.full_name ?? member.email ?? 'Membro da equipe',
+            label: teamMemberName(members, member.user_id),
           }))}
         />
       )}

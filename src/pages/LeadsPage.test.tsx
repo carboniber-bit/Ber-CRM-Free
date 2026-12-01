@@ -70,12 +70,14 @@ describe('LeadsPage tabela responsiva', () => {
 
   it('aplica o filtro do autor escolhido', async () => {
     renderPage()
-    const select = await screen.findByLabelText('Cadastrado por')
+    const status = await screen.findByLabelText('Status')
+    fireEvent.change(status, { target: { value: 'negociando' } })
 
+    const select = await screen.findByLabelText('Cadastrado por')
     fireEvent.change(select, { target: { value: SECOND_MEMBER_ID } })
 
     await waitFor(() => expect(listLeads).toHaveBeenLastCalledWith(
-      { ownerId: SECOND_MEMBER_ID }, 'created_desc', 0, 20,
+      { status: 'negociando', ownerId: SECOND_MEMBER_ID }, 'created_desc', 0, 20,
     ))
   })
 
@@ -85,5 +87,14 @@ describe('LeadsPage tabela responsiva', () => {
 
     expect(screen.queryByLabelText('Cadastrado por')).toBeNull()
     expect(screen.queryByRole('columnheader', { name: 'Cadastrado por' })).toBeNull()
+    expect(screen.getAllByRole('cell')).toHaveLength(8)
+  })
+
+  it('repete o autor no card da versão mobile', async () => {
+    const { container } = renderPage()
+    await screen.findByRole('table')
+
+    // O `:` do prefixo responsivo do Tailwind precisa de escape: '.md:hidden' lança SyntaxError.
+    expect(container.querySelector('.md\\:hidden')?.textContent).toContain('Bernardo')
   })
 })

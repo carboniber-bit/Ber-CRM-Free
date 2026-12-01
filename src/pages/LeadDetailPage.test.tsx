@@ -148,6 +148,17 @@ describe('LeadDetailPage links externos', () => {
     expect(screen.getByText('Última alteração por')).toBeTruthy()
   })
 
+  it('não diz que houve alteração quando quem alterou é quem cadastrou', async () => {
+    vi.mocked(getLead).mockResolvedValue(makeLead({
+      owner_id: FIRST_MEMBER_ID,
+      updated_by: FIRST_MEMBER_ID,
+    }))
+    renderPage()
+
+    expect(await screen.findByText('Cadastrado por')).toBeTruthy()
+    expect(screen.queryByText('Última alteração por')).toBeNull()
+  })
+
   it('não exibe autoria quando a conta ainda não tem equipe', async () => {
     renderPage(teamValueFixture({ members: [] }))
 
