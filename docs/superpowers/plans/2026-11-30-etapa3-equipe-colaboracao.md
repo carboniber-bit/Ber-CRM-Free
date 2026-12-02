@@ -8376,14 +8376,25 @@ pendência desde a Etapa 2) e a documentação do novo modelo de isolamento. Sem
 > continua existindo vazia. A equipe vazia volta a existir por `create_own_team` (`0011:199`) ou aceitando um
 > convite (`0011:477`) — não há RPC de "reentrar". Efeito colateral documental: settings/backup/auditoria
 > sobem para `0013`/`0014`/`0015` nos planos e specs posteriores, como a task que reservou o `0011` já tinha
-> feito. Nenhum checkbox desta task se move: a 0012 **não** foi aplicada e o harness
-> `supabase/tests/etapa3_leave_team.sql` foi **escrito, não executado** — os Steps 1, 2 e 4 continuam
-> bloqueados pela mesma autorização de sempre. Evidência em
+> feito. A 0012 **foi aplicada** em 2026-12-02 — snapshot lógico `backup_0012` (2 tabelas / 4 membros /
+> 3 convites) tirado antes, migration e harness em execuções separadas — e o harness
+> `supabase/tests/etapa3_leave_team.sql` rodou **verde**: os dez `savepoint` sem raise e o inventário
+> read-only de antes e depois idêntico, o que prova que nenhuma linha da bateria ficou no banco. A checagem
+> literal do Step 2 sobre `auth.users` também foi medida: o probe `t16-m-auth-users-leak.sql` devolveu só as
+> duas linhas de baseline (`auth.users` = 4 contas, 4 com `confirmed_at`) e **nenhuma** linha de
+> `fixture_uuid` nem de `fixture_email_suffix` (sufixe `@test.ber`). O que continua aberto nesta task é o **Step 4**
+> — o smoke autenticado com duas contas reais e três e-mails, que é do usuário e não cabe nesta sessão. Os
+> Steps 1, 2, 2b, 3 e 5 a 10 têm evidência registrada no ledger (snapshot `backup_wp4`/`backup_0012`, as duas
+> migrations aplicadas, os dois harnesses verdes, a porta estática de `t16-l-step3-static.log`, os quatro
+> blocos do README, o gate de `t16-s9-*` e os commits publicados). Evidência em
 > `.superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/`: `t16-c-leave-team-map.md`,
-> `t16-d-leave-team-brief.md`, `t16-d-leave-team-report.md` e os logs `t16-d-gate-final.log`,
-> `t16-d-full-suite-final.log`, `t16-d-mutation-dbsentinel.log`, `t16-d-docs-churn.txt`.
+> `t16-d-leave-team-brief.md`, `t16-d-leave-team-report.md`, `t16-g-jsonb-null-semantics.sql`,
+> `t16-h-encoding-probe.sql`, `t16-i-mojibake-audit.sql`, `t16-j-live-inventory.sql`,
+> `t16-k-harness-green-log.md`, `t16-l-step3-static.log`, `t16-m-auth-users-leak.sql` e os logs
+> `t16-d-gate-final.log`, `t16-d-full-suite-final.log`, `t16-d-mutation-dbsentinel.log`,
+> `t16-d-docs-churn.txt`.
 
-- [ ] **Step 1: Backup antes de tocar o ambiente remoto**
+- [x] **Step 1: Backup antes de tocar o ambiente remoto**
 
 Peça autorização explícita do usuário e faça o snapshot **antes** de qualquer SQL. Ponto de restauração não
 existe aqui: no plano Free o Supabase não guarda backups (diário é Pro, PITR é add-on pago), e contratar isso
@@ -8397,7 +8408,7 @@ lista escrita à mão; (3) prova em `information_schema.tables where table_schem
 `default`/constraints/índices e reverter seria SQL escrito na hora a partir das cópias. Sem snapshot rodado e
 conferido, não aplique nada. Se um dia houver `pg_dump` na máquina, ele passa a ser o caminho e o texto muda.
 
-- [ ] **Step 2: Aplicar a migration e rodar a bateria completa**
+- [x] **Step 2: Aplicar a migration e rodar a bateria completa**
 
 Com autorização, aplique `supabase/migrations/0011_etapa3_teams.sql` na ordem das seções (SQL Editor do
 projeto `nuzjlizqdldhygsliwwc`, ou `psql "$SUPABASE_DB_URL" -f supabase/migrations/0011_etapa3_teams.sql`),
@@ -8429,12 +8440,20 @@ Se `psql` não estiver disponível, cole o arquivo no SQL Editor e confirme que 
 executou sem banner de erro; registre no relatório qual dos dois caminhos foi usado (não afirme "psql"
 se foi o editor).
 
-- [ ] **Step 2b — Migration e harness em sessões separadas.** Cada arquivo é uma execução (uma sessão)
+**Medido em 2026-12-02, pelo SQL Editor** (não por `psql`, que não existe nesta máquina): os 27 blocos de
+`etapa3_teams.sql` rodaram verdes em 1 337 linhas com zero `ERROR`, e os 10 de `etapa3_leave_team.sql`
+rodaram verdes com o `set_config` final como último conjunto. A checagem de `auth.users` foi feita por
+select (`t16-m-auth-users-leak.sql`): zero linha de fixture e zero sufixo `@test.ber`, com 4 contas reais e
+4 `confirmed_at` como baseline. Ver `t16-k-harness-green-log.md`.
+
+- [x] **Step 2b — Migration e harness em sessões separadas.** Cada arquivo é uma execução (uma sessão)
   própria: o `0011_etapa3_teams.sql` abre `begin;` e o `commit;` correspondente só aparece no fim da
   Seção 8, e o harness termina em `rollback;` — na mesma sessão o `rollback;` do teste descartaria a
-  migration inteira. Confira a ordem no cabeçalho do próprio `0011`.
+  migration inteira. Confira a ordem no cabeçalho do próprio `0011`. **Cumprido para as duas migrations**:
+  `0011` + `etapa3_teams.sql` e `0012` + `etapa3_leave_team.sql` entraram em execuções separadas, e o
+  não-vazamento foi conferido depois de cada bateria.
 
-- [ ] **Step 3: Verificações estáticas do schema aplicado**
+- [x] **Step 3: Verificações estáticas do schema aplicado**
 
 ```bash
 grep -ac "^security definer" supabase/migrations/0011_etapa3_teams.sql
@@ -8468,6 +8487,12 @@ mapa de continuação contratual do fim do arquivo (`0011:1222`) — mais **2** 
 (`0011:143`) e a decisão da Seção 7.2 (`0011:1006`). Recalcule essas linhas na hora de executar (cada
 edição do arquivo desloca âncoras) e anote no relatório o que sobreviveu à exclusão dos comentários:
 se sobreviver alguma linha, é policy de verdade e o swap está incompleto.
+
+**Medido em 2026-12-02 (`t16-l-step3-static.log`)**, na 0011: **38 / 38 / 17 / 55**, zero linha real das duas
+buscas da fórmula de dono e zero `placeholder|TBD`. Na 0012, o mesmo gate dá **1** `^security definer` com o
+pino na linha seguinte (declaração na 68, pino na 69; a segunda ocorrência de `set search_path = ''`, linha
+101, é comentário) e zero grant a `public`/`anon`. A armadilha do grep sem `^` se confirmou na 0012: sem
+âncora a contagem dá 2 contra 1 pino, por causa da menção de documentação.
 
 - [ ] **Step 4: Smoke autenticado com duas contas reais (sem Docker)**
 
@@ -8503,7 +8528,7 @@ Se um item não puder ser executado (falta de segunda conta real, e-mail de test
 escreva **pendente** com o motivo no relatório. Não declare o smoke como passado por inferência — é
 exatamente a lacuna que o README carrega desde a Etapa 2.
 
-- [ ] **Step 5: Escrever a seção nova do README**
+- [x] **Step 5: Escrever a seção nova do README**
 
 Insira antes do heading `## Estrutura do projeto` (`README.md:94`):
 
@@ -8542,7 +8567,7 @@ ser por usuário e passou a ser por equipe:
   anteriores à equipe — ausência de edição registrada, não ausência de autor.
 ```
 
-- [ ] **Step 6: Atualizar `### Segurança`**
+- [x] **Step 6: Atualizar `### Segurança`**
 
 Substitua o segundo bullet (`README.md:89-90`) — ele ainda descreve o modelo antigo e afirma que a
 validação com dois usuários está pendente:
@@ -8554,7 +8579,7 @@ validação com dois usuários está pendente:
   **Equipe e colaboração** e no registro de smoke do WP4.
 ```
 
-- [ ] **Step 7: Atualizar `## Estrutura do projeto`**
+- [x] **Step 7: Atualizar `## Estrutura do projeto`**
 
 Quatro ajustes na árvore (`README.md:96-130` — o bloco cercado fecha no fence de 130; a 131 é linha em
 branco e 132 já é o parágrafo de rotas): em `components/` acrescente a linha
@@ -8580,7 +8605,7 @@ Rotas protegidas: `/` (dashboard) · `/leads` · `/leads/novo` · `/leads/:id` �
 `/criar-conta` são públicas; rotas desconhecidas exibem a página 404.
 ```
 
-- [ ] **Step 8: Atualizar `## Roadmap por etapas`**
+- [x] **Step 8: Atualizar `## Roadmap por etapas`**
 
 Acrescente uma linha à tabela (`README.md:203-212` — cabeçalho em 203, separador 204, linhas 205-212; o
 arquivo tem 212 linhas, a nova entra depois de `3 · Plano 3` que hoje é 211):
@@ -8590,9 +8615,11 @@ arquivo tem 212 linhas, a nova entra depois de `3 · Plano 3` que hoje é 211):
 ```
 
 Não escreva "concluída" enquanto o Step 4 tiver qualquer item pendente — a coluna de status do README é a
-fonte que o usuário lê para decidir a publicação.
+fonte que o usuário lê para decidir a publicação. A linha escrita no README ficou mais detalhada que este
+exemplo e foi reescrita em 2026-12-02: `0011` **e** `0012` aplicadas, os dois harnesses verdes no banco, e o
+smoke multiusuário de duas sessões logadas continua declarado como pendente.
 
-- [ ] **Step 9: Gate final do WP4**
+- [x] **Step 9: Gate final do WP4**
 
 Run: `npm test && npm run build && npm run lint`
 Expected: **PASS** nos três, com a suíte inteira verde (nenhum teste de página órfão do `TeamContext.Provider`
@@ -8601,7 +8628,14 @@ ProjectDetailPage, FinancePage e ClientFinancePanel; `ExpensePanel` fica de fora
 prop opcional). Rode também `git grep -n "useTeamContext()" src/` e confira que cada consumidor tem teste
 com provider.
 
-- [ ] **Step 10: Relatório final e commit (exige autorização explícita)**
+**Medido, um comando por vez** (o `&&` do exemplo é o defeito sistêmico registrado na pré-validação desta
+task — ele esconde qual comando falhou): `t16-s9-suite-6cedba4.log` 89 arquivos / 1 485 casos exit 0;
+`t16-s9-build-6cedba4.log` `✓ built in 5.58s` exit 0; `t16-s9-lint-6cedba4.log` 28 avisos / 0 erros exit 0;
+`t16-s9-teamctx-6cedba4.log` 18 linhas, nenhum consumidor sem provider. Depois da Opção C o gate foi
+repetido: `t16-d-full-suite-final.log` **89 arquivos / 1 495 casos**, `t16-d-gate-final.log` 2 arquivos /
+37 casos focados.
+
+- [x] **Step 10: Relatório final e commit (exige autorização explícita)**
 
 Relatório do WP4, no mesmo formato usado nos WPs anteriores, contendo no mínimo: a migration aplicada e o
 ponto de backup; as contagens do Step 3; o resultado caso a caso do Step 2; o smoke do Step 4 com
@@ -8638,5 +8672,11 @@ git commit -m "docs: registrar equipe, convites e verificação multiusuário no
 
 Commit/push do restante do escopo e publicação na Vercel só depois de autorização explícita do usuário — a
 Ber CRM é publicada manualmente no host real, não pelo Qoder Sites.
+
+**Medido.** O relatório está em `.superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/wp4-closing-report.md`,
+com o adendo de 2026-12-02 que conta a verdade da `0012` (o texto original é de 2026-12-01 e tratava a Opção C
+como trabalho futuro). Commitos do WP4 publicados em `main`: `6c05b2f`, `e9dbc23`, `1176584`, `72ff990`,
+`f383602` (harness) e o commit de docs que espelha README e este plano. O push é verificado por
+`git ls-remote origin refs/heads/main`; o deploy na Vercel continua passo do usuário.
 
 ---

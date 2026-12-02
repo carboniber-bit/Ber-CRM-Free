@@ -13,8 +13,10 @@ convites e autoria). As migrations `0006_etapa3_clients.sql`, `0007_lead_maps_ur
 migrations `0001`–`0008` como aplicadas no ambiente Supabase atual; `0009` e `0010` estão aplicadas
 (objetos confirmados no catálogo em 2026-12-02) e `0011_etapa3_teams.sql` foi aplicada nesse mesmo dia,
 com o harness `etapa3_teams.sql` rodando verde no banco. A `0012_etapa3_leave_team.sql` — saída voluntária
-da própria equipe — está no repositório com o harness `etapa3_leave_team.sql`, mas **não foi aplicada e o
-harness não foi executado**; depende de autorização explícita, com snapshot lógico tirado antes. A validação autenticada completa — inclusive o
+da própria equipe — foi aplicada em 2026-12-02, depois de snapshot lógico (`backup_0012`: 2 tabelas /
+4 membros / 3 convites), e o harness `etapa3_leave_team.sql` rodou verde na sequência: os dez casos em
+`savepoint` sem raise e o inventário read-only de antes e de depois idêntico
+(`team_members` = 4, `team_invites` = 3, zero linhas de fixture). A validação autenticada completa — inclusive o
 isolamento RLS entre dois usuários com duas sessões logadas — continua pendente até execução real, com
 evidência registrada.
 
@@ -77,13 +79,14 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
    [`0011_etapa3_teams.sql`](supabase/migrations/0011_etapa3_teams.sql) e
    [`0012_etapa3_leave_team.sql`](supabase/migrations/0012_etapa3_leave_team.sql).
    As migrations criam tabelas privadas, índices, políticas RLS, triggers e RPCs transacionais.
-   `0001`–`0011` estão aplicadas no projeto Supabase deste repositório. A `0011_etapa3_teams.sql`
+   `0001`–`0012` estão aplicadas no projeto Supabase deste repositório. A `0011_etapa3_teams.sql`
    — que cria as tabelas de equipe e de convites — foi aplicada em 2026-12-02, com snapshot lógico
    `backup_wp4` tirado antes, e validada pelo harness [`etapa3_teams.sql`](supabase/tests/etapa3_teams.sql)
    e pelas verificações de catálogo do WP4. `0009` e `0010` seguem sem smoke autenticado registrado.
-   A `0012_etapa3_leave_team.sql` só adiciona a RPC `public.leave_team()` sobre objetos da `0011` e ainda
-   **não** foi aplicada: executar exige autorização, snapshot lógico prévio e duas sessões no SQL Editor
-   (a migration e o harness vão em execuções separadas, porque o harness termina em `rollback;`).
+   A `0012_etapa3_leave_team.sql` só adiciona a RPC `public.leave_team()` sobre objetos da `0011` e foi aplicada
+   nesse mesmo dia, depois do snapshot lógico `backup_0012` (2 tabelas / 4 membros / 3 convites) e em duas
+   execuções separadas no SQL Editor (a migration e o harness, porque o harness termina em `rollback;`). A
+   reversão documentada é `drop function public.leave_team();`.
 4. **Crie seu usuário**: Dashboard → Authentication → Users → *Add user* → informe e-mail e senha,
    **deixe *Auto Confirm User* desligado** e confirme o e-mail pelo link do Supabase. Manter a
    confirmação ligada é parte do desenho da equipe: com ela desligada, `/criar-conta` vira
@@ -100,10 +103,10 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
    [`etapa3_teams.sql`](supabase/tests/etapa3_teams.sql) e
    [`etapa3_leave_team.sql`](supabase/tests/etapa3_leave_team.sql) — os três últimos só fazem sentido depois de
    aplicar `0010_etapa3_reports.sql`, `0011_etapa3_teams.sql` e `0012_etapa3_leave_team.sql`; dos três, só
-   `etapa3_teams.sql`
-   rodou verde nesse banco em 2026-12-02 (1 337 linhas, 27 blocos em `savepoint` com rollback, zero `ERROR`).
-   `etapa3_leave_team.sql` tem 10 casos em `savepoint` com rollback e **ainda não foi executado** — ele só
-   pode rodar depois de a `0012` entrar no banco.
+   `etapa3_teams.sql` e `etapa3_leave_team.sql`
+   rodaram verde nesse banco em 2026-12-02 — o primeiro com 1 337 linhas, 27 blocos em `savepoint` com
+   rollback e zero `ERROR`; o segundo com 10 casos em `savepoint` com rollback sem raise e o inventário
+   read-only de antes e de depois idêntico, o que prova que nenhuma linha da bateria ficou no banco.
    Os harnesses com `dblink` só devem
    rodar em um banco Supabase descartável. Só marque a validação de RLS entre dois usuários
    como concluída após testar duas sessões distintas e registrar data, ambiente e resultado.
@@ -196,7 +199,7 @@ src/
 supabase/
   migrations/   0001–0012 (profiles, leads, follow-ups, clientes, projetos, financeiro,
                relatórios, equipe e saída da equipe); 0009–0010 sem smoke autenticado registrado,
-               0011 com smoke multiusuário pendente e 0012 ainda não aplicada
+               0011 e 0012 aplicadas com harness verde no banco e smoke multiusuário pendente
   tests/        etapa3_clients.sql, etapa3_projects.sql, etapa3_task_concurrency.sql,
                etapa3_finance.sql, etapa3_reports.sql, etapa3_teams.sql e etapa3_leave_team.sql
 ```
@@ -282,5 +285,5 @@ Limites atuais dos planos gratuitos:
 | 3 · Plano 1 | Clientes, contratos, conversão e histórico | implementado; validação SQL autenticada/RLS pendente |
 | 3 · Plano 2 | Projetos, tarefas, revisões, Kanban e entrega | implementado; validação SQL autenticada/RLS pendente |
 | 3 · Plano 3 | Financeiro | implementado; validação SQL autenticada/RLS pendente |
-| 3 · WP4 Equipe | Equipe compartilhada, convites por e-mail, autoria ("Cadastrado por"), bloqueio de duplicidade e saída da própria equipe | implementado; `0011` aplicado no banco e verificado por catálogo, harness `etapa3_teams.sql` verde; `0012` (sair da equipe) escrita com harness próprio, **não aplicada**; smoke multiusuário pendente |
+| 3 · WP4 Equipe | Equipe compartilhada, convites por e-mail, autoria ("Cadastrado por"), bloqueio de duplicidade e saída da própria equipe | implementado; `0011` e `0012` aplicadas no banco e verificadas por catálogo, com os harnesses `etapa3_teams.sql` e `etapa3_leave_team.sql` verdes; smoke multiusuário (duas sessões logadas) pendente |
 | 3 · Finalização | Relatórios, configurações, backup, segurança e auditoria | pendente |
