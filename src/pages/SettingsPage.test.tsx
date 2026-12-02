@@ -9,7 +9,7 @@ import { ToastContext } from '../hooks/useToast'
 import {
   getProfileName, getSettings, saveSettings, updateProfileName,
 } from '../services/settingsService'
-import type { UserSettings } from '../types/settings'
+import { DEFAULT_PREFERENCES, type UserSettings } from '../types/settings'
 import { SettingsPage } from './SettingsPage'
 
 vi.mock('../services/settingsService', () => ({
@@ -23,6 +23,7 @@ const settings: UserSettings = {
   owner_id: '00000000-0000-0000-0000-000000000201',
   service_prices: { site: 1200, landing: 750, cardapio: 900, catalogo: 1400, outros: 300 },
   whatsapp_template: 'Olá!\nPodemos conversar?',
+  preferences: structuredClone(DEFAULT_PREFERENCES),
 }
 const user = { id: settings.owner_id, email: 'ana@exemplo.com' } as User
 const toast = vi.fn()

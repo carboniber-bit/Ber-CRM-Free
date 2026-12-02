@@ -8,6 +8,7 @@ import {
   INELIGIBLE_STATUSES, SITUATIONS, SITUATION_LABELS, emptyLeadDraft, situationStatuses,
   type Lead,
 } from '../types/lead'
+import { DEFAULT_PREFERENCES } from '../types/settings'
 import type { Followup } from '../types/followup'
 import { createLead, listLeads, updateLead } from '../services/leadService'
 import { listFollowups } from '../services/followupService'
@@ -212,6 +213,7 @@ beforeEach(() => {
     owner_id: '00000000-0000-0000-0000-000000000201',
     service_prices: { site: 0, landing: 0, cardapio: 0, catalogo: 0, outros: 0 },
     whatsapp_template: 'Olá! Vi que vocês ainda não têm site.',
+    preferences: structuredClone(DEFAULT_PREFERENCES),
   })
   mockQueries()
 })
