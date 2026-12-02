@@ -1542,7 +1542,7 @@ Expected: as duas primeiras contagens coincidem para toda função `security def
 
 - [ ] **Step 7: Aplicação no remoto (somente com autorização explícita, sem Docker)**
 
-Antes de aplicar, pedir ao usuário um dump lógico do schema atual (`pg_dump --schema-only`) e confirmar backup de dados. Aplicar pelo SQL Editor na ordem das seções, rodando em seguida `supabase/tests/etapa3_teams.sql`. Nenhuma linha pode persistir (o teste termina em `rollback`).
+Antes de aplicar, fazer o snapshot de dados e schema dentro do próprio banco, pelo SQL Editor (o plano Free não tem backup automático e a máquina não tem `pg_dump` — o procedimento está no Step 1 da Task 16). Aplicar pelo SQL Editor na ordem das seções, rodando em seguida `supabase/tests/etapa3_teams.sql`. Nenhuma linha pode persistir (o teste termina em `rollback`).
 
 Expected: cada `do $$ ... $$` conclui sem `raise exception`. Anotar no relatório quais casos foram efetivamente executados — não marcar como testado o que não rodou.
 
@@ -8312,10 +8312,10 @@ pendência desde a Etapa 2) e a documentação do novo modelo de isolamento. Sem
   harness com 27 `^savepoint t` / 27 `^rollback to savepoint t`, zero igualdades `owner_id = <alias>.user_id`,
   `0009:1486`, `0008:135` e `0008:136`, e os 13 pares `.team_id =` citados (`3590/3591/3598`, `3646/3668/3691-3693`,
   `3870/3882/3894/3905`, `4518`).
-- **Não há `psql` nem `pg_dump` nesta máquina.** O Step 1 (backup) e o Step 2 (aplicação + bateria) são
-  executados pelo **SQL Editor / Database → Backups** do projeto `nuzjlizqdldhygsliwwc`; onde o plano escreveu
-  `psql`, leia o banner do editor como equivalente — e como o editor **não** para no primeiro erro, a saída tem
-  de ser varrida inteira antes de qualquer "27 casos verdes". O relatório diz qual caminho foi usado.
+- **Não há `psql`, `pg_dump` nem CLI `supabase` nesta máquina, e o plano Free não tem backup automático.** Step 1
+  e Step 2 são executados pelo **SQL Editor** do projeto `nuzjlizqdldhygsliwwc`; onde o plano escreveu `psql`,
+  leia o banner do editor como equivalente — e como o editor **não** para no primeiro erro, a saída tem de ser
+  varrida inteira antes de qualquer "27 casos verdes". O relatório diz qual caminho foi usado.
 - O parágrafo de rotas do README **já está certo** (`:145-150` traz `/equipe`, `/login`, `/criar-conta`,
   `/convite/:token`, `/status` e a âncora de `src/routes/AppRoutes.tsx`): o Step 7 é conferir, não substituir.
   A ressalva `0009–0011 sem aplicação/validação autenticada registrada` existe hoje e só é reescrita para o que
@@ -8355,14 +8355,17 @@ pendência desde a Etapa 2) e a documentação do novo modelo de isolamento. Sem
 
 - [ ] **Step 1: Backup antes de tocar o ambiente remoto**
 
-Peça autorização explícita do usuário e confirme o backup **antes** de qualquer SQL. Mínimo:
-
-```bash
-pg_dump "$SUPABASE_DB_URL" --schema-only > /tmp/ber-crm-schema-$(date +%Y%m%d).sql
-```
-
-Se a máquina não tiver `pg_dump`, use o *Database → Backups* do dashboard do Supabase e registre em qual
-ponto de restauração está o backup. Sem backup confirmado, não aplique nada.
+Peça autorização explícita do usuário e faça o snapshot **antes** de qualquer SQL. Ponto de restauração não
+existe aqui: no plano Free o Supabase não guarda backups (diário é Pro, PITR é add-on pago), e contratar isso
+viola a regra de não usar serviço pago. O substituto é lógico e roda dentro do banco, no SQL Editor — os
+blocos literais estão no `t16-runbook.md`, seção **"Step 1 — snapshot dentro do banco"**: (1) inventário das
+tabelas de `public` com `pg_total_relation_size` e `pg_database_size`, para conferir folga nos 500 MB do Free
+e se existe tabela fora das migrations; (2) `create schema backup_wp4;` + um `do $$ ... $$` que copia cada
+tabela com `create table if not exists backup_wp4.<t> as table public.<t>`, enumerada pelo catálogo e não por
+lista escrita à mão; (3) prova em `information_schema.tables where table_schema = 'backup_wp4'`. O que isso
+**não** é: ponto de restauração, proteção contra perda do projeto, ou botão de volta — `as table` não copia
+`default`/constraints/índices e reverter seria SQL escrito na hora a partir das cópias. Sem snapshot rodado e
+conferido, não aplique nada. Se um dia houver `pg_dump` na máquina, ele passa a ser o caminho e o texto muda.
 
 - [ ] **Step 2: Aplicar a migration e rodar a bateria completa**
 
