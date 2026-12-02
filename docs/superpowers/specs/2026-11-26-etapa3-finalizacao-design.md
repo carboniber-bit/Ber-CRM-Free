@@ -77,9 +77,9 @@ O anexo de 2026-11-26 amplia a mesma Etapa 3 e supersede apenas a exclusão de r
 
 - `0010_etapa3_reports.sql`: RPCs de relatório/exportação, views e índices.
 - `0011_etapa3_teams.sql`: equipes, membros, convites, `team_id`/`updated_by` e re-chave das FKs compostas (plano `2026-11-30-etapa3-equipe-colaboracao.md`).
-- `0012_etapa3_settings.sql`: preferências versionadas, categorias de receita e categoria de tarefa.
-- `0013_etapa3_backup.sql`: manifesto e RPC transacional de restore.
-- `0014_etapa3_security_audit.sql`: endurecimento, auditoria append-only e diagnóstico.
+- `0013_etapa3_settings.sql`: preferências versionadas, categorias de receita e categoria de tarefa.
+- `0014_etapa3_backup.sql`: manifesto e RPC transacional de restore.
+- `0015_etapa3_security_audit.sql`: endurecimento, auditoria append-only e diagnóstico.
 
 ## 5. Contrato de filtros
 
@@ -182,7 +182,7 @@ interface ReportFilters {
 
 ## 8. Configurações
 
-`user_settings` é preservado. `0012` acrescenta `preferences jsonb` versionado sem remover `service_prices` ou `whatsapp_template`.
+`user_settings` é preservado. `0013` acrescenta `preferences jsonb` versionado sem remover `service_prices` ou `whatsapp_template`.
 
 ```ts
 interface UserPreferences {
@@ -285,8 +285,8 @@ interface UserPreferences {
 ### 10.3 Auditoria append-only
 
 - Tabela `audit_events` própria: `owner_id`, `actor_id`, `action`, `entity_type`, `entity_id`, metadados mínimos e `created_at`.
-- `0014_etapa3_security_audit.sql` é o único dono do schema e da writer `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid`; `entity_id` é `text` para acomodar IDs UUID e o hash do backup, e `actor_id = owner_id` porque todas as ações são do proprietário autenticado.
-- `0012` e `0013` não criam tabela, função ou trigger de auditoria. O restore de `0013` invoca a writer canônica; a migration pode ser aplicada antes de `0014`, mas nenhum restore é executado ou declarado testado antes de `0014`.
+- `0015_etapa3_security_audit.sql` é o único dono do schema e da writer `public.write_audit_event(uuid,uuid,text,text,text,jsonb) returns uuid`; `entity_id` é `text` para acomodar IDs UUID e o hash do backup, e `actor_id = owner_id` porque todas as ações são do proprietário autenticado.
+- `0013` e `0014` não criam tabela, função ou trigger de auditoria. O restore de `0014` invoca a writer canônica; a migration pode ser aplicada antes de `0015`, mas nenhum restore é executado ou declarado testado antes de `0015`.
 - `audit_events` concede somente SELECT ao proprietário; INSERT/UPDATE/DELETE direto revogados e escrita por triggers/RPCs `security definer` com `search_path = ''`.
 - O bloqueio de UPDATE/DELETE usa trigger de linha; o bloqueio de TRUNCATE usa trigger de statement separado.
 - `lead_activities` e `client_activities` seguem como histórico de negócio; UPDATE/DELETE de eventos importantes são revogados.
@@ -331,8 +331,8 @@ interface UserPreferences {
 3. WP2 — executar Financeiro do Plano 3.
 4. WP3 — Relatórios e exports (`0010`).
 5. WP4 — Equipe e colaboração (`0011_etapa3_teams.sql`, plano `2026-11-30-etapa3-equipe-colaboracao.md`).
-6. WP5 — Configurações, Backup/Dados e restore (`0012`–`0013`).
-7. WP6 — Segurança, auditoria, integridade, RLS runtime e performance (`0014`).
+6. WP5 — Configurações, Backup/Dados e restore (`0013`–`0014`).
+7. WP6 — Segurança, auditoria, integridade, RLS runtime e performance (`0015`).
 8. WP7 — jornada integrada, responsividade, CI, documentação, preparação Vercel e relatório final.
 
 Os números de migration são a referência canônica de dependência. Os planos

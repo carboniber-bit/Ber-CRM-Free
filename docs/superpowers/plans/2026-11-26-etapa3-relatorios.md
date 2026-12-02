@@ -7482,6 +7482,6 @@ Retornar na sessão de execução:
 - Smoke browser autenticado e larguras efetivamente verificadas, ou `bloqueado por ambiente` quando o segundo usuário sintético/local não estiver disponível.
 - Build/lint/suíte completa aprovados ou a falha específica que bloqueia o commit.
 - Relatórios classificados como `concluído/testado` somente após o gate integral; caso contrário, `implementado/não testado`, sem commitar e aguardando o ambiente quando aplicável.
-- Configurações, Backup/Restore, auditoria `0014`, CI/documentação da finalização e deploy não pertencem a este plano e não são declarados concluídos. O CRM integral só será classificado como finalizado quando os planos correspondentes e os critérios globais da spec também estiverem satisfeitos.
+- Configurações, Backup/Restore, auditoria `0015`, CI/documentação da finalização e deploy não pertencem a este plano e não são declarados concluídos. O CRM integral só será classificado como finalizado quando os planos correspondentes e os critérios globais da spec também estiverem satisfeitos.
 
 ---
