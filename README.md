@@ -93,7 +93,7 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
    [`etapa3_reports.sql`](supabase/tests/etapa3_reports.sql) e
    [`etapa3_teams.sql`](supabase/tests/etapa3_teams.sql) — os dois últimos só fazem sentido depois de
    aplicar `0010_etapa3_reports.sql` e `0011_etapa3_teams.sql`, o que já aconteceu; `etapa3_teams.sql`
-   rodou verde nesse banco em 2026-12-02 (1 338 linhas, 27 savepoints com rollback, zero `ERROR`).
+   rodou verde nesse banco em 2026-12-02 (1 337 linhas, 27 blocos em `savepoint` com rollback, zero `ERROR`).
    Os harnesses com `dblink` só devem
    rodar em um banco Supabase descartável. Só marque a validação de RLS entre dois usuários
    como concluída após testar duas sessões distintas e registrar data, ambiente e resultado.
