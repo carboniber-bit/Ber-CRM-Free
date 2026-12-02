@@ -8393,6 +8393,19 @@ pendência desde a Etapa 2) e a documentação do novo modelo de isolamento. Sem
 > `t16-k-harness-green-log.md`, `t16-l-step3-static.log`, `t16-m-auth-users-leak.sql` e os logs
 > `t16-d-gate-final.log`, `t16-d-full-suite-final.log`, `t16-d-mutation-dbsentinel.log`,
 > `t16-d-docs-churn.txt`.
+>
+> **Adendo do snapshot (2026-12-02):** o `backup_wp4` foi descartado com `drop schema backup_wp4 cascade;`
+> por autorização explícita do usuário, e o `backup_0012` continua intocado (2 tabelas) porque a autorização
+> nomina só o `backup_wp4`. O gate antes do drop mediu no catálogo, em sessão separada: `schema_present=1`,
+> `table_count=18`, `non_table_objects=0`, e os 34 dependentes do schema são todos `deptype 'i'` — 16 tabelas
+> TOAST em `pg_toast` e 18 rowtypes em `pg_type` — com `non_internal_dependents = 0` e
+> `live_ns_dependents = 0`, ou seja, o `cascade` não alcança objeto vivo nenhum. Depois do drop:
+> `backup_wp4_schemas=0`, `backup_wp4_tables=0`, `backup_0012_tables=2`, `team_members=4`, `team_invites=3`,
+> `teams=Carboni Digital`, `leave_team_rpc=1`, banco 18 → 17 MB. Evidência em `t16-n*-*.sql`
+> (`t16-n-backup-wp4-precheck`, `t16-n2-precheck-gate`, `t16-n3-deptype-breakdown`, `t16-n4-drop-backup-wp4`,
+> `t16-n5-deptype-catalog`, `t16-n6-post-drop-proof`). Lição registrada no ledger: o `t16-n2` subcontou os
+> dependentes (`16` em vez de `34`) por um `coalesce` que descartava linhas de namespace nulo antes do filtro
+> `<> 'backup_wp4'` — o `deptype` do `t16-n3`/`t16-n5` é a medição que sustenta o gate, não o total do `t16-n2`.
 
 - [x] **Step 1: Backup antes de tocar o ambiente remoto**
 

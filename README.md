@@ -86,7 +86,12 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
    A `0012_etapa3_leave_team.sql` só adiciona a RPC `public.leave_team()` sobre objetos da `0011` e foi aplicada
    nesse mesmo dia, depois do snapshot lógico `backup_0012` (2 tabelas / 4 membros / 3 convites) e em duas
    execuções separadas no SQL Editor (a migration e o harness, porque o harness termina em `rollback;`). A
-   reversão documentada é `drop function public.leave_team();`.
+   reversão documentada é `drop function public.leave_team();` — ainda não exercida neste banco.
+   Dos dois snapshots lógicos tirados para esse gate, só `backup_0012` (2 tabelas) continua no projeto: o
+   `backup_wp4` foi descartado em 2026-12-02 com `drop schema backup_wp4 cascade;` por autorização explícita,
+   depois de medir no catálogo que os 34 dependentes do schema eram todos internos (`deptype 'i'`: 16 TOAST
+   em `pg_toast` + 18 rowtypes em `pg_type`) e que nenhum objeto de `public` dependia dele. O plano gratuito
+   não tem backup automático, então a recuperação de um schema hoje depende de reapply das migrations.
 4. **Crie seu usuário**: Dashboard → Authentication → Users → *Add user* → informe e-mail e senha,
    **deixe *Auto Confirm User* desligado** e confirme o e-mail pelo link do Supabase. Manter a
    confirmação ligada é parte do desenho da equipe: com ela desligada, `/criar-conta` vira
