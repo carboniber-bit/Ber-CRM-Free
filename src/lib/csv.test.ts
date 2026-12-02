@@ -2,7 +2,7 @@
 import Papa from 'papaparse'
 import { describe, expect, it } from 'vitest'
 import { CSV_HEADERS, leadsToCsv, parseLeadsCsv, protectCsvCell } from './csv'
-import { emptyLeadDraft, type Lead } from '../types/lead'
+import { emptyLeadDraft, NICHE_LABELS, NICHES, type Lead } from '../types/lead'
 
 function makeLead(overrides: Partial<Lead> = {}): Lead {
   return {
@@ -174,11 +174,36 @@ describe('parseLeadsCsv', () => {
     ['advogado', 'Advogado'],
     ['bar', 'Bares'],
     ['bar', 'Bar'],
+    ['fisioterapeuta', 'Fisioterapeutas'],
+    ['fisioterapeuta', 'FISIOTERAPEUTAS'],
+    ['fisioterapeuta', 'Fisioterapia'],
+    ['esteticista', 'Esteticistas'],
+    ['esteticista', 'Estetista'],
+    ['nutricionista', 'Nutricionistas'],
+    ['nutricionista', 'Nutri'],
   ])('normaliza o nicho %s a partir de %s no CSV', (niche, raw) => {
     const rows = parseLeadsCsv(`nome,nicho\nEmpresa,${raw}`)
 
     expect(rows[0].errors).toEqual([])
     expect(rows[0].draft?.niche).toBe(niche)
+  })
+
+  it('importa fisioterapeuta, esteticista e nutricionista como nichos canônicos', () => {
+    const rows = parseLeadsCsv('nome,nicho\nA,Fisioterapeuta\nB,Esteticista\nC,Nutricionista')
+    const imported = rows.map((row) => row.draft?.niche)
+
+    expect(rows.map((row) => row.errors)).toEqual([[], [], []])
+    expect(imported).toEqual(['fisioterapeuta', 'esteticista', 'nutricionista'])
+    for (const niche of imported) {
+      expect(NICHES.map(String)).toContain(niche)
+      expect(Object.keys(NICHE_LABELS)).toContain(niche)
+    }
+  })
+
+  it('mantém Esteticista distinto de Clínica de estética', () => {
+    const rows = parseLeadsCsv('nome,nicho\nA,Esteticista\nB,Clínica de estética')
+
+    expect(rows.map((row) => row.draft?.niche)).toEqual(['esteticista', 'clinica_estetica'])
   })
 
   it('valor inválido vira erro', () => {
