@@ -1979,7 +1979,12 @@ begin
     raise exception 'A ordem contém tarefas inválidas ou duplicadas.' using errcode = '22023';
   end if;
 
-  for v_position, v_task_id in select ordinality, value from unnest(p_ordered_ids) with ordinality loop
+  -- 'value' so e coluna gerada por jsonb_array_elements(...) with ordinality (ver 2316);
+  -- unnest(...) with ordinality nomeia suas colunas de unnest/ordinality, dai o alias explicito.
+  for v_position, v_task_id in
+    select o.ord, o.task_id
+      from pg_catalog.unnest(p_ordered_ids) with ordinality as o(task_id, ord)
+  loop
     update public.project_tasks set position = v_position - 1
       where id = v_task_id and project_id = p_project_id and team_id = v_team;
   end loop;
