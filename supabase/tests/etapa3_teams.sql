@@ -311,16 +311,16 @@ begin
     raise exception 'Caso 6c falhou: preview anonimo retornou null';
   end if;
   if (v_prev ->> 'team_name') is distinct from 'Ber Studio' then
-    raise exception 'Caso 6c falhou: preview anonimo com team_name errado: ' || v_prev::text;
+    raise exception 'Caso 6c falhou: preview anonimo com team_name errado: %', v_prev::text;
   end if;
   if (v_prev ->> 'email') is distinct from 'membro2@test.ber' then
-    raise exception 'Caso 6c falhou: preview anonimo com email errado: ' || v_prev::text;
+    raise exception 'Caso 6c falhou: preview anonimo com email errado: %', v_prev::text;
   end if;
   if (v_prev ->> 'status') is distinct from 'pending' then
-    raise exception 'Caso 6c falhou: preview anonimo com status errado: ' || v_prev::text;
+    raise exception 'Caso 6c falhou: preview anonimo com status errado: %', v_prev::text;
   end if;
   if (v_prev -> 'is_mine') is distinct from 'false'::jsonb then
-    raise exception 'Caso 6c falhou: is_mine verdadeiro para chamada anonima: ' || v_prev::text;
+    raise exception 'Caso 6c falhou: is_mine verdadeiro para chamada anonima: %', v_prev::text;
   end if;
 
   -- (b) o convidado correto ve is_mine true.
@@ -328,10 +328,10 @@ begin
   perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
   v_prev := public.preview_team_invite(v_invite ->> 'token');
   if (v_prev -> 'is_mine') is distinct from 'true'::jsonb then
-    raise exception 'Caso 6c falhou: is_mine falso para o e-mail convidado: ' || v_prev::text;
+    raise exception 'Caso 6c falhou: is_mine falso para o e-mail convidado: %', v_prev::text;
   end if;
   if (v_prev ->> 'status') is distinct from 'pending' then
-    raise exception 'Caso 6c falhou: preview autenticado com status errado: ' || v_prev::text;
+    raise exception 'Caso 6c falhou: preview autenticado com status errado: %', v_prev::text;
   end if;
 
   -- (c) token valido no formato, inexistente no banco: o corpo da funcao RAISE
@@ -366,10 +366,10 @@ begin
   perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000003', true);
   v_prev := public.preview_team_invite(v_invite ->> 'token');
   if (v_prev -> 'is_mine') is distinct from 'false'::jsonb then
-    raise exception 'Caso 6d falhou: is_mine verdadeiro para autenticado nao convidado: ' || v_prev::text;
+    raise exception 'Caso 6d falhou: is_mine verdadeiro para autenticado nao convidado: %', v_prev::text;
   end if;
   if (v_prev ->> 'status') is distinct from 'pending' then
-    raise exception 'Caso 6d falhou: preview deveria dizer pending: ' || v_prev::text;
+    raise exception 'Caso 6d falhou: preview deveria dizer pending: %', v_prev::text;
   end if;
 
   -- (a) vencido no papel de dono da migration; a derivacao tem de aparecer no preview.
@@ -385,17 +385,17 @@ begin
   perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000003', true);
   v_prev := public.preview_team_invite(v_invite ->> 'token');
   if (v_prev ->> 'status') is distinct from 'expired' then
-    raise exception 'Caso 6d falhou: preview nao derivou expired: ' || v_prev::text;
+    raise exception 'Caso 6d falhou: preview nao derivou expired: %', v_prev::text;
   end if;
   if (v_prev -> 'is_mine') is distinct from 'false'::jsonb then
-    raise exception 'Caso 6d falhou: is_mine verdadeiro apos expiracao: ' || v_prev::text;
+    raise exception 'Caso 6d falhou: is_mine verdadeiro apos expiracao: %', v_prev::text;
   end if;
 
   -- (c) a mesma derivacao vale para o admin no snapshot da pagina de equipe.
   perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', true);
   v_snap := public.list_team_snapshot();
   if (v_snap -> 'invites' -> 0 ->> 'status') is distinct from 'expired' then
-    raise exception 'Caso 6d falhou: snapshot nao derivou expired: ' || v_snap::text;
+    raise exception 'Caso 6d falhou: snapshot nao derivou expired: %', v_snap::text;
   end if;
 end $$;
 reset role;
@@ -431,9 +431,9 @@ begin
     -- default de team_id cai, o trigger e desativado), o SQLSTATE muda mas a assercao de frase
     -- abaixo continua exigindo a mensagem humana -- o caso falha por frase, que e o produto.
     when insufficient_privilege then      -- esperado (42501), agora vindo do carimbo
-      v_state := returned_sqlstate; v_msg := sqlerrm;
+      get stacked diagnostics v_state = returned_sqlstate; v_msg := sqlerrm;
     when not_null_violation then          -- defesa (23502), inalcancavel com o carimbo ativo
-      v_state := returned_sqlstate; v_msg := sqlerrm;
+      get stacked diagnostics v_state = returned_sqlstate; v_msg := sqlerrm;
   end;
   -- Guard de vacuidade, nao redundancia: com v_msg nulo, `v_msg not like ...` da NULL e o IF abaixo
   -- nao dispara -- o caso ficaria verde sem nenhuma recusa observada.
@@ -903,8 +903,14 @@ begin
   v_invite := public.create_team_invite('membro2@test.ber');
   insert into public.leads (name, phone) values ('Clinica Oeste', '5521955550000')
     returning id into v_lead;
-  v_res := public.convert_lead_to_client(v_lead, 'Site + SEO', 4200, current_date);
+  -- p_project_name e o 8o. parametro de convert_lead_to_client (0011:1336): sem ele a funcao
+  -- nao cria projeto (0011:1462) e v_project volta null, derrubando o insert de tasks em 23502.
+  v_res := public.convert_lead_to_client(v_lead, 'Site + SEO', 4200, current_date,
+    null, null, null, 'Identidade Clinica Oeste');
   v_project := (v_res ->> 'project_id')::uuid;
+  if v_project is null then
+    raise exception 'Caso 17 falhou: conversao nao retornou project_id';
+  end if;
   perform set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', true);
   perform public.accept_team_invite(v_invite ->> 'token');
   insert into public.project_tasks (project_id, title)
