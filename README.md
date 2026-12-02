@@ -102,11 +102,11 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
    [`etapa3_reports.sql`](supabase/tests/etapa3_reports.sql),
    [`etapa3_teams.sql`](supabase/tests/etapa3_teams.sql) e
    [`etapa3_leave_team.sql`](supabase/tests/etapa3_leave_team.sql) — os três últimos só fazem sentido depois de
-   aplicar `0010_etapa3_reports.sql`, `0011_etapa3_teams.sql` e `0012_etapa3_leave_team.sql`; dos três, só
-   `etapa3_teams.sql` e `etapa3_leave_team.sql`
-   rodaram verde nesse banco em 2026-12-02 — o primeiro com 1 337 linhas, 27 blocos em `savepoint` com
-   rollback e zero `ERROR`; o segundo com 10 casos em `savepoint` com rollback sem raise e o inventário
-   read-only de antes e de depois idêntico, o que prova que nenhuma linha da bateria ficou no banco.
+   aplicar `0010_etapa3_reports.sql`, `0011_etapa3_teams.sql` e `0012_etapa3_leave_team.sql`. Dos três,
+   `etapa3_teams.sql` rodou verde nesse banco em 2026-12-02 com 1 337 linhas, 27 blocos em `savepoint` com
+   rollback e zero `ERROR`; `etapa3_leave_team.sql` rodou verde no mesmo dia com 10 casos em `savepoint` sem
+   raise e o inventário read-only de antes e de depois idêntico — inclusive em `auth.users` —, o que prova que
+   nenhuma linha das duas baterias ficou no banco. `etapa3_reports.sql` continua sem execução registrada.
    Os harnesses com `dblink` só devem
    rodar em um banco Supabase descartável. Só marque a validação de RLS entre dois usuários
    como concluída após testar duas sessões distintas e registrar data, ambiente e resultado.
