@@ -8,7 +8,7 @@ vi.mock('../lib/db', async (importOriginal) => {
 
 import {
   acceptTeamInvite, createOwnTeam, createTeamInvite, findLeadConflict,
-  getTeamSnapshot, previewTeamInvite, renameTeam, revokeTeamInvite,
+  getTeamSnapshot, leaveTeam, previewTeamInvite, renameTeam, revokeTeamInvite,
 } from './teamService'
 import type { TeamSnapshot } from '../types/team'
 
@@ -94,6 +94,45 @@ describe('teamService', () => {
     db.rpc.mockResolvedValue({ data: null, error: { message: 'Nenhuma equipe ativa para esta conta.' } })
     await expect(renameTeam('Novo')).rejects.toThrow('Nenhuma equipe ativa para esta conta.')
     expect(db.rpc).toHaveBeenCalledWith('rename_team', { p_name: 'Novo' })
+  })
+
+  // `leave_team()` é `returns void` (ruling 3 do brief): o par do caso
+  // "falha quando a RPC de valor retorna null sem erro" (linha 53) NÃO existe aqui —
+  // `callVoidRpc` (teamService.ts:41-44) só olha `error`, então `data: null` sem erro é o
+  // estado normal de sucesso, não uma falha a assertar.
+  it('sai da equipe sem exigir corpo de resposta', async () => {
+    db.rpc.mockResolvedValue({ data: null, error: null })
+    await expect(leaveTeam()).resolves.toBeUndefined()
+    expect(db.rpc).toHaveBeenCalledWith('leave_team', {})
+  })
+
+  it('leave repassa a frase de equipe inativa', async () => {
+    db.rpc.mockResolvedValue({ data: null, error: { message: 'Nenhuma equipe ativa para esta conta.' } })
+    await expect(leaveTeam()).rejects.toThrow('Nenhuma equipe ativa para esta conta.')
+    expect(db.rpc).toHaveBeenCalledWith('leave_team', {})
+  })
+
+  it('não deixa a frase do leave cair no tradutor genérico', async () => {
+    // A frase embrulhada em contexto é o formato que `PASSTHROUGH_MARKERS` (db.ts:14-20) foi
+    // escrito para sobreviver — e o que o `raise` da 0012 produz chega assim quando o Postgres
+    // acrescenta o próprio cabeçalho. embrulhada, ela NÃO casa com a frase inteira de
+    // TEAM_DOMAIN_ERRORS (teamService.ts:12, que termina em ponto), então `handleRpcError` cai em
+    // `throwDbError` e o que salva a pessoa do genérico é só o marcador 'Nenhuma equipe ativa'.
+    // É o caso que mata a mutação "alguém tirou o marcador de db.ts:20" — o par de cima, com a
+    // frase exata, seria verde mesmo sem ele. As duas cordas existem de propósito; cada caso
+    // prende uma.
+    db.rpc.mockResolvedValue({
+      data: null,
+      error: {
+        message: 'Nenhuma equipe ativa para esta conta: a linha de team_members não existe.',
+        details: null,
+        hint: null,
+        code: 'P0001',
+      },
+    })
+    await expect(leaveTeam()).rejects.toThrow('Nenhuma equipe ativa para esta conta')
+    await expect(leaveTeam()).rejects.not.toThrow('Não foi possível concluir a operação.')
+    expect(db.rpc).toHaveBeenCalledWith('leave_team', {})
   })
 
   it('repassa o convite pendente em vez do "Registro duplicado." do 23505', async () => {

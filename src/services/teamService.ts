@@ -55,6 +55,16 @@ export async function renameTeam(name: string): Promise<void> {
   await callVoidRpc('rename_team', { p_name: name.trim() })
 }
 
+/**
+ * Sai da própria equipe (`leave_team()` em 0012). Self-scoped de propósito: a RPC não recebe
+ * usuário nem equipe, então não existe caminho por aqui para remover outra pessoa. Sem corpo de
+ * resposta para validar — `callVoidRpc` só olha `error`, e `data: null` é o estado normal de
+ * sucesso de uma função `returns void`.
+ */
+export async function leaveTeam(): Promise<void> {
+  await callVoidRpc('leave_team', {})
+}
+
 export async function createTeamInvite(email: string): Promise<CreatedTeamInvite> {
   return await callRpc<CreatedTeamInvite>('create_team_invite', { p_email: email.trim() })
 }

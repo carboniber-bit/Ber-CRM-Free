@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
 import { ToastContext, type ToastKind } from '../hooks/useToast'
-import { createOwnTeam, createTeamInvite, renameTeam, revokeTeamInvite } from '../services/teamService'
+import { createOwnTeam, createTeamInvite, leaveTeam, renameTeam, revokeTeamInvite } from '../services/teamService'
 import type { Team } from '../types/team'
 import { TeamPage } from './TeamPage'
 
@@ -12,6 +12,7 @@ vi.mock('../services/teamService', () => ({
   renameTeam: vi.fn(),
   createTeamInvite: vi.fn(),
   revokeTeamInvite: vi.fn(),
+  leaveTeam: vi.fn(),
 }))
 vi.mock('../hooks/useAuth', () => ({
   useAuth: () => ({ user: { id: 'u1', email: 'eu@ber.dev' }, session: null, loading: false, signOut: vi.fn() }),
@@ -295,5 +296,116 @@ describe('TeamPage', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('Esta conta já pertence a uma equipe.', 'error'))
     // A frase do banco é o produto; engolir e.message e jogar o fallback genérico é o regresso que esta linha pega.
     expect(toast).not.toHaveBeenCalledWith('Não foi possível criar a equipe.', 'error')
+  })
+
+  it('não anuncia mais que remover membro está indisponível', () => {
+    // A página deixava de existir saída em texto (TeamPage.tsx:237-240). Com `leave_team()` na 0012
+    // a frase passou a ser mentira, então é ela que some, não um parágrafo novo no mesmo lugar.
+    renderPage(contextValue())
+    expect(screen.queryByText(/Remover um membro não está disponível/)).toBeNull()
+  })
+
+  it('oferece sair da equipe para a própria pessoa', () => {
+    renderPage(contextValue())
+    expect(screen.getByRole('button', { name: 'Sair da equipe' })).toBeTruthy()
+  })
+
+  it('abre a confirmação antes de chamar leave_team', async () => {
+    const value = contextValue()
+    renderPage(value)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sair da equipe' }))
+    })
+    expect(screen.getByRole('dialog', { name: 'Sair da equipe' })).toBeTruthy()
+    expect(leaveTeam).not.toHaveBeenCalled()
+    expect(value.refresh).not.toHaveBeenCalled()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(leaveTeam).not.toHaveBeenCalled()
+  })
+
+  it('sai da equipe depois de confirmar, recarrega e avisa', async () => {
+    vi.mocked(leaveTeam).mockResolvedValue(undefined)
+    const toast = toastSpy()
+    const value = contextValue()
+    renderPage(value, toast)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sair da equipe' }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirmar saída' }))
+    })
+    await waitFor(() => expect(leaveTeam).toHaveBeenCalledTimes(1))
+    expect(value.refresh).toHaveBeenCalledTimes(1)
+    expect(toast).toHaveBeenCalledWith('Você saiu da equipe.')
+    // A ordem e o conteudo desta assercao: `refresh()` antes de `leaveTeam()` deixaria a lista
+    // mostrando a equipe ainda viva no instante do toast, e os tres asserts de cima continuariam
+    // verdes porque todos os mocks resolvem. invocationCallOrder e o unico jeito de pegar a
+    // sequencia sem reescrever as fixtures.
+    expect(vi.mocked(leaveTeam).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(value.refresh).mock.invocationCallOrder[0],
+    )
+  })
+
+  it('repassa a frase do banco para o toast quando o leave recusa', async () => {
+    const toast = toastSpy()
+    const value = contextValue()
+    vi.mocked(leaveTeam).mockRejectedValue(new Error('Nenhuma equipe ativa para esta conta.'))
+    renderPage(value, toast)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sair da equipe' }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirmar saída' }))
+    })
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Nenhuma equipe ativa para esta conta.', 'error'))
+    expect(leaveTeam).toHaveBeenCalledTimes(1)
+    // Sem a recusa ter saído, refresh atrás de erro é o regresso que a linha de baixo pega.
+    expect(value.refresh).not.toHaveBeenCalled()
+    expect(toast).not.toHaveBeenCalledWith('Não foi possível sair da equipe.', 'error')
+  })
+
+  it('esconde o convite gerado e o formulário quando a equipe some', async () => {
+    vi.mocked(leaveTeam).mockResolvedValue(undefined)
+    vi.mocked(createTeamInvite).mockResolvedValue({
+      invite_id: 'i3', token: 'abc123def456', email: 'amigo@ber.dev',
+      expires_at: new Date(Date.now() + 7 * 24 * HOUR).toISOString(),
+    })
+    const value = contextValue()
+    const { rerender } = renderPage(value)
+    fireEvent.change(screen.getByLabelText('E-mail para convidar'), { target: { value: 'amigo@ber.dev' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Gerar convite' }))
+    })
+    expect(screen.getByLabelText('Link do convite')).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sair da equipe' }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirmar saída' }))
+    })
+    // Duas chamadas: a do convite acima e a da saída. O mock não é limpo entre as duas de propósito —
+    // é o par `Link do convite` nulo que discrimina a saída.
+    await waitFor(() => expect(value.refresh).toHaveBeenCalledTimes(2))
+    // O token pertencia à equipe abandonada: deixá-lo na tela ofereceria um link morto.
+    expect(screen.queryByLabelText('Link do convite')).toBeNull()
+    // Ramo `!team` (TeamPage.tsx:70-119): convite e renomear somem, sobe o formulário de criar.
+    rerender(shell(contextValue({ team: null, snapshot: null, members: [], invites: [] }), toastSpy()))
+    expect(screen.queryByLabelText('E-mail para convidar')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Sair da equipe' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Criar equipe' })).toBeTruthy()
+  })
+
+  it('não oferece sair da equipe por outra pessoa', () => {
+    // A RPC é self-scoped (ruling 2): expor o botão na linha de outro membro prometeria um
+    // "remover alguém" que o banco recusa.
+    renderPage(contextValue({
+      members: [
+        { user_id: 'u9', email: 'outro@ber.dev', full_name: 'Outro', role: 'admin', joined_at: '2026-11-22T12:00:00Z' },
+      ],
+    }))
+    expect(screen.queryByRole('button', { name: 'Sair da equipe' })).toBeNull()
   })
 })

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { KeyRound, Mail, UsersRound } from 'lucide-react'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
+import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { Input } from '../components/ui/Input'
 import { Skeleton } from '../components/ui/Skeleton'
 import { useAuth } from '../hooks/useAuth'
@@ -17,12 +18,13 @@ import {
 import {
   createOwnTeam,
   createTeamInvite,
+  leaveTeam,
   renameTeam,
   revokeTeamInvite,
 } from '../services/teamService'
 import { TEAM_INVITE_STATUS_LABELS, type CreatedTeamInvite } from '../types/team'
 
-type BusyAction = 'create' | 'rename' | 'invite' | 'revoke'
+type BusyAction = 'create' | 'rename' | 'invite' | 'revoke' | 'leave'
 
 export function TeamPage() {
   const { team, members, invites, loading, error, refresh } = useTeamContext()
@@ -33,6 +35,9 @@ export function TeamPage() {
   const [inviteEmail, setInviteEmail] = useState('')
   const [lastInvite, setLastInvite] = useState<CreatedTeamInvite | null>(null)
   const [busy, setBusy] = useState<BusyAction | null>(null)
+  // A saída é a única ação desta tela que tira a pessoa da tela: ela sempre passa pelo
+  // ConfirmDialog, nunca por um clique direto no RPC (ruling do brief, §3d).
+  const [leaveOpen, setLeaveOpen] = useState(false)
   // Relógio do render no padrão da casa (DashboardPage/FollowUpsPage): um convite que vence com a
   // página aberta tem que aparecer como expirado sem recarga de dados — e sem ler `new Date()`
   // no corpo do render.
@@ -174,6 +179,26 @@ export function TeamPage() {
     }
   }
 
+  const leave = async () => {
+    setBusy('leave')
+    try {
+      await leaveTeam()
+      // Mesma razão do revoke: o token do convite foi emitido para a equipe que acaba de morrer
+      // para esta conta — oferecê-lo depois da saída é oferecer um link que o banco recusa.
+      setLastInvite(null)
+      setInviteEmail('')
+      setLeaveOpen(false)
+      await refresh()
+      toast('Você saiu da equipe.')
+    } catch (e) {
+      // Sem refresh no caminho de erro: se o banco recusou, o snapshot continua sendo a verdade.
+      setLeaveOpen(false)
+      toast(e instanceof Error ? e.message : 'Não foi possível sair da equipe.', 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-5">
       <div>
@@ -226,18 +251,33 @@ export function TeamPage() {
                   <p className="text-xs text-muted">{member.email ?? 'e-mail indisponível'}</p>
                 ) : null}
               </div>
-              <span className="text-xs text-muted">
-                {member.user_id === team.founder_user_id ? 'Fundador · ' : ''}
-                {member.user_id === user?.id ? 'você · ' : ''}
-                entrou em {formatTeamDateTime(member.joined_at)}
-              </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-xs text-muted">
+                  {member.user_id === team.founder_user_id ? 'Fundador · ' : ''}
+                  {member.user_id === user?.id ? 'você · ' : ''}
+                  entrou em {formatTeamDateTime(member.joined_at)}
+                </span>
+                {/* Self-scoped por construção, igual à RPC (`leave_team()` não recebe usuário): o
+                    predicate é o mesmo do rótulo "você" acima. Não existe botão para tirar outra
+                    pessoa desta equipe — o motivo de Segurança da 0011 continua valendo para terceiros. */}
+                {member.user_id === user?.id ? (
+                  <Button variant="outline" loading={busy === 'leave'} onClick={() => setLeaveOpen(true)}>
+                    Sair da equipe
+                  </Button>
+                ) : null}
+              </div>
             </li>
           ))}
         </ul>
-        <p className="mt-3 text-xs text-muted/70">
-          Remover um membro não está disponível nesta versão: excluir contas afetaria o histórico das
-          linhas que ele criou. Isso entra no pacote de Segurança.
-        </p>
+        <ConfirmDialog
+          open={leaveOpen}
+          title="Sair da equipe"
+          description="Você perde o acesso aos cadastros da equipe, inclusive os que criou — eles continuam com quem ficar, e nada é apagado. Para voltar, crie uma equipe nova ou aceite um convite."
+          confirmLabel="Confirmar saída"
+          loading={busy === 'leave'}
+          onConfirm={() => void leave()}
+          onCancel={() => setLeaveOpen(false)}
+        />
       </Card>
 
       <Card title="Convidar por e-mail" dot="lime">
