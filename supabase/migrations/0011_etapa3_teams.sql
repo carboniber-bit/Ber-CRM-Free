@@ -276,7 +276,7 @@ begin
       from public.teams as t where t.id = v_team
     ),
     'members', (
-      select pg_catalog.coalesce(
+      select coalesce(
         pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
           'user_id', m.user_id,
           'email', pg_catalog.lower(u.email),
@@ -292,7 +292,7 @@ begin
       where m.team_id = v_team
     ),
     'invites', (
-      select pg_catalog.coalesce(
+      select coalesce(
         pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
           'id', i.id,
           'email', i.email,
@@ -643,8 +643,8 @@ begin
       continue;
     end if;
     select pg_catalog.left(
-             pg_catalog.coalesce(
-               pg_catalog.nullif(pg_catalog.btrim(pf.full_name), ''),
+             coalesce(
+               nullif(pg_catalog.btrim(pf.full_name), ''),
                pg_catalog.split_part(pg_catalog.lower(u.email), '@', 1),
                'Equipe'
              ) || ' — Equipe',
@@ -656,7 +656,7 @@ begin
       where u.id = v_owner.owner_id;
 
     insert into public.teams (name, founder_user_id)
-      values (pg_catalog.coalesce(v_name, 'Equipe'), v_owner.owner_id)
+      values (coalesce(v_name, 'Equipe'), v_owner.owner_id)
       returning id into v_team;
     insert into public.team_members (team_id, user_id, role)
       values (v_team, v_owner.owner_id, 'admin');
@@ -1070,7 +1070,7 @@ begin
       ('financial_expenses', 'select')
     ) as t(tbl, ops)
   loop
-    if pg_catalog.position('select' in v_row.ops) > 0 then
+    if pg_catalog.strpos(v_row.ops, 'select') > 0 then
       execute format(
         'drop policy if exists %I on public.%I', v_row.tbl || '_team_select', v_row.tbl);
       execute format(
@@ -1078,7 +1078,7 @@ begin
         'using (public.is_team_member(team_id))',
         v_row.tbl || '_team_select', v_row.tbl);
     end if;
-    if pg_catalog.position('insert' in v_row.ops) > 0 then
+    if pg_catalog.strpos(v_row.ops, 'insert') > 0 then
       execute format(
         'drop policy if exists %I on public.%I', v_row.tbl || '_team_insert', v_row.tbl);
       execute format(
@@ -1086,7 +1086,7 @@ begin
         'with check (public.is_team_member(team_id) and public.is_team_member_of(team_id, owner_id))',
         v_row.tbl || '_team_insert', v_row.tbl);
     end if;
-    if pg_catalog.position('update' in v_row.ops) > 0 then
+    if pg_catalog.strpos(v_row.ops, 'update') > 0 then
       execute format(
         'drop policy if exists %I on public.%I', v_row.tbl || '_team_update', v_row.tbl);
       execute format(
@@ -1095,7 +1095,7 @@ begin
         'with check (public.is_team_member(team_id))',
         v_row.tbl || '_team_update', v_row.tbl);
     end if;
-    if pg_catalog.position('delete' in v_row.ops) > 0 then
+    if pg_catalog.strpos(v_row.ops, 'delete') > 0 then
       execute format(
         'drop policy if exists %I on public.%I', v_row.tbl || '_team_delete', v_row.tbl);
       execute format(
@@ -5177,7 +5177,7 @@ security invoker
 set search_path = ''
 as $$
   with trimmed as (
-    select pg_catalog.lower(pg_catalog.btrim(pg_catalog.coalesce(raw_handle, ''))) as value
+    select pg_catalog.lower(pg_catalog.btrim(coalesce(raw_handle, ''))) as value
   ),
   stripped as (
     select pg_catalog.regexp_replace(
@@ -5334,8 +5334,8 @@ stable
 security definer
 set search_path = ''
 as $$
-  select pg_catalog.coalesce(
-    pg_catalog.nullif(pg_catalog.btrim(pf.full_name), ''),
+  select coalesce(
+    nullif(pg_catalog.btrim(pf.full_name), ''),
     pg_catalog.split_part(pg_catalog.lower(u.email), '@', 1)
   )
   from auth.users as u
@@ -5478,7 +5478,7 @@ stable
 security invoker
 set search_path = ''
 as $$
-  select pg_catalog.coalesce(
+  select coalesce(
     pg_catalog.jsonb_agg(distinct pg_catalog.jsonb_build_object(
       'field', c.field,
       'lead_id', l.id,
