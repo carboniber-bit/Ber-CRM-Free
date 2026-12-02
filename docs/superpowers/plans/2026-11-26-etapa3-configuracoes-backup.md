@@ -262,11 +262,13 @@ Esperado: nenhuma alteração produzida por esta task. Se o working tree já con
 
 **Files:**
 
+- Modify: `src/types/project.ts`
+- Modify: `src/types/lead.ts`
 - Modify: `src/types/settings.ts`
 - Create: `src/lib/preferences.ts`
 - Create: `src/lib/preferences.test.ts`
 
-**Interfaces produced:** `UserPreferences`, `DEFAULT_PREFERENCES`, `validatePreferences`, `applyServicePriceReferences`.
+**Interfaces produced:** `UserPreferences`, `DEFAULT_PREFERENCES`, `validatePreferences`, `applyServicePriceReferences`. `PROJECT_PRIORITIES` e `LEAD_SORTS` como listas canônicas `as const`.
 
 - [ ] **Step 1: Escrever testes RED**
 
@@ -431,9 +433,28 @@ Esperado: falha porque `DEFAULT_PREFERENCES`, `validatePreferences` e `applyServ
 
 - [ ] **Step 2: Substituir `src/types/settings.ts`**
 
+Antes de `src/types/settings.ts`, derivar os dois conjuntos canônicos nos arquivos de tipos, no mesmo
+padrão já usado por `PROJECT_STATUSES`, para que `preferences.ts` e `DEFAULT_PREFERENCES` não redeclarem
+os literais:
+
 ```ts
-import { LEAD_STATUSES, NEEDS, NICHES } from './lead'
-import { PROJECT_STATUSES } from './project'
+// src/types/project.ts
+export const PROJECT_PRIORITIES = ['very_high', 'high', 'medium', 'low'] as const
+export type ProjectPriority = typeof PROJECT_PRIORITIES[number]
+
+// src/types/lead.ts
+export const LEAD_SORTS = ['created_desc', 'created_asc', 'score_desc', 'score_asc'] as const
+export type LeadSort = (typeof LEAD_SORTS)[number]
+```
+
+Não usar `PRIORITIES` de `src/types/lead.ts:100` (`muito_alta`, `alta`, `media`, `baixa`): ela é do
+domínio de leads/oportunidades e tem outro vocabulário. A derivação é verificada pelo build — um
+membro a mais em qualquer uma das duas listas quebra `Record<ProjectPriority, string>`
+(`ProjectPriorityBadge.tsx:3`) e `Record<LeadSort, ...>` (`leadService.ts:45`).
+
+```ts
+import { LEAD_STATUSES, NICHES } from './lead'
+import { PROJECT_PRIORITIES } from './project'
 
 export interface ServicePrices {
   site: number
@@ -532,7 +553,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
     checklistTemplates: [
       { name: 'Site', items: ['Briefing', 'Conteúdo', 'Layout', 'Homologação'] },
     ],
-    priorities: ['very_high', 'high', 'medium', 'low'],
+    priorities: [...PROJECT_PRIORITIES],
   },
   finance: { paymentMethods: ['pix', 'cartao', 'boleto', 'transferencia'], display: 'comfortable' },
   ui: { density: 'comfortable', itemsPerPage: 20, defaultLeadSort: 'created_desc' },
@@ -557,9 +578,9 @@ export const CANONICAL_LEAD_STATUSES = LEAD_STATUSES
 - [ ] **Step 3: Criar `src/lib/preferences.ts`**
 
 ```ts
-import { MAX_MONEY_CENTS, parseMoneyInput } from './money'
-import { LEAD_STATUSES, NEEDS, NICHES } from '../types/lead'
-import { PROJECT_STATUSES } from '../types/project'
+import { MAX_MONEY_CENTS, parseMoneyInput, toMoneyDecimal } from './money'
+import { LEAD_SORTS, LEAD_STATUSES, NEEDS, NICHES } from '../types/lead'
+import { PROJECT_PRIORITIES, PROJECT_STATUSES } from '../types/project'
 import {
   DEFAULT_PREFERENCES, SERVICE_LABELS,
   type ServicePrices, type UserPreferences,
@@ -570,8 +591,6 @@ export type PreferencesValidation =
   | { ok: false; errors: string[] }
 
 const SERVICE_CODES = Object.keys(SERVICE_LABELS)
-const LEAD_SORTS = ['created_desc', 'created_asc', 'score_desc', 'score_asc']
-const PROJECT_PRIORITIES = ['very_high', 'high', 'medium', 'low']
 const PAGE_SIZES = [10, 20, 50, 100]
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -724,7 +743,7 @@ export function validatePreferences(input: unknown): PreferencesValidation {
     if (!integer(ui.itemsPerPage, 10, 100) || !PAGE_SIZES.includes(ui.itemsPerPage)) {
       errors.push('Itens por página inválido.')
     }
-    if (typeof ui.defaultLeadSort !== 'string' || !LEAD_SORTS.includes(ui.defaultLeadSort)) {
+    if (typeof ui.defaultLeadSort !== 'string' || !(LEAD_SORTS as readonly string[]).includes(ui.defaultLeadSort)) {
       errors.push('Ordenação padrão inválida.')
     }
   } else errors.push('Seção ui inválida.')
@@ -752,7 +771,10 @@ export function applyServicePriceReferences(
       throw new Error('Preço de serviço inválido.')
     }
     const cents = parseMoneyInput(String(price))
-    if (cents === null) throw new Error('Preço de serviço inválido.')
+    // `1.001` e lido como milhar pela regra brasileira, entao exige ida e volta em centavos.
+    if (cents === null || Number(toMoneyDecimal(cents)) !== price) {
+      throw new Error('Preço de serviço inválido.')
+    }
     centsByCode.set(code, cents)
   }
   for (const service of next.company.services) {
@@ -767,6 +789,12 @@ export function defaultPreferences(): UserPreferences {
   return structuredClone(DEFAULT_PREFERENCES)
 }
 ```
+
+A guarda de ida e volta (`Number(toMoneyDecimal(cents)) !== price`) não é opcional: o segundo ramo de
+`parseMoneyInput` (`src/lib/money.ts:17-19`) trata `1.001` como milhar brasileira e devolve 100100
+centavos em vez de rejeitar, então o código literal deste Step não passaria no teste que o próprio
+Step 1 exige (`rejeita preço com mais de duas casas ou fora do limite`). A mesma técnica de converter
+`String(preço)` por `parseMoneyInput` reaparece na Task 6 (`SettingsPage`) e precisa da mesma guarda.
 
 - [ ] **Step 4: GREEN**
 
