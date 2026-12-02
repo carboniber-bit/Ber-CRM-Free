@@ -8,6 +8,7 @@ import {
 import {
   TASK_STATUSES, type ProjectPriority, type ProjectTask, type ProjectTaskWrite, type TaskStatus,
 } from '../../types/project'
+import { DEFAULT_PREFERENCES } from '../../types/settings'
 import { Button } from '../ui/Button'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { EmptyState } from '../ui/EmptyState'
@@ -34,6 +35,7 @@ interface TaskDraft {
   dueDate: string
   priority: ProjectPriority
   notes: string
+  category: string
 }
 
 type TaskDraftErrors = Partial<Record<keyof TaskDraft, string>>
@@ -53,7 +55,7 @@ function errorMessage(error: unknown, fallback: string): string {
 function emptyDraft(): TaskDraft {
   return {
     title: '', description: '', status: 'pending', responsibleName: '',
-    startDate: '', dueDate: '', priority: 'medium', notes: '',
+    startDate: '', dueDate: '', priority: 'medium', notes: '', category: '',
   }
 }
 
@@ -62,6 +64,7 @@ function draftFromTask(task: ProjectTask): TaskDraft {
     title: task.title, description: task.description ?? '', status: task.status,
     responsibleName: task.responsible_name ?? '', startDate: task.start_date ?? '',
     dueDate: task.due_date ?? '', priority: task.priority, notes: task.notes ?? '',
+    category: task.category ?? '',
   }
 }
 
@@ -70,6 +73,7 @@ function writeFromDraft(draft: TaskDraft): ProjectTaskWrite {
     title: draft.title.trim(), description: draft.description.trim(), status: draft.status,
     responsibleName: draft.responsibleName.trim(), startDate: draft.startDate || null,
     dueDate: draft.dueDate || null, priority: draft.priority, notes: draft.notes.trim(),
+    category: draft.category.trim(),
   }
 }
 
@@ -78,6 +82,7 @@ function writeFromTask(task: ProjectTask, status = task.status): ProjectTaskWrit
     title: task.title, description: task.description ?? '', status,
     responsibleName: task.responsible_name ?? '', startDate: task.start_date,
     dueDate: task.due_date, priority: task.priority, notes: task.notes ?? '',
+    category: task.category ?? '',
   }
 }
 
@@ -358,6 +363,7 @@ export function ProjectTaskList({ projectId, onChanged, disabled = false }: Proj
                   </p>
                   {task.description && <p className="mt-2 text-sm text-ink">{task.description}</p>}
                   {task.notes && <p className="mt-2 text-sm text-muted">{task.notes}</p>}
+                  {task.category ? <span className="text-xs text-muted">{task.category}</span> : null}
                 </div>
                 <Select
                   label={`Status da tarefa ${task.title}`}
@@ -392,6 +398,12 @@ export function ProjectTaskList({ projectId, onChanged, disabled = false }: Proj
           <Input label="Título *" value={draft.title} error={errors.title} disabled={actionsDisabled} onChange={(event) => setField('title', event.target.value)} required />
           <Select label="Status" value={draft.status} options={TASK_STATUSES.map((status) => ({ value: status, label: TASK_STATUS_LABELS[status] }))} disabled={actionsDisabled} onChange={(event) => setField('status', event.target.value as TaskStatus)} />
           <Input label="Responsável" value={draft.responsibleName} disabled={actionsDisabled} onChange={(event) => setField('responsibleName', event.target.value)} />
+          <Input label="Categoria (opcional)" value={draft.category} maxLength={40} list="project-task-categories" disabled={actionsDisabled} onChange={(event) => setField('category', event.target.value)} />
+          <datalist id="project-task-categories">
+            {DEFAULT_PREFERENCES.projects.taskCategories.map((category) => (
+              <option key={category} value={category}>{category}</option>
+            ))}
+          </datalist>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Input label="Início" type="date" value={draft.startDate} disabled={actionsDisabled} onChange={(event) => setField('startDate', event.target.value)} />
             <Input label="Prazo" type="date" value={draft.dueDate} error={errors.dueDate} disabled={actionsDisabled} onChange={(event) => setField('dueDate', event.target.value)} />

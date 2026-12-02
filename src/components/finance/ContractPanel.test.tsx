@@ -6,6 +6,7 @@ import type { ContractFinancials, ContractListItem } from '../../types/finance'
 const mocks = vi.hoisted(() => ({
   listContracts: vi.fn(), getContractFinancials: vi.fn(), createContract: vi.fn(),
   adjustContract: vi.fn(), cancelContract: vi.fn(), recordPayment: vi.fn(), replaceInstallments: vi.fn(),
+  listRevenueCategories: vi.fn(),
   requireSupabase: vi.fn(),
 }))
 vi.mock('../../services/contractService', () => mocks)
@@ -38,6 +39,7 @@ afterEach(cleanup)
 describe('ContractPanel', () => {
   beforeEach(() => {
     Object.values(mocks).forEach((mock) => mock.mockReset())
+    mocks.listRevenueCategories.mockResolvedValue([])
     mocks.getContractFinancials.mockResolvedValue(financials)
     mocks.requireSupabase.mockReturnValue({
       from: vi.fn(() => ({
@@ -126,6 +128,7 @@ describe('ContractPanel', () => {
         id: 'payment-1', owner_id: 'owner', contract_id: 'contract-1', idempotency_key: 'key-1',
         related_payment_id: null, type: 'receipt', amount_cents: 10000,
         received_at: '2026-11-28T12:00:00Z', payment_method: 'pix', notes: null,
+        revenue_category_id: null,
         created_by: 'owner', created_at: '2026-11-28T12:00:00Z',
       }],
       receivedCents: 40000,

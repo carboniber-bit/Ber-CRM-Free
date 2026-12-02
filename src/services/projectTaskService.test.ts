@@ -27,7 +27,7 @@ describe('projectTaskService', () => {
     expect(query.insert).toHaveBeenCalledWith({
       project_id: 'project-1', title: 'Criar layout', description: null,
       status: 'pending', responsible_name: null, start_date: null, due_date: null,
-      priority: 'high', notes: null,
+      priority: 'high', notes: null, category: null,
     })
     expect(result.id).toBe('task-1')
   })
@@ -118,10 +118,31 @@ describe('projectTaskService', () => {
     await updateTask('task-1', { ...taskInput, status: 'completed', description: 'Pronto' })
     expect(query.update).toHaveBeenCalledWith({
       title: 'Criar layout', description: 'Pronto', status: 'completed', responsible_name: null,
-      start_date: null, due_date: null, priority: 'high', notes: null,
+      start_date: null, due_date: null, priority: 'high', notes: null, category: null,
     })
     expect(query.eq).toHaveBeenCalledWith('id', 'task-1')
     expect(JSON.stringify(query.update.mock.calls[0][0])).not.toContain('completed_at')
+  })
+
+  it('envia a categoria textual junto com o payload completo da tarefa', async () => {
+    const query = { update: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), select: vi.fn().mockReturnThis(), single: vi.fn().mockResolvedValue({ data: { id: 'task-1' }, error: null }) }
+    from.mockReturnValue(query)
+    await updateTask('task-1', { ...taskInput, status: 'completed', category: 'Design' })
+    expect(query.update).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Criar layout', status: 'completed', category: 'Design',
+    }))
+  })
+
+  it('mantém criação e edição sem categoria e normaliza string vazia', async () => {
+    const insertQuery = { insert: vi.fn().mockReturnThis(), select: vi.fn().mockReturnThis(), single: vi.fn().mockResolvedValue({ data: { id: 'task-1' }, error: null }) }
+    from.mockReturnValueOnce(insertQuery)
+    await createTask('project-1', taskInput)
+    expect(insertQuery.insert).toHaveBeenCalledWith(expect.objectContaining({ category: null }))
+
+    const updateQuery = { update: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), select: vi.fn().mockReturnThis(), single: vi.fn().mockResolvedValue({ data: { id: 'task-1' }, error: null }) }
+    from.mockReturnValueOnce(updateQuery)
+    await updateTask('task-1', { ...taskInput, category: '' })
+    expect(updateQuery.update).toHaveBeenCalledWith(expect.objectContaining({ category: null }))
   })
 
   it('deleteTask usa delete e informa linha ausente', async () => {

@@ -5,12 +5,16 @@ import type { Contract, ContractStatus } from '../types/contract'
 import type {
   ContractFinancials, ContractListItem, CreateContractInput, FinancialPayment,
   Installment, InstallmentFinancial, PaymentAllocation, PaymentInput, PaymentResult,
+  RevenueCategory,
 } from '../types/finance'
 
 type ContractRow = Omit<Contract, 'total_value_cents'> & { total_value: string | number }
 type JoinedContractRow = ContractRow & { clients: { name: string } | Array<{ name: string }> | null }
 type InstallmentRow = Omit<Installment, 'amount_cents'> & { amount: string | number }
-type PaymentRow = Omit<FinancialPayment, 'amount_cents'> & { amount: string | number }
+type PaymentRow = Omit<FinancialPayment, 'amount_cents' | 'revenue_category_id'> & {
+  amount: string | number
+  revenue_category_id?: string | null
+}
 type AllocationRow = Omit<PaymentAllocation, 'amount_cents'> & { amount: string | number }
 type EmbeddedPaymentRow = PaymentRow & { financial_payment_allocations: AllocationRow[] }
 type EmbeddedContractRow = JoinedContractRow & {
@@ -54,8 +58,11 @@ function toInstallment(row: InstallmentRow): Installment {
 }
 
 function toPayment(row: PaymentRow): FinancialPayment {
-  const { amount, ...rest } = row
-  return { ...rest, amount_cents: fromMoneyDecimal(amount) }
+  const { amount, revenue_category_id: revenueCategoryId, ...rest } = row
+  return {
+    ...rest, amount_cents: fromMoneyDecimal(amount),
+    revenue_category_id: revenueCategoryId ?? null,
+  }
 }
 
 function toAllocation(row: AllocationRow): PaymentAllocation {
@@ -78,6 +85,13 @@ export async function listPayments(contractId?: string): Promise<FinancialPaymen
   const { data, error } = await query
   throwDbError(error)
   return arrayData<PaymentRow>(data, 'Não foi possível carregar os pagamentos.').map(toPayment)
+}
+
+export async function listRevenueCategories(): Promise<RevenueCategory[]> {
+  const { data, error } = await requireSupabase()
+    .from('revenue_categories').select('*').is('archived_at', null).order('name')
+  throwDbError(error)
+  return (data ?? []) as RevenueCategory[]
 }
 
 export async function getContractFinancials(id: string): Promise<ContractFinancials | null> {
@@ -179,17 +193,25 @@ export async function cancelContract(id: string): Promise<Contract> {
 }
 
 export async function recordPayment(contractId: string, input: PaymentInput): Promise<PaymentResult> {
-  const { data, error } = await requireSupabase().rpc('record_payment', {
-    p_payload: {
-      contract_id: contractId, idempotency_key: input.idempotencyKey, type: input.type,
-      amount: toMoneyDecimal(input.amountCents), received_at: input.receivedAt,
-      payment_method: input.paymentMethod.trim() || null, notes: input.notes.trim() || null,
-      related_payment_id: input.relatedPaymentId,
-      allocations: input.allocations.map((allocation) => ({
-        installment_id: allocation.installmentId, amount: toMoneyDecimal(allocation.amountCents),
-      })),
+  const payload = {
+    contract_id: contractId, idempotency_key: input.idempotencyKey, type: input.type,
+    amount: toMoneyDecimal(input.amountCents), received_at: input.receivedAt,
+    payment_method: input.paymentMethod.trim() || null, notes: input.notes.trim() || null,
+    related_payment_id: input.relatedPaymentId,
+    allocations: input.allocations.map((allocation) => ({
+      installment_id: allocation.installmentId, amount: toMoneyDecimal(allocation.amountCents),
+    })),
+  }
+  // Sem categoria, o payload legado é exatamente o que `record_payment` já recebia:
+  // a chave extra só entra no caminho do wrapper.
+  const { data, error } = await requireSupabase().rpc(
+    input.revenueCategoryId ? 'record_payment_with_revenue_category' : 'record_payment',
+    {
+      p_payload: input.revenueCategoryId
+        ? { ...payload, revenue_category_id: input.revenueCategoryId }
+        : payload,
     },
-  })
+  )
   throwDbError(error)
   const row = objectData<PaymentRow & { allocations: AllocationRow[]; already_existed: boolean }>(
     data, 'Não foi possível registrar o pagamento.',

@@ -26,6 +26,7 @@ export interface FinancialPayment {
   received_at: string
   payment_method: string | null
   notes: string | null
+  revenue_category_id: string | null
   created_by: string | null
   created_at: string
 }
@@ -62,6 +63,15 @@ export interface ContractFinancials {
 export type ExpenseStatus = 'pending' | 'paid' | 'cancelled'
 
 export interface ExpenseCategory {
+  id: string
+  owner_id: string
+  name: string
+  archived_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface RevenueCategory {
   id: string
   owner_id: string
   name: string
@@ -114,6 +124,7 @@ export interface PaymentInput {
   paymentMethod: string
   notes: string
   relatedPaymentId: string | null
+  revenueCategoryId?: string | null
   allocations: Array<{ installmentId: string; amountCents: number }>
 }
 

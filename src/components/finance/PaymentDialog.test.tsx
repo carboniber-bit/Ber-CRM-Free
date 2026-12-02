@@ -3,8 +3,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ContractFinancials, ContractListItem, InstallmentFinancial } from '../../types/finance'
 
-const mocks = vi.hoisted(() => ({ recordPayment: vi.fn() }))
-vi.mock('../../services/contractService', () => ({ recordPayment: mocks.recordPayment }))
+const mocks = vi.hoisted(() => ({ recordPayment: vi.fn(), listRevenueCategories: vi.fn() }))
+vi.mock('../../services/contractService', () => ({
+  recordPayment: mocks.recordPayment, listRevenueCategories: mocks.listRevenueCategories,
+}))
 
 import { PaymentDialog } from './PaymentDialog'
 
@@ -38,13 +40,13 @@ const withPriorRefund: ContractFinancials = {
       id: 'receipt-1', owner_id: 'owner', contract_id: 'contract-1', idempotency_key: 'receipt-key',
       related_payment_id: null, type: 'receipt', amount_cents: 60000,
       received_at: '2026-11-25T12:00:00-03:00', payment_method: 'pix', notes: null,
-      created_by: 'owner', created_at: '',
+      created_by: 'owner', created_at: '', revenue_category_id: null,
     },
     {
       id: 'refund-1', owner_id: 'owner', contract_id: 'contract-1', idempotency_key: 'refund-key',
       related_payment_id: 'receipt-1', type: 'refund', amount_cents: 30000,
       received_at: '2026-11-26T12:00:00-03:00', payment_method: 'pix', notes: null,
-      created_by: 'owner', created_at: '',
+      created_by: 'owner', created_at: '', revenue_category_id: null,
     },
   ],
   allocations: [
@@ -72,7 +74,10 @@ const withPriorRefund: ContractFinancials = {
 afterEach(cleanup)
 
 describe('PaymentDialog', () => {
-  beforeEach(() => mocks.recordPayment.mockReset())
+  beforeEach(() => {
+    mocks.recordPayment.mockReset()
+    mocks.listRevenueCategories.mockReset().mockResolvedValue([])
+  })
 
   it('exige valor e não registra sem payload válido', async () => {
     render(<PaymentDialog open financials={financials} onClose={vi.fn()} onSaved={vi.fn()} />)
@@ -138,7 +143,7 @@ describe('PaymentDialog', () => {
         id: 'receipt-1', owner_id: 'owner', contract_id: 'contract-1', idempotency_key: 'key',
         related_payment_id: null, type: 'receipt', amount_cents: 30000,
         received_at: '2026-11-25T12:00:00-03:00', payment_method: 'pix', notes: null,
-        created_by: 'owner', created_at: '',
+        created_by: 'owner', created_at: '', revenue_category_id: null,
       }],
       allocations: [{
         id: 'a1', owner_id: 'owner', contract_id: 'contract-1', payment_id: 'receipt-1',
@@ -223,7 +228,7 @@ describe('PaymentDialog', () => {
         id: 'receipt-1', owner_id: 'owner', contract_id: 'contract-1', idempotency_key: 'key',
         related_payment_id: null, type: 'receipt', amount_cents: 60000,
         received_at: '2026-11-25T12:00:00-03:00', payment_method: 'pix', notes: null,
-        created_by: 'owner', created_at: '',
+        created_by: 'owner', created_at: '', revenue_category_id: null,
       }],
       allocations: [{
         id: 'a1', owner_id: 'owner', contract_id: 'contract-1', payment_id: 'receipt-1',
@@ -232,5 +237,40 @@ describe('PaymentDialog', () => {
     }
     render(<PaymentDialog open financials={withReceipt} initialType="refund" onClose={vi.fn()} onSaved={vi.fn()} />)
     expect(screen.queryByLabelText('Alocação parcela 1')).not.toBeNull()
+  })
+
+  it('oferece as categorias de receita ativas e envia a escolhida', async () => {
+    mocks.listRevenueCategories.mockResolvedValue([
+      { id: 'category-1', owner_id: 'owner', name: 'Consultoria', archived_at: null, created_at: '', updated_at: '' },
+    ])
+    mocks.recordPayment.mockResolvedValueOnce({ id: 'payment-category' })
+    const onSaved = vi.fn()
+    render(<PaymentDialog open financials={financials} onClose={vi.fn()} onSaved={onSaved} />)
+    const select = (await screen.findByLabelText('Categoria de receita (opcional)')) as HTMLSelectElement
+    expect(select.querySelector('option[value=""]')?.textContent).toBe('Sem categoria')
+    expect(select.querySelector('option[value="category-1"]')?.textContent).toBe('Consultoria')
+    fireEvent.change(select, { target: { value: 'category-1' } })
+    fireEvent.change(screen.getByLabelText('Valor (R$) *'), { target: { value: '100,00' } })
+    fireEvent.change(screen.getByLabelText('Alocação parcela 1'), { target: { value: '100,00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar recebimento' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    expect(mocks.recordPayment).toHaveBeenCalledWith('contract-1', expect.objectContaining({
+      type: 'receipt', amountCents: 10000, revenueCategoryId: 'category-1',
+    }))
+  })
+
+  it('registra sem categoria quando a listagem de categorias falha', async () => {
+    mocks.listRevenueCategories.mockRejectedValueOnce(new Error('falha ao listar categorias'))
+    mocks.recordPayment.mockResolvedValueOnce({ id: 'payment-no-category' })
+    const onSaved = vi.fn()
+    render(<PaymentDialog open financials={financials} onClose={vi.fn()} onSaved={onSaved} />)
+    fireEvent.change(await screen.findByLabelText('Categoria de receita (opcional)'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('Valor (R$) *'), { target: { value: '100,00' } })
+    fireEvent.change(screen.getByLabelText('Alocação parcela 1'), { target: { value: '100,00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar recebimento' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    expect(mocks.recordPayment).toHaveBeenCalledWith('contract-1', expect.objectContaining({
+      amountCents: 10000, revenueCategoryId: null,
+    }))
   })
 })

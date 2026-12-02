@@ -1,5 +1,5 @@
 -- supabase/migrations/0013_etapa3_settings.sql
--- Etapa 3 · WP Configurações e Backup · Task 3
+-- Etapa 3 · WP Configurações e Backup · Tasks 3 e 4
 -- Aplica no Supabase Dashboard -> SQL Editor (mesmo veiculo das 0011/0012).
 --
 -- O que este arquivo produz (interfaces da Task 3):
@@ -9,6 +9,15 @@
 --   public.valid_service_prices(jsonb)         -> boolean (precos em reais, regra unica)
 --   public.save_user_settings(jsonb)           -> jsonb   (RPC atomica, sem upsert no cliente)
 --   public.save_configuration(text,jsonb)      -> jsonb   (perfil + settings em uma chamada)
+--
+-- O que este arquivo produz (interfaces da Task 4, secoes 8 e 9):
+--   public.revenue_categories                  -> tabela de negocio escopada por team_id
+--   public.create_revenue_category(text)       -> jsonb   (duplicidade sobe unique_violation)
+--   public.archive_revenue_category(uuid)      -> jsonb   (P0002 quando a linha nao e da equipe)
+--   public.record_payment_with_revenue_category(jsonb)
+--                                              -> jsonb   (camada aditiva sobre record_payment)
+--   public.financial_payments.revenue_category_id (uuid, opcional, FK por equipe)
+--   public.project_tasks.category                 (text, opcional, check 1..40)
 --
 -- ===========================================================================
 -- GATE DE APLICACAO (nada aqui foi executado nesta sessao -- nao ha psql, nao ha
@@ -738,5 +747,225 @@ grant execute on function public.save_configuration(text,jsonb) to authenticated
 -- `client.from('user_settings').upsert(...)` de continuar gravando sem passar
 -- pelo validador.
 revoke insert, update, delete on public.user_settings from authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 8. Categorias de receita (Task 4).
+--
+-- Por que `team_id` e nao `owner_id`, numa tabela que nasce depois da 0011:
+-- a Seção 5/6/8 de 0011 converteu TODAS as tabelas de negocio para escopo de
+-- equipe (`team_id` not null default public.current_user_team_id(), triggers
+-- _00_stamp_team/_01_guard_team, policy por public.is_team_member(team_id)) e a
+-- unica excecao contratual e `user_settings`, que e preferencia pessoal
+-- (0011:575). Uma tabela de nomes de receita compartilhada fica entre as de
+-- negocio: o colaborador que lanca o recebimento precisa ver a categoria em que
+-- ele lanca. Entao `revenue_categories` espelha o ESTADO FINAL de
+-- `expense_categories` (0011:786 FK de fronteira, 0011:744 (team_id, id),
+-- 0011:5322 (team_id, lower(btrim(name))), 0011:1066 grant select-only), e nao o
+-- estado original dela em 0009:4-19.
+--
+-- `owner_id` continua presente e preenchido: e a autoria que a UI de TeamProvider
+-- mostra ("criado por"), e o backup/restore da Task 9+ transporta a coluna
+-- (plano:4621), entao `team_id` precisa de default para o insert do restore.
+--
+-- Nomes novos, todos livres (conferido em 0001..0013; `revenue_categor` nao casa
+-- nada fora deste arquivo e do plano):
+--   revenue_categories, revenue_categories_team_id_id_key,
+--   revenue_categories_team_name_key, revenue_categories_team_active_idx,
+--   revenue_categories_team_select, revenue_categories_00_stamp_team,
+--   revenue_categories_01_guard_team, create_revenue_category,
+--   archive_revenue_category, financial_payments_team_revenue_category_fk,
+--   financial_payments_team_revenue_category_idx, project_tasks_category_check.
+-- `add column` de `financial_payments.revenue_category_id` e `add constraint` da
+-- FK recaem sobre uma coluna toda-NULA recem-criada, entao nao ha linha a validar
+-- no `add constraint` -- o gate G1 desta migration nao se aplica aqui.
+-- ---------------------------------------------------------------------------
+
+create table if not exists public.revenue_categories (
+  id uuid primary key default gen_random_uuid(),
+  team_id uuid not null default public.current_user_team_id()
+    references public.teams (id) on delete restrict,
+  owner_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  updated_by uuid,
+  name text not null check (pg_catalog.length(pg_catalog.btrim(name)) > 0),
+  archived_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint revenue_categories_team_id_id_key unique (team_id, id)
+);
+
+create unique index if not exists revenue_categories_team_name_key
+  on public.revenue_categories (team_id, pg_catalog.lower(pg_catalog.btrim(name)));
+create index if not exists revenue_categories_team_active_idx
+  on public.revenue_categories (team_id, pg_catalog.lower(name)) where archived_at is null;
+
+alter table public.revenue_categories enable row level security;
+drop policy if exists revenue_categories_team_select on public.revenue_categories;
+create policy revenue_categories_team_select on public.revenue_categories
+  for select to authenticated using (public.is_team_member(team_id));
+
+drop trigger if exists revenue_categories_00_stamp_team on public.revenue_categories;
+create trigger revenue_categories_00_stamp_team before insert or update on public.revenue_categories
+  for each row execute function public.stamp_team_columns();
+drop trigger if exists revenue_categories_01_guard_team on public.revenue_categories;
+create trigger revenue_categories_01_guard_team before update on public.revenue_categories
+  for each row execute function public.guard_team_immutable();
+
+-- Escrita direta do papel authenticated morre nos revokes abaixo: a gravacao
+-- acontece so dentro das duas RPCs definer, do mesmo jeito que
+-- `expense_categories` e select-only desde 0009:156-160 / 0011:1066.
+revoke all on public.revenue_categories from public, anon, authenticated;
+grant select on public.revenue_categories to authenticated;
+
+create or replace function public.create_revenue_category(p_name text)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_team uuid := public.current_user_team_id();
+  v_name text := pg_catalog.btrim(coalesce(p_name, ''));
+  v_row public.revenue_categories;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if v_team is null then raise exception 'Equipe não ativa: crie sua equipe ou aceite um convite.' using errcode = '42501'; end if;
+  if length(v_name) = 0 then
+    raise exception 'Informe um nome de categoria não vazio.' using errcode = '22023';
+  end if;
+  -- DIVERGENCIA deliberada de create_expense_category (0011:2825), que e
+  -- idempotente por nome e devolve a linha existente: aqui a duplicidade sobe
+  -- unique_violation, porque o contrato da Task 4 (harness t12) e a UI precisam
+  -- distinguishing "criei" de "ja existia" em vez de receber uma linha arquivada
+  -- calada. O teto de comprimento fica no mesmo lugar que em expense_categories:
+  -- nenhum, so o btrim nao-vazio -- os Tasks 9 e 10 tratam nome de 61 caracteres
+  -- como VALIDO (plano:5726, 5756, 6810), entao um cap de 60 aqui romperia o
+  -- pacote de backup.
+  insert into public.revenue_categories (owner_id, name) values (v_owner, v_name)
+  returning * into v_row;
+  return to_jsonb(v_row);
+end;
+$$;
+
+create or replace function public.archive_revenue_category(p_id uuid)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_team uuid := public.current_user_team_id();
+  v_row public.revenue_categories;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if v_team is null then raise exception 'Equipe não ativa: crie sua equipe ou aceite um convite.' using errcode = '42501'; end if;
+  update public.revenue_categories set archived_at = coalesce(archived_at, now())
+    where id = p_id and team_id = v_team
+  returning * into v_row;
+  if not found then raise exception 'Categoria de receita não encontrada.' using errcode = 'P0002'; end if;
+  return to_jsonb(v_row);
+end;
+$$;
+
+revoke all on function public.create_revenue_category(text) from public, anon, authenticated;
+revoke all on function public.archive_revenue_category(uuid) from public, anon, authenticated;
+grant execute on function public.create_revenue_category(text) to authenticated;
+grant execute on function public.archive_revenue_category(uuid) to authenticated;
+
+alter table public.financial_payments
+  add column if not exists revenue_category_id uuid;
+alter table public.financial_payments
+  drop constraint if exists financial_payments_team_revenue_category_fk;
+-- FK composta pela equipe: so amarra uma categoria da MESMA equipe, do mesmo modo
+-- que os re-keys da Seção 6.5 de 0011. Sem a coluna team_id no par, um id
+-- adivinhado de outra equipe passaria (o PK e so `id`).
+alter table public.financial_payments
+  add constraint financial_payments_team_revenue_category_fk
+  foreign key (team_id, revenue_category_id)
+  references public.revenue_categories (team_id, id) on delete restrict;
+create index if not exists financial_payments_team_revenue_category_idx
+  on public.financial_payments (team_id, revenue_category_id);
+
+-- Categoria textual da tarefa: texto livre de ate 40 pontos de codigo, nao FK.
+-- 40 e o mesmo teto do `projects.taskCategories` das preferencias
+-- (src/types/settings.ts:97 e CHECK da 0013 Seção 4), entao o datalist da UI e a
+-- constraint nunca discordam. Declara e amarra separado porque
+-- `add column ... check` inline ganharia nome de sistema a cada reaplicacao.
+alter table public.project_tasks
+  add column if not exists category text;
+alter table public.project_tasks
+  drop constraint if exists project_tasks_category_check;
+alter table public.project_tasks
+  add constraint project_tasks_category_check
+  check (category is null
+         or (pg_catalog.length(category) between 1 and 40
+             and pg_catalog.btrim(category) <> ''));
+
+-- ---------------------------------------------------------------------------
+-- 9. record_payment com categoria de receita. NAO reescreve record_payment: a
+--    RPC canonica (0011 Seção 9) continua unica dona de validacao financeira,
+--    locks, idempotencia, saldo, estornos e alocações. Esta e uma camada
+--    aditiva que (a) delega, (b) so toca em `revenue_category_id` -- coluna nova,
+--    que record_payment nao le nem escreve -- e (c) se a categoria for recusada,
+--    a excecao reverte tambem o pagamento recem-criado, porque tudo roda na
+--    mesma transacao da chamada. Replay idempotente sai antes de revalidar a
+--    categoria: e o que preserva o comportamento canonico (pagar, arquivar a
+--    categoria, repetir o mesmo `idempotency_key` continua devolvendo a linha e
+--    nunca um 23514 novo).
+-- ---------------------------------------------------------------------------
+
+create or replace function public.record_payment_with_revenue_category(p_payload jsonb)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_team uuid := public.current_user_team_id();
+  v_result jsonb;
+  v_payment public.financial_payments;
+  v_payment_id uuid;
+  v_category_text text;
+  v_category_id uuid;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if v_team is null then raise exception 'Equipe não ativa: crie sua equipe ou aceite um convite.' using errcode = '42501'; end if;
+  if p_payload is null or jsonb_typeof(p_payload) <> 'object' then
+    raise exception 'Dados do pagamento inválidos.' using errcode = '22023';
+  end if;
+  v_result := public.record_payment(p_payload);
+  if (v_result ->> 'already_existed')::boolean then return v_result; end if;
+
+  v_payment_id := (v_result ->> 'id')::uuid;
+  v_category_text := nullif(pg_catalog.btrim(p_payload ->> 'revenue_category_id'), '');
+  -- O cast `::uuid` cru levantaria 22P02 com a frase do Postgres; a regex entrega
+  -- a frase do produto, igual à guarda de `idempotency_key` em record_payment
+  -- (0011:2552).
+  if v_category_text is not null and v_category_text !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+    raise exception 'Categoria de receita inválida ou inativa.' using errcode = '22023';
+  end if;
+  v_category_id := v_category_text::uuid;
+  if v_category_id is not null and not exists (
+    select 1 from public.revenue_categories
+    where id = v_category_id and team_id = v_team and archived_at is null
+  ) then
+    raise exception 'Categoria de receita inválida ou inativa.' using errcode = '23514';
+  end if;
+  update public.financial_payments set revenue_category_id = v_category_id
+    where id = v_payment_id and team_id = v_team
+    returning * into v_payment;
+  if not found then raise exception 'Pagamento não encontrado ou acesso negado.' using errcode = '42501'; end if;
+  return to_jsonb(v_payment) || jsonb_build_object(
+    'allocations', v_result -> 'allocations', 'already_existed', false);
+end;
+$$;
+
+revoke all on function public.record_payment_with_revenue_category(jsonb) from public, anon, authenticated;
+grant execute on function public.record_payment_with_revenue_category(jsonb) to authenticated;
 
 commit;

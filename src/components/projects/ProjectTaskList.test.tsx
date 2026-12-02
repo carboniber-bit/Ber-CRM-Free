@@ -28,7 +28,7 @@ function makeTask(
   return {
     id, owner_id: 'owner-1', project_id: 'p1', title, description: null, status,
     responsible_name: null, start_date: null, due_date: null, priority: 'medium', position,
-    notes: null, completed_at: null, cancelled_at: null,
+    notes: null, completed_at: null, cancelled_at: null, category: null,
     created_at: '2026-11-25T12:00:00Z', updated_at: '2026-11-25T12:00:00Z',
   }
 }
@@ -218,7 +218,7 @@ describe('ProjectTaskList', () => {
     fireEvent.change(await screen.findByLabelText('Status da tarefa Layout'), { target: { value: 'completed' } })
     await waitFor(() => expect(updateTask).toHaveBeenCalledWith('t1', {
       title: 'Layout', description: '', status: 'completed', responsibleName: '',
-      startDate: null, dueDate: null, priority: 'medium', notes: '',
+      startDate: null, dueDate: null, priority: 'medium', notes: '', category: '',
     }))
     const payload = updateTask.mock.calls[0][1] as Record<string, unknown>
     expect(payload).not.toHaveProperty('completed_at')
@@ -317,6 +317,51 @@ describe('ProjectTaskList', () => {
     listTasks.mockResolvedValue([makeTask('t1', 'Layout')])
     render(<ProjectTaskList projectId="p1" onChanged={vi.fn()} />)
     expect(await screen.findByRole('button', { name: 'Editar tarefa Layout' })).toBeTruthy()
+  })
+
+  it('oferece o datalist das categorias e envia a categoria digitada na criação', async () => {
+    listTasks.mockResolvedValueOnce([]).mockResolvedValueOnce([makeTask('t1', 'Layout')])
+    createTask.mockResolvedValue(makeTask('t1', 'Layout'))
+    render(<ProjectTaskList projectId="p1" onChanged={vi.fn()} />)
+    await screen.findByText('Nenhuma tarefa cadastrada.')
+    fireEvent.click(screen.getByRole('button', { name: 'Nova tarefa' }))
+    const field = screen.getByLabelText('Categoria (opcional)') as HTMLInputElement
+    expect(field.getAttribute('list')).toBe('project-task-categories')
+    expect(field.getAttribute('maxLength')).toBe('40')
+    expect(document.getElementById('project-task-categories')?.textContent).toContain('Revisão')
+    fireEvent.change(screen.getByLabelText('Título *'), { target: { value: 'Layout' } })
+    fireEvent.change(field, { target: { value: 'Design' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Adicionar tarefa' }))
+    await waitFor(() => expect(createTask).toHaveBeenCalledWith('p1', expect.objectContaining({
+      title: 'Layout', category: 'Design',
+    })))
+  })
+
+  it('mostra a categoria no cartão e a preserva ao mudar apenas o status', async () => {
+    const existing = { ...makeTask('t1', 'Layout'), category: 'Design' }
+    listTasks.mockResolvedValue([existing])
+    updateTask.mockResolvedValue({ ...existing, status: 'completed' })
+    render(<ProjectTaskList projectId="p1" onChanged={vi.fn()} />)
+    expect((await screen.findByText('Design')).textContent).toBe('Design')
+    fireEvent.change(screen.getByLabelText('Status da tarefa Layout'), { target: { value: 'completed' } })
+    await waitFor(() => expect(updateTask).toHaveBeenCalledWith('t1', expect.objectContaining({
+      status: 'completed', category: 'Design',
+    })))
+  })
+
+  it('reabre a edição com a categoria existente e normaliza string em branco', async () => {
+    const existing = { ...makeTask('t1', 'Layout'), category: 'Entrega' }
+    listTasks.mockResolvedValue([existing])
+    updateTask.mockResolvedValue({ ...existing, category: null })
+    render(<ProjectTaskList projectId="p1" onChanged={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar tarefa Layout' }))
+    const field = screen.getByLabelText('Categoria (opcional)') as HTMLInputElement
+    expect(field.value).toBe('Entrega')
+    fireEvent.change(field, { target: { value: '   ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar tarefa' }))
+    await waitFor(() => expect(updateTask).toHaveBeenCalledWith('t1', expect.objectContaining({
+      title: 'Layout', category: '',
+    })))
   })
 })
 

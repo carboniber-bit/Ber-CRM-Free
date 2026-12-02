@@ -66,6 +66,55 @@ describe('contractService', () => {
     expect(result.amount_cents).toBe(30000)
   })
 
+  it('envia categoria de receita pela RPC wrapper sem tocar no caminho legado', async () => {
+    db.rpc.mockResolvedValue({
+      data: { ...contractRow, id: 'payment-1', amount: '1.00', allocations: [], already_existed: false },
+      error: null,
+    })
+    await recordPayment('contract-1', {
+      idempotencyKey: '11111111-1111-4111-8111-111111111111', type: 'receipt',
+      amountCents: 100, receivedAt: '2026-11-25T12:00:00-03:00', paymentMethod: 'pix',
+      notes: '', relatedPaymentId: null, revenueCategoryId: 'category-1', allocations: [],
+    })
+    expect(db.rpc).toHaveBeenCalledWith('record_payment_with_revenue_category', expect.objectContaining({
+      p_payload: expect.objectContaining({ revenue_category_id: 'category-1' }),
+    }))
+    expect(db.rpc).not.toHaveBeenCalledWith('record_payment', expect.anything())
+  })
+
+  it('omite a chave de categoria no payload legado quando revenueCategoryId é null', async () => {
+    db.rpc.mockResolvedValue({
+      data: { ...contractRow, id: 'payment-1', amount: '1.00', allocations: [], already_existed: false },
+      error: null,
+    })
+    await recordPayment('contract-1', {
+      idempotencyKey: '11111111-1111-4111-8111-111111111111', type: 'receipt',
+      amountCents: 100, receivedAt: '2026-11-25T12:00:00-03:00', paymentMethod: 'pix',
+      notes: '', relatedPaymentId: null, revenueCategoryId: null, allocations: [],
+    })
+    expect(db.rpc).toHaveBeenCalledTimes(1)
+    const [rpcName, args] = db.rpc.mock.calls[0] as [string, { p_payload: Record<string, unknown> }]
+    expect(rpcName).toBe('record_payment')
+    expect(args.p_payload).not.toHaveProperty('revenue_category_id')
+  })
+
+  it('lista categorias de receita ativas ordenadas pelo nome', async () => {
+    const { listRevenueCategories } = await import('./contractService')
+    const chain: Record<string, ReturnType<typeof vi.fn>> = {}
+    chain.select = vi.fn(() => chain)
+    chain.is = vi.fn(() => chain)
+    chain.order = vi.fn().mockResolvedValue({ data: [{ id: 'category-1', name: 'Consultoria' }], error: null })
+    db.from.mockReturnValue(chain)
+
+    const result = await listRevenueCategories()
+
+    expect(db.from).toHaveBeenCalledWith('revenue_categories')
+    expect(chain.select).toHaveBeenCalledWith('*')
+    expect(chain.is).toHaveBeenCalledWith('archived_at', null)
+    expect(chain.order).toHaveBeenCalledWith('name')
+    expect(result).toEqual([{ id: 'category-1', name: 'Consultoria' }])
+  })
+
   it('rejeita JSON inválido da RPC', async () => {
     db.rpc.mockResolvedValue({ data: null, error: null })
     await expect(recordPayment('contract-1', {
@@ -95,6 +144,7 @@ describe('contractService', () => {
     expect(db.from).toHaveBeenCalledWith('financial_payments')
     expect(payments.eq).toHaveBeenCalledWith('contract_id', 'contract-1')
     expect(result[0].amount_cents).toBe(30000)
+    expect(result[0].revenue_category_id).toBeNull()
   })
 
   it('calcula saldo do contrato e status líquido das parcelas em uma única consulta', async () => {

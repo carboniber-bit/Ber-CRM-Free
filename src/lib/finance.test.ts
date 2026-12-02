@@ -19,6 +19,7 @@ const payment = (type: FinancialPayment['type'], amountCents: number): Financial
   received_at: '2026-11-25T12:00:00-03:00',
   payment_method: null,
   notes: null,
+  revenue_category_id: null,
   created_by: 'owner',
   created_at: '2026-11-25T12:00:00-03:00',
 })

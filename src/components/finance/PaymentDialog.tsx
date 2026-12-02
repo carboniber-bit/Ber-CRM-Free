@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { recordPayment } from '../../services/contractService'
+import { listRevenueCategories, recordPayment } from '../../services/contractService'
 import { formatMoney, parseMoneyInput } from '../../lib/money'
-import type { ContractFinancials, PaymentInput, PaymentResult } from '../../types/finance'
+import type { ContractFinancials, PaymentInput, PaymentResult, RevenueCategory } from '../../types/finance'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { Modal } from '../ui/Modal'
@@ -57,6 +57,8 @@ export function PaymentDialog({ open, financials, initialType = 'receipt', onClo
   const [paymentMethod, setPaymentMethod] = useState('pix')
   const [notes, setNotes] = useState('')
   const [relatedPaymentId, setRelatedPaymentId] = useState('')
+  const [revenueCategoryId, setRevenueCategoryId] = useState('')
+  const [revenueCategories, setRevenueCategories] = useState<RevenueCategory[]>([])
   const [allocationValues, setAllocationValues] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -87,6 +89,8 @@ export function PaymentDialog({ open, financials, initialType = 'receipt', onClo
     setPaymentMethod('pix')
     setNotes('')
     setRelatedPaymentId(initialType === 'refund' ? receipts[0]?.id ?? '' : '')
+    setRevenueCategoryId('')
+    void listRevenueCategories().then(setRevenueCategories).catch(() => setRevenueCategories([]))
     setAllocationValues({})
     setError('')
     setSaving(false)
@@ -159,7 +163,8 @@ export function PaymentDialog({ open, financials, initialType = 'receipt', onClo
     return {
       idempotencyKey: idempotencyKeyRef.current, type, amountCents,
       receivedAt: receivedAtIso, paymentMethod, notes,
-      relatedPaymentId: type === 'refund' ? relatedPaymentId : null, allocations,
+      relatedPaymentId: type === 'refund' ? relatedPaymentId : null,
+      revenueCategoryId: revenueCategoryId || null, allocations,
     }
   }
 
@@ -235,6 +240,16 @@ export function PaymentDialog({ open, financials, initialType = 'receipt', onClo
             { value: 'cartao', label: 'Cartão' },
             { value: 'dinheiro', label: 'Dinheiro' },
             { value: 'transferencia', label: 'Transferência' },
+          ]}
+        />
+        <Select
+          label="Categoria de receita (opcional)"
+          value={revenueCategoryId}
+          disabled={disabled}
+          onChange={(event) => setRevenueCategoryId(event.target.value)}
+          options={[
+            { value: '', label: 'Sem categoria' },
+            ...revenueCategories.map((category) => ({ value: category.id, label: category.name })),
           ]}
         />
         {availableInstallments.map((installment) => {

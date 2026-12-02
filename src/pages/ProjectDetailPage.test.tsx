@@ -58,7 +58,7 @@ function makeTask(id: string, status: ProjectDetail['tasks'][number]['status'] =
   return {
     id, owner_id: 'owner-1', project_id: 'p1', title: 'Layout', description: null, status,
     responsible_name: null, start_date: null, due_date: null, priority: 'medium' as const, position: 0,
-    notes: null, completed_at: null, cancelled_at: null,
+    notes: null, category: null, completed_at: null, cancelled_at: null,
     created_at: '2026-11-25T12:00:00Z', updated_at: '2026-11-25T12:00:00Z',
   }
 }

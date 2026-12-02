@@ -4,7 +4,7 @@ import type { ProjectTask, ProjectTaskWrite } from '../types/project'
 
 const PAGE_SIZE = 1000
 
-function nullable(value: string | null): string | null {
+function nullable(value: string | null | undefined): string | null {
   return value?.trim() ? value.trim() : null
 }
 
@@ -18,6 +18,7 @@ function taskPayload(input: ProjectTaskWrite) {
     due_date: input.dueDate,
     priority: input.priority,
     notes: nullable(input.notes),
+    category: nullable(input.category),
   }
 }
 

@@ -98,7 +98,7 @@ function task(index: number, overrides: Partial<ProjectTask> = {}): ProjectTask 
     id: `task-${String(index).padStart(4, '0')}`, owner_id: 'owner-1', project_id: 'project-1',
     title: `Tarefa ${index}`, description: null, status: 'pending', responsible_name: null,
     start_date: null, due_date: null, priority: 'medium', position: index, notes: null,
-    completed_at: null, cancelled_at: null, created_at: '2026-11-25T12:00:00Z',
+    category: null, completed_at: null, cancelled_at: null, created_at: '2026-11-25T12:00:00Z',
     updated_at: '2026-11-25T12:00:00Z', ...overrides,
   }
 }

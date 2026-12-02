@@ -5,7 +5,7 @@ import { calculateProjectProgress, suggestProjectDueDate } from './projectProgre
 const task = (status: ProjectTask['status']): ProjectTask => ({
   id: status, owner_id: 'owner', project_id: 'project', title: status,
   description: null, status, responsible_name: null, start_date: null,
-  due_date: null, priority: 'medium', position: 0, notes: null,
+  due_date: null, priority: 'medium', position: 0, notes: null, category: null,
   completed_at: null, cancelled_at: null, created_at: '', updated_at: '',
 })
 

@@ -61,6 +61,7 @@ export interface ProjectTask {
   priority: ProjectPriority
   position: number
   notes: string | null
+  category: string | null
   completed_at: string | null
   cancelled_at: string | null
   created_at: string
@@ -161,6 +162,7 @@ export interface ProjectTaskWrite {
   dueDate: string | null
   priority: ProjectPriority
   notes: string
+  category?: string | null
 }
 
 export interface ProjectRevisionWrite {
