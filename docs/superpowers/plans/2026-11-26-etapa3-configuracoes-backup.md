@@ -894,8 +894,9 @@ existem no schema, mas só `validate_user_preferences`, `backup_preferences_vali
 
 ```sql
 -- supabase/tests/etapa3_settings.sql
--- Testes do WP Configurações e Backup, Task 3 (preferences persistidas + RPC de
--- salvamento). Executar no SQL Editor do projeto alvo, DEPOIS de aplicar
+-- Testes do WP Configurações e Backup, Tasks 3 e 4 (preferences persistidas + RPC
+-- de salvamento + categorias de receita e categoria textual de tarefa). Executar no
+-- SQL Editor do projeto alvo, DEPOIS de aplicar
 -- supabase/migrations/0013_etapa3_settings.sql. Encerra com rollback: nada persiste.
 --
 -- ===========================================================================
@@ -915,7 +916,10 @@ existem no schema, mas só `validate_user_preferences`, `backup_preferences_vali
 -- e a transação cai em 25P02. Isso é esperado e não é falha de isolamento.
 --
 -- Pré-condição: 0013 aplicada (funções + coluna `preferences` + as três CHECKs +
--- os grants). `user_settings` é tabela viva desde 0002_etapa2.sql:247, então todo
+-- os grants + as seções 8 e 9: `revenue_categories`, os dois RPCs de categoria,
+-- `financial_payments.revenue_category_id`, `project_tasks.category` e
+-- `record_payment_with_revenue_category`). `user_settings` é tabela viva desde
+-- 0002_etapa2.sql:247, então todo
 -- `exists`/contagem abaixo é escopado por owner_id -- pelo mesmo motivo registrado
 -- em etapa3_leave_team.sql:13-17 (papel com privilégio de dono não passa pelo RLS
 -- e o banco já tem linhas reais; contar a tabela inteira daria falso positivo).
@@ -923,7 +927,15 @@ existem no schema, mas só `validate_user_preferences`, `backup_preferences_vali
 -- Escopo: `user_settings` continua escopada por `owner_id = auth.uid()`
 -- (0002_etapa2.sql:258-261), NÃO por team_id: é preferência pessoal, e o próprio
 -- plano o diz (docs/superpowers/plans/2026-11-26-etapa3-configuracoes-backup.md:28).
--- Por isso a bateria usa dois donos sem equipe e não toca em `team_members`.
+-- Por isso t1..t11 funcionam sem equipe nenhuma e não tocam em `team_members`.
+--
+-- A partir de t12 a bateria muda de lado: `revenue_categories`, `clients`,
+-- `contracts`, `projects`, `project_tasks` e `financial_payments` são tabelas de
+-- negócio pós-0011, e sem equipe ativa todo RPC delas levanta
+-- 42501 'Equipe não ativa: crie sua equipe ou aceite um convite.' (0011:1147 via
+-- public.current_user_team_id(), que NÃO cria equipe). O bloco de fixture abaixo
+-- cria exatamente uma equipe por dono, no idioma de etapa3_teams.sql:195-198, e
+-- cada asserção de isolamento de t12..t17 é medida por `team_id`, não por dono.
 --
 -- O que cada caso trava:
 --   t1  `default_user_preferences()` passa no validador E no wrapper sem raise,
@@ -965,21 +977,73 @@ existem no schema, mas só `validate_user_preferences`, `backup_preferences_vali
 --       o `client.from('user_settings').upsert(...)` que a settingsService fazia.
 --       A leitura direta continua, porque getSettings() depende dela.
 --
--- v_client_id / v_contract_id / v_project_id / v_category_id /
--- v_foreign_category_id / v_payment_id / v_state ficam declarados sem uso nesta
--- Task: a Task 4 acrescenta os casos dela AO FINAL deste mesmo bloco `do $$` e
--- consome exatamente essas variáveis (plano, Task 4 Step 1).
+-- Casos da Task 4 (mesmo bloco `do $$`, acrescentados depois de t11):
+--   t12 `create_revenue_category`: nome de 61 pontos de código ACEITO (sem teto --
+--       Tasks 9/10 tratam 61 como válido, plano:5726/5756/6810, e um cap de 60
+--       romperia o pacote de backup), whitespace-only e null morrem em 22023 com a
+--       frase do produto, o insert sai na `team_id`/`owner_id` da sessão, e a
+--       duplicidade sobe `unique_violation` (divergência deliberada de
+--       `create_expense_category`, que devolve a linha existente) -- inclusive para
+--       `'  CONSULTORIA '` depois de `'Consultoria'`, porque o índice único é
+--       `(team_id, lower(btrim(name)))`.
+--   t13 Isolamento por equipe, não por dono: a equipe B não enxerga nem arquiva a
+--       categoria de A (P0002 com a frase do produto), o mesmo nome é aceito nas
+--       duas equipes, `archive_revenue_category` grava `archived_at` na própria, e
+--       a escrita direta do papel authenticated morre em 42501 porque a tabela é
+--       select-only -- a gravação existe só dentro das duas RPCs definer.
+--   t14 `record_payment_with_revenue_category` recusa categoria de outra equipe,
+--       categoria arquivada (23514) e texto que não é uuid (22023) sempre com
+--       `'Categoria de receita inválida ou inativa.'`, e a recusa NÃO deixa
+--       pagamento órfão: a exceção desfaz o insert que `record_payment` acabou de
+--       fazer, porque tudo roda na transação da chamada.
+--   t15 Replay do mesmo `idempotency_key` depois de arquivar a categoria devolve a
+--       linha existente (`already_existed` true, mesmo `id`, mesmo
+--       `revenue_category_id`) em vez de um 23514 novo -- é a saída antecipada do
+--       wrapper, que preserva a idempotência canônica da 0011.
+--   t16 O caminho legado continua intacto: `record_payment` sem a chave grava
+--       `revenue_category_id` null, e com a chave presente a ignora (a RPC não tem
+--       gate de conjunto de chaves). É o que torna a camada aditiva e o que
+--       `contractService.test.ts` exige: a chave só entra no payload quando há
+--       categoria.
+--   t17 `project_tasks.category`: texto livre de 1..40 pontos de código, não FK --
+--       41 chars e vazio/whitespace-only morrem em `check_violation`, 40 passa, e o
+--       insert direto continua viável para o papel authenticated (o trigger
+--       `lock_project_task_mutations` da 0008:704 é advisory e retorna null).
+--
+-- As variáveis v_client_id / v_contract_id / v_project_id / v_category_id /
+-- v_foreign_category_id / v_payment_id / v_state, reservadas pela Task 3, são
+-- consumidas aqui; t12..t17 acrescentam v_team_a / v_team_b (os uuids do fixture),
+-- v_consultoria_id e v_arquivo_id.
 -- ===========================================================================
 begin;
 
 -- ---------------------------------------------------------------------------
--- Fixture: dois donos sem equipe (mesma forma de etapa3_clients.sql:30).
+-- Fixture: dois donos (mesma forma de etapa3_clients.sql:30) + UMA equipe por
+-- dono (mesma forma de etapa3_teams.sql:195-198). A equipe é obrigatória a partir
+-- de t12: `revenue_categories` e as tabelas que t14..t17 precisam criar são de
+-- negócio pós-0011 e todo RPC delas levanta 42501 'Equipe não ativa' sem uma
+-- sessão com equipe. t1..t11 não leem nada disso -- `user_settings` é escopada por
+-- dono -- então o acréscimo não muda nenhuma asserção da Task 3.
+-- As duas equipes usam uuids fixos para o isolamento ser medido por comparação
+-- direta, não por subconsulta.
 -- ---------------------------------------------------------------------------
 do $$
 begin
   insert into auth.users (id, email) values
     ('00000000-0000-4000-8000-000000000001', 'etapa3-settings-owner@example.test'),
     ('00000000-0000-4000-8000-000000000002', 'etapa3-settings-other@example.test');
+
+  insert into public.teams (id, name, founder_user_id) values
+    ('d0000000-0000-4000-8000-000000000001', 'Equipe Settings A',
+     '00000000-0000-4000-8000-000000000001'),
+    ('d0000000-0000-4000-8000-000000000002', 'Equipe Settings B',
+     '00000000-0000-4000-8000-000000000002');
+
+  insert into public.team_members (team_id, user_id, role) values
+    ('d0000000-0000-4000-8000-000000000001',
+     '00000000-0000-4000-8000-000000000001', 'admin'),
+    ('d0000000-0000-4000-8000-000000000002',
+     '00000000-0000-4000-8000-000000000002', 'admin');
 end
 $$;
 
@@ -989,6 +1053,8 @@ do $$
 declare
   v_owner uuid := '00000000-0000-4000-8000-000000000001';
   v_other uuid := '00000000-0000-4000-8000-000000000002';
+  v_team_a uuid := 'd0000000-0000-4000-8000-000000000001';
+  v_team_b uuid := 'd0000000-0000-4000-8000-000000000002';
   v_default jsonb;
   v_prefs jsonb;
   v_payload jsonb;
@@ -998,7 +1064,10 @@ declare
   v_contract_id uuid;
   v_project_id uuid;
   v_category_id uuid;
+  v_consultoria_id uuid;
+  v_arquivo_id uuid;
   v_foreign_category_id uuid;
+  v_foreign_other_id uuid;
   v_payment_id uuid;
   v_state text;
   v_text text;
@@ -1278,10 +1347,6 @@ begin
   if (select whatsapp_template from public.user_settings where owner_id = v_owner) <> 'Olá!' then
     raise exception 'Update direto alterou a linha apesar do revoke.';
   end if;
-end
-$$;
-
-rollback;
 ```
 
 Comando RED:
@@ -2352,8 +2417,8 @@ Esperado: a migration é aplicada e o harness SQL cobre persistência, `22023`, 
 
 **Files:**
 
-- Modify: `supabase/migrations/0013_etapa3_settings.sql`
-- Modify: `supabase/tests/etapa3_settings.sql`
+- Modify: `supabase/migrations/0013_etapa3_settings.sql` (seções 8 e 9, antes do `commit;`)
+- Modify: `supabase/tests/etapa3_settings.sql` (casos t12..t17 + fixture de equipes)
 - Modify: `src/types/finance.ts`
 - Modify: `src/types/project.ts`
 - Modify: `src/services/contractService.ts`
@@ -2364,132 +2429,371 @@ Esperado: a migration é aplicada e o harness SQL cobre persistência, `22023`, 
 - Modify: `src/components/projects/ProjectTaskList.test.tsx`
 - Modify: `src/services/contractService.test.ts`
 - Modify: `src/services/projectTaskService.test.ts`
+- Modify: `src/components/finance/ContractPanel.test.tsx` — acrescentado pelo controller: o painel
+  mocka o módulo `contractService` inteiro, e a importação estática de `listRevenueCategories` em
+  `PaymentDialog.tsx:2` exige que o `vi.hoisted` do mock exponha a função. Sem isso a suíte morre em
+  `No "listRevenueCategories" export is defined on the mock`.
+- Modify: `src/lib/finance.test.ts`, `src/lib/projectProgress.test.ts`,
+  `src/pages/ProjectDetailPage.test.tsx`, `src/services/projectService.test.ts` — acrescentado pelo
+  controller: `FinancialPayment.revenue_category_id` e `ProjectTask.category` são obrigatórios nos
+  tipos de linha, então todo literal de fixture que monta pagamento/tarefa precisa da chave (`null`).
 
-**Interfaces consumed:** `record_payment(jsonb)`, `FinancialPayment`, `PaymentInput`, `ProjectTask`, `ProjectTaskWrite`, `taskPayload`, `ProjectTaskList`.
+**Interfaces consumed:** `record_payment(jsonb)` (0011 Seção 9), `create_client(jsonb)`,
+`create_project(jsonb)`, `FinancialPayment`, `PaymentInput`, `ProjectTask`, `ProjectTaskWrite`,
+`taskPayload`, `ProjectTaskList`, `DEFAULT_PREFERENCES.projects.taskCategories`.
 
-**Interfaces produced:** `record_payment_with_revenue_category(jsonb)`, que delega obrigatoriamente a `record_payment(jsonb)` sem redefini-la.
+**Interfaces produced:** `revenue_categories` (tabela de negócio escopada por `team_id`),
+`create_revenue_category(text)`, `archive_revenue_category(uuid)`,
+`record_payment_with_revenue_category(jsonb)` — que delega obrigatoriamente a `record_payment(jsonb)`
+sem redefini-la —, a coluna `financial_payments.revenue_category_id` e a coluna
+`project_tasks.category`. No TypeScript: `RevenueCategory`, `listRevenueCategories()`,
+`PaymentInput.revenueCategoryId`, `FinancialPayment.revenue_category_id`, `ProjectTask.category` e
+`ProjectTaskWrite.category`.
 
 - [ ] **Step 1: Escrever testes RED de banco**
 
-Acrescente ao final do `do $$` de `etapa3_settings.sql`, antes de `end\n$$;`:
+O arquivo `supabase/tests/etapa3_settings.sql` é um só, escrito primeiro pela Task 3 e estendido aqui.
+O bloco do Step 1 da Task 3 espelha as linhas 1..454 (o cabeçalho com a lista de casos, o fixture e
+t1..t11); este bloco espelha as linhas 455..770 — o corte cai dentro do `do $$`, então a Task 3
+termina no meio do bloco e a Task 4 fecha com `end` / `$$;` / `rollback;`. O que a Task 4 acrescentou
+**fora** dessa faixa está registrado aqui porque é pré-condição dos casos:
+
+- Cabeçalho: novas linhas descrevem t12..t17 e o fato de que, a partir de t12, o isolamento é medido
+  por `team_id` e não por dono.
+- Fixture (linhas 125..153): além dos dois `auth.users`, passam a existir **duas equipes** com um
+  `admin` cada — `d0000000-0000-4000-8000-000000000001` (dono A) e
+  `d0000000-0000-4000-8000-000000000002` (dono B). Sem isso `create_client`, `create_project` e
+  `record_payment` levantam `42501 'Equipe não ativa: crie sua equipe ou aceite um convite.'` e
+  nenhum caso financeiro roda. t1..t11 não leem nada disso (`user_settings` é escopada por dono),
+  então o acréscimo não muda nenhuma asserção da Task 3.
+- `declare` (linhas 157..181): entram `v_team_a`, `v_team_b`, `v_consultoria_id`, `v_arquivo_id` e
+  `v_foreign_other_id` ao lado das variáveis já reservadas pela Task 3.
+
+Abaixo, o acréscimo verbatim depois de t11:
 
 ```sql
-  perform set_config('request.jwt.claim.sub', v_owner::text, true);
-  v_result := public.create_revenue_category(repeat('x', 61));
-  if length(v_result ->> 'name') <> 61 then
-    raise exception 'Categoria de receita válida com 61 caracteres foi rejeitada.';
+
+  -- =========================================================================
+  -- Task 4: categorias de receita (t12..t16) e categoria textual de tarefa (t17).
+  -- =========================================================================
+
+  -- -------------------------------------------------------------------------
+  -- t12: contratos estruturais da seção 8 + comportamento de
+  --      create_revenue_category. Os checks estruturais vêm antes porque sem a
+  --      0013 aplicada a mensagem seria um 42883 confuso lá embaixo.
+  -- -------------------------------------------------------------------------
+  if (select count(*) from pg_catalog.pg_constraint
+        where conrelid = 'public.revenue_categories'::regclass
+          and conname = 'revenue_categories_team_id_id_key') <> 1
+    or (select count(*) from pg_catalog.pg_constraint
+          where conrelid = 'public.financial_payments'::regclass
+            and conname = 'financial_payments_team_revenue_category_fk') <> 1
+    or (select count(*) from pg_catalog.pg_constraint
+          where conrelid = 'public.project_tasks'::regclass
+            and conname = 'project_tasks_category_check') <> 1 then
+    raise exception 'Seção 8 da 0013 ausente: falta a FK composta de categoria de receita ou o CHECK de project_tasks.category.';
   end if;
-  begin
-    perform public.create_revenue_category('   ');
-    raise exception 'Categoria de receita vazia foi aceita.';
-  exception when invalid_parameter_value then null;
-  end;
-  v_result := public.create_revenue_category('Consultoria recorrente');
-  if (v_result ->> 'name') <> 'Consultoria recorrente' then
-    raise exception 'Categoria de receita não persistiu o nome.';
+  if not has_table_privilege('authenticated', 'public.revenue_categories', 'SELECT')
+    or has_table_privilege('authenticated', 'public.revenue_categories', 'INSERT')
+    or has_table_privilege('authenticated', 'public.revenue_categories', 'UPDATE')
+    or has_table_privilege('authenticated', 'public.revenue_categories', 'DELETE') then
+    raise exception 'revenue_categories não é select-only para o papel authenticated.';
+  end if;
+  if not has_function_privilege('authenticated', 'public.create_revenue_category(text)', 'EXECUTE')
+    or not has_function_privilege('authenticated', 'public.archive_revenue_category(uuid)', 'EXECUTE')
+    or not has_function_privilege('authenticated', 'public.record_payment_with_revenue_category(jsonb)', 'EXECUTE')
+    or has_function_privilege('anon', 'public.create_revenue_category(text)', 'EXECUTE')
+    or has_function_privilege('anon', 'public.record_payment_with_revenue_category(jsonb)', 'EXECUTE') then
+    raise exception 'Grants de EXECUTE das RPCs novas fora da matriz (revoke all + grant authenticated).';
+  end if;
+
+  v_result := public.create_revenue_category(pg_catalog.repeat('x', 61));
+  if pg_catalog.char_length(v_result ->> 'name') <> 61 then
+    raise exception 'Nome de 61 pontos de código foi recusado ou truncado (Tasks 9/10 tratam 61 como válido).';
+  end if;
+  if (v_result ->> 'team_id') <> v_team_a::text or (v_result ->> 'owner_id') <> v_owner::text then
+    raise exception 'Categoria saiu fora da equipe/dono da sessão (stamp_team_columns não rodou).';
   end if;
   v_category_id := (v_result ->> 'id')::uuid;
-  perform set_config('request.jwt.claim.sub', v_other::text, true);
-  v_result := public.create_revenue_category('Categoria do outro dono');
-  v_foreign_category_id := (v_result ->> 'id')::uuid;
-  if exists (select 1 from public.revenue_categories where id = v_category_id) then
-    raise exception 'RLS deixou visível ao owner B o ID conhecido da categoria do owner A.';
-  end if;
-  perform set_config('request.jwt.claim.sub', v_owner::text, true);
-  if exists (select 1 from public.revenue_categories where owner_id = v_other and id <> v_foreign_category_id) then
-    raise exception 'Categoria de receita vazou para outro dono.';
-  end if;
   begin
-    perform public.create_revenue_category('consultoria recorrente');
-    raise exception 'Categoria duplicada foi aceita.';
+    perform public.create_revenue_category('   ');
+    raise exception 'Categoria só de whitespace foi aceita.';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.create_revenue_category(null);
+    raise exception 'Categoria null foi aceita.';
+  exception when invalid_parameter_value then null;
+  end;
+  v_consultoria_id := (public.create_revenue_category('Consultoria') ->> 'id')::uuid;
+  begin
+    perform public.create_revenue_category('  CONSULTORIA ');
+    raise exception 'Duplicidade de categoria foi aceita: a UI precisa distinguir "criei" de "já existia".';
   exception when unique_violation then null;
   end;
 
+  -- -------------------------------------------------------------------------
+  -- t13: isolamento por EQUIPE. A equipe B não vê nem arquiva a de A, o mesmo
+  --      nome é legal nas duas, e a escrita direta morre no revoke.
+  -- -------------------------------------------------------------------------
+  perform set_config('request.jwt.claim.sub', v_other::text, true);
+  if exists (select 1 from public.revenue_categories where team_id = v_team_a) then
+    raise exception 'RLS vazou categorias de receita da equipe A para a equipe B.';
+  end if;
+  v_foreign_category_id := (public.create_revenue_category('Consultoria') ->> 'id')::uuid;
+  if v_foreign_category_id = v_consultoria_id then
+    raise exception 'Nome repetido colidiu entre equipes: o índice único não é (team_id, lower(btrim(name))).';
+  end if;
+  if (select team_id from public.revenue_categories where id = v_foreign_category_id) <> v_team_b then
+    raise exception 'Categoria criada pela equipe B caiu em outra equipe.';
+  end if;
+  v_foreign_other_id := (public.create_revenue_category('Assinatura') ->> 'id')::uuid;
+  v_result := public.archive_revenue_category(v_foreign_other_id);
+  if (v_result ->> 'archived_at') is null then
+    raise exception 'archive_revenue_category não marcou archived_at na própria equipe.';
+  end if;
+  v_text := v_result ->> 'archived_at';
+  v_result := public.archive_revenue_category(v_foreign_other_id);
+  if (v_result ->> 'archived_at') <> v_text then
+    raise exception 'Rearquivar a categoria moveu archived_at (falta o coalesce).';
+  end if;
+  begin
+    perform public.archive_revenue_category(v_consultoria_id);
+    raise exception 'archive_revenue_category arquivou categoria de outra equipe.';
+  exception when others then
+    if sqlerrm = 'archive_revenue_category arquivou categoria de outra equipe.' then raise; end if;
+    if sqlstate <> 'P0002' or sqlerrm not like 'Categoria de receita %' then raise; end if;
+  end;
+  begin
+    insert into public.revenue_categories (owner_id, name) values (v_other, 'Direto');
+    raise exception 'Insert direto em revenue_categories foi aceito.';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    update public.revenue_categories set name = 'Direto' where id = v_foreign_category_id;
+    raise exception 'Update direto em revenue_categories foi aceito.';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    delete from public.revenue_categories where id = v_foreign_category_id;
+    raise exception 'Delete direto em revenue_categories foi aceito.';
+  exception when insufficient_privilege then null;
+  end;
+  if (select name from public.revenue_categories where id = v_foreign_category_id) <> 'Consultoria' then
+    raise exception 'Escrita direta alterou a linha apesar dos revokes.';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  if (select count(*) from public.revenue_categories) <> 2 then
+    raise exception 'A equipe A não vê exatamente as duas próprias categorias.';
+  end if;
+
+  -- -------------------------------------------------------------------------
+  -- t14: record_payment_with_revenue_category recusa categoria de outra equipe
+  --      (ativa), da própria equipe arquivada, e texto que não é uuid. A recusa
+  --      não pode deixar pagamento órfão: record_payment roda ANTES da guarda e
+  --      só a transação da chamada desfaz o insert.
+  -- -------------------------------------------------------------------------
   v_result := public.create_client(jsonb_build_object(
-    'creation_key', gen_random_uuid(), 'name', 'Cliente categoria de receita',
-    'responsible_name', 'Responsável de teste', 'phone', '(11) 99999-9999',
-    'whatsapp', '', 'email', 'categoria@example.test', 'cnpj', '', 'website', '',
-    'instagram', '', 'address', '', 'city', 'São Paulo', 'district', '', 'zip_code', '',
-    'state', 'SP', 'niche', 'Teste', 'status', 'active', 'notes', '',
-    'service', 'Consultoria', 'total_value', '200.00', 'contracted_at', '2026-11-01',
-    'due_date', '2026-12-01', 'payment_method', 'pix', 'payment_terms', 'À vista',
-    'contract_notes', ''
+    'creation_key', '00000000-0000-4000-8000-000000000300',
+    'name', 'Cliente da categoria de receita',
+    'service', 'Site',
+    'total_value', '500.00',
+    'contracted_at', current_date
   ));
   v_client_id := ((v_result ->> 'client')::jsonb ->> 'id')::uuid;
   v_contract_id := ((v_result ->> 'contract')::jsonb ->> 'id')::uuid;
-  if v_client_id is null or v_contract_id is null then raise exception 'Fixture financeira inválida.'; end if;
+  v_arquivo_id := (public.create_revenue_category('Avulso') ->> 'id')::uuid;
+  perform public.archive_revenue_category(v_arquivo_id);
 
   begin
     perform public.record_payment_with_revenue_category(jsonb_build_object(
-      'idempotency_key', gen_random_uuid(), 'contract_id', v_contract_id, 'type', 'receipt',
-      'amount', '10.00', 'received_at', now(), 'revenue_category_id', v_foreign_category_id
+      'contract_id', v_contract_id,
+      'idempotency_key', '00000000-0000-4000-8000-000000000301',
+      'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+      'payment_method', 'pix', 'notes', 'Categoria de outra equipe',
+      'related_payment_id', null, 'allocations', '[]'::jsonb,
+      'revenue_category_id', v_foreign_category_id
     ));
-    raise exception 'Categoria de outro dono foi aceita.';
+    raise exception 'O wrapper aceitou categoria de outra equipe.';
   exception when others then
-    get stacked diagnostics v_state = returned_sqlstate;
-    if v_state <> '23514' or sqlerrm <> 'Categoria de receita inválida ou inativa.' then raise; end if;
+    if sqlerrm = 'O wrapper aceitou categoria de outra equipe.' then raise; end if;
+    if sqlstate <> '23514' or sqlerrm not like 'Categoria de receita %' then raise; end if;
   end;
-
-  v_result := public.archive_revenue_category(v_category_id);
   begin
     perform public.record_payment_with_revenue_category(jsonb_build_object(
-      'idempotency_key', gen_random_uuid(), 'contract_id', v_contract_id, 'type', 'receipt',
-      'amount', '10.00', 'received_at', now(), 'revenue_category_id', v_category_id
+      'contract_id', v_contract_id,
+      'idempotency_key', '00000000-0000-4000-8000-000000000302',
+      'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+      'payment_method', 'pix', 'notes', 'Categoria arquivada',
+      'related_payment_id', null, 'allocations', '[]'::jsonb,
+      'revenue_category_id', v_arquivo_id
     ));
-    raise exception 'Categoria arquivada foi aceita.';
+    raise exception 'O wrapper aceitou categoria arquivada da própria equipe.';
   exception when others then
-    get stacked diagnostics v_state = returned_sqlstate;
-    if v_state <> '23514' or sqlerrm <> 'Categoria de receita inválida ou inativa.' then raise; end if;
+    if sqlerrm = 'O wrapper aceitou categoria arquivada da própria equipe.' then raise; end if;
+    if sqlstate <> '23514' or sqlerrm not like 'Categoria de receita %' then raise; end if;
   end;
+  begin
+    perform public.record_payment_with_revenue_category(jsonb_build_object(
+      'contract_id', v_contract_id,
+      'idempotency_key', '00000000-0000-4000-8000-000000000303',
+      'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+      'payment_method', 'pix', 'notes', 'Categoria não-uuid',
+      'related_payment_id', null, 'allocations', '[]'::jsonb,
+      'revenue_category_id', 'nao-e-uuid'
+    ));
+    raise exception 'O wrapper aceitou categoria que não é uuid.';
+  exception when others then
+    if sqlerrm = 'O wrapper aceitou categoria que não é uuid.' then raise; end if;
+    if sqlstate <> '22023' or sqlerrm not like 'Categoria de receita %' then raise; end if;
+  end;
+  if exists (select 1 from public.financial_payments
+             where idempotency_key in (
+               '00000000-0000-4000-8000-000000000301',
+               '00000000-0000-4000-8000-000000000302',
+               '00000000-0000-4000-8000-000000000303')) then
+    raise exception 'A recusa de categoria deixou pagamento órfão: a exceção não desfez o insert de record_payment.';
+  end if;
 
-  v_result := public.create_revenue_category('Consultoria ativa');
-  v_category_id := (v_result ->> 'id')::uuid;
   v_result := public.record_payment_with_revenue_category(jsonb_build_object(
-    'idempotency_key', '00000000-0000-4000-8000-000000000301', 'contract_id', v_contract_id,
+    'contract_id', v_contract_id,
+    'idempotency_key', '00000000-0000-4000-8000-000000000304',
     'type', 'receipt', 'amount', '100.00', 'received_at', now(),
-    'revenue_category_id', v_category_id
+    'payment_method', 'pix', 'notes', 'Com categoria',
+    'related_payment_id', null, 'allocations', '[]'::jsonb,
+    'revenue_category_id', v_consultoria_id
   ));
   v_payment_id := (v_result ->> 'id')::uuid;
-  if (v_result ->> 'already_existed') <> 'false'
-    or (select revenue_category_id from public.financial_payments where id = v_payment_id) <> v_category_id then
-    raise exception 'Categoria ativa não persistiu no recebimento.';
+  if (v_result ->> 'already_existed') is distinct from 'false'
+    or (v_result ->> 'revenue_category_id') <> v_consultoria_id::text
+    or jsonb_typeof(v_result -> 'allocations') <> 'array' then
+    raise exception 'O wrapper não devolveu o pagamento no formato de record_payment com a categoria.';
   end if;
-  perform public.archive_revenue_category(v_category_id);
+  if (select revenue_category_id from public.financial_payments where id = v_payment_id)
+       is distinct from v_consultoria_id then
+    raise exception 'financial_payments.revenue_category_id não espelha o retorno do wrapper.';
+  end if;
+
+  -- -------------------------------------------------------------------------
+  -- t15: replay do mesmo idempotency_key DEPOIS de arquivar a categoria tem de
+  --      sair pela identidade canônica (already_existed true, mesma linha), e não
+  --      por um 23514 novo -- é a saída antecipada do wrapper.
+  -- -------------------------------------------------------------------------
+  perform public.archive_revenue_category(v_consultoria_id);
   v_result := public.record_payment_with_revenue_category(jsonb_build_object(
-    'idempotency_key', '00000000-0000-4000-8000-000000000301', 'contract_id', v_contract_id,
+    'contract_id', v_contract_id,
+    'idempotency_key', '00000000-0000-4000-8000-000000000304',
     'type', 'receipt', 'amount', '999.00', 'received_at', now(),
-    'revenue_category_id', v_category_id
+    'payment_method', 'cartao', 'notes', 'Outro texto',
+    'related_payment_id', null, 'allocations', '[]'::jsonb,
+    'revenue_category_id', v_consultoria_id
   ));
-  if (v_result ->> 'id')::uuid <> v_payment_id or (v_result ->> 'already_existed') <> 'true'
-    or (select count(*) from public.financial_payments where contract_id = v_contract_id) <> 1 then
-    raise exception 'Idempotência do pagamento foi quebrada pela categoria.';
+  if (v_result ->> 'already_existed') is distinct from 'true'
+    or (v_result ->> 'id') <> v_payment_id::text then
+    raise exception 'Replay do mesmo idempotency_key não devolveu o pagamento existente.';
+  end if;
+  if (select revenue_category_id from public.financial_payments where id = v_payment_id)
+       is distinct from v_consultoria_id then
+    raise exception 'Replay revalidou a categoria e alterou o pagamento existente.';
+  end if;
+
+  -- -------------------------------------------------------------------------
+  -- t16: o caminho legado continua intacto -- sem chave, null; com a chave
+  --      presente, a RPC canônica IGNORA (não há gate de conjunto de chaves em
+  --      record_payment, 0011:2552-2772). É isso que permite ao contractService
+  --      manter o payload exato de antes quando não há categoria.
+  -- -------------------------------------------------------------------------
+  v_result := public.record_payment(jsonb_build_object(
+    'contract_id', v_contract_id,
+    'idempotency_key', '00000000-0000-4000-8000-000000000305',
+    'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+    'payment_method', 'pix', 'notes', 'Legado sem categoria',
+    'related_payment_id', null, 'allocations', '[]'::jsonb
+  ));
+  if exists (select 1 from public.financial_payments
+             where idempotency_key = '00000000-0000-4000-8000-000000000305'
+               and revenue_category_id is not null) then
+    raise exception 'record_payment passou a escrever revenue_category_id por conta própria.';
   end if;
   v_result := public.record_payment(jsonb_build_object(
-    'idempotency_key', '00000000-0000-4000-8000-000000000302', 'contract_id', v_contract_id,
-    'type', 'receipt', 'amount', '50.00', 'received_at', now()
+    'contract_id', v_contract_id,
+    'idempotency_key', '00000000-0000-4000-8000-000000000306',
+    'type', 'receipt', 'amount', '100.00', 'received_at', now(),
+    'payment_method', 'pix', 'notes', 'Legado com chave extra',
+    'related_payment_id', null, 'allocations', '[]'::jsonb,
+    'revenue_category_id', v_category_id
   ));
-  if v_result ->> 'revenue_category_id' is not null then
-    raise exception 'Pagamento legado sem categoria não permaneceu opcional.';
+  if exists (select 1 from public.financial_payments
+             where idempotency_key = '00000000-0000-4000-8000-000000000306'
+               and revenue_category_id is not null) then
+    raise exception 'record_payment começou a consumir a chave extra: o payload legado passou a ter efeito.';
+  end if;
+  if (select count(*) from public.financial_payments where contract_id = v_contract_id) <> 3 then
+    raise exception 'A contagem de pagamentos do contrato não bate (esperado: 304, 305 e 306).';
   end if;
 
+  -- -------------------------------------------------------------------------
+  -- t17: project_tasks.category -- texto livre de 1..40 pontos de código, o mesmo
+  --      teto de projects.taskCategories nas preferências, e insert direto do
+  --      papel authenticated continua viável (lock_project_task_mutations é
+  --      advisory e retorna null, 0008:704-722).
+  -- -------------------------------------------------------------------------
   v_result := public.create_project(jsonb_build_object(
     'client_id', v_client_id,
-    'contract_id', v_contract_id, 'name', 'Projeto da fixture de categoria',
-    'service', 'Site', 'contracted_value', '200.00',
-    'start_date', '2026-11-02', 'due_date', '2026-11-17',
-    'responsible_name', 'Responsável de teste', 'priority', 'high', 'description', 'Teste'
+    'contract_id', v_contract_id,
+    'name', 'Projeto da categoria de tarefa',
+    'service', 'Site',
+    'contracted_value', '200.00',
+    'start_date', current_date,
+    'due_date', current_date + 7,
+    'priority', 'medium'
   ));
   v_project_id := (v_result ->> 'id')::uuid;
-
+  insert into public.project_tasks (owner_id, project_id, title, category)
+    values (v_owner, v_project_id, 'Tarefa com categoria', pg_catalog.repeat('y', 40));
+  if (select category from public.project_tasks
+        where project_id = v_project_id and title = 'Tarefa com categoria')
+       <> pg_catalog.repeat('y', 40) then
+    raise exception 'Categoria de tarefa de 40 pontos de código não persistiu.';
+  end if;
   begin
     insert into public.project_tasks (owner_id, project_id, title, category)
-    values (v_owner, v_project_id, 'Categoria inválida', repeat('x', 41));
-    raise exception 'Categoria de tarefa acima do limite foi aceita.';
+      values (v_owner, v_project_id, 'Tarefa longa', pg_catalog.repeat('y', 41));
+    raise exception 'project_tasks.category aceitou 41 pontos de código.';
   exception when check_violation then null;
   end;
+  begin
+    insert into public.project_tasks (owner_id, project_id, title, category)
+      values (v_owner, v_project_id, 'Tarefa em branco', '   ');
+    raise exception 'project_tasks.category aceitou whitespace-only.';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into public.project_tasks (owner_id, project_id, title, category)
+      values (v_owner, v_project_id, 'Tarefa vazia', '');
+    raise exception 'project_tasks.category aceitou string vazia.';
+  exception when check_violation then null;
+  end;
+  insert into public.project_tasks (owner_id, project_id, title)
+    values (v_owner, v_project_id, 'Tarefa sem categoria');
+  if (select category from public.project_tasks
+        where project_id = v_project_id and title = 'Tarefa sem categoria') is not null then
+    raise exception 'Tarefa criada sem categoria não saiu null.';
+  end if;
+  if (select count(*) from public.project_tasks where project_id = v_project_id) <> 2 then
+    raise exception 'Os inserts recusados deixaram linhas em project_tasks.';
+  end if;
+end
+$$;
+
+rollback;
 ```
 
-Esperado no RED: `create_revenue_category` e a coluna `category` ainda não existem. O teste de persistência válida da categoria é coberto pelo serviço/componente do Plano 2 estendido abaixo.
+Esperado no RED: com a `0013` no estado da Task 3, `public.create_revenue_category` não existe, então
+o primeiro case aborta em `function does not exist` (42883) e a transação cai em 25P02; as asserções
+estruturais de t12 (`pg_constraint`/`pg_trigger` por nome) falham antes disso com mensagem própria. Isso
+é RED por construção e não é falha de isolamento.
 
 Comando RED, com `0013` já aplicada no estado da Task 3:
 
@@ -2497,31 +2801,88 @@ Comando RED, com `0013` já aplicada no estado da Task 3:
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
 ```
 
-Sem banco local/configuração autorizada, classifique o RED SQL como **pendente de configuração externa**.
+**Estado real deste Step: ESCRITO, NÃO EXECUTADO.** Não há `psql` nem Supabase CLI nesta máquina e
+Docker está proibido pelo plano, então o RED de banco não pôde ser medido — classificado como
+**pendente de configuração externa**. O gate remoto autorizado é: aplicar a `0013` modificada, rodar o
+arquivo inteiro e conferir que a última saída é `rollback;` sem `Failed to run sql query` nem `ERROR`,
+o mesmo critério usado por `etapa3_teams.sql` e `etapa3_leave_team.sql`.
 
 - [ ] **Step 2: Acrescentar SQL de categorias antes do `commit;` de `0013`**
 
+Divergência registrada do modelo do plano (ruling T4-1): a tabela é escopada por **`team_id`**, não por
+`owner_id`. `0011` — já aplicado ao vivo — converteu todas as tabelas de negócio para escopo de equipe,
+com `public.stamp_team_columns()` (trigger que preenche `team_id`/`updated_by` e recusa sessão sem
+equipe) e `public.guard_team_immutable()`; `owner_id` continua presente como autoria, que a UI de
+equipe e o backup das Tasks 9+ transportam. O espelho abaixo é o texto entregue, seção 8 da migration:
+
 ```sql
-create table public.revenue_categories (
+-- ---------------------------------------------------------------------------
+-- 8. Categorias de receita (Task 4).
+--
+-- Por que `team_id` e nao `owner_id`, numa tabela que nasce depois da 0011:
+-- a Seção 5/6/8 de 0011 converteu TODAS as tabelas de negocio para escopo de
+-- equipe (`team_id` not null default public.current_user_team_id(), triggers
+-- _00_stamp_team/_01_guard_team, policy por public.is_team_member(team_id)) e a
+-- unica excecao contratual e `user_settings`, que e preferencia pessoal
+-- (0011:575). Uma tabela de nomes de receita compartilhada fica entre as de
+-- negocio: o colaborador que lanca o recebimento precisa ver a categoria em que
+-- ele lanca. Entao `revenue_categories` espelha o ESTADO FINAL de
+-- `expense_categories` (0011:786 FK de fronteira, 0011:744 (team_id, id),
+-- 0011:5322 (team_id, lower(btrim(name))), 0011:1066 grant select-only), e nao o
+-- estado original dela em 0009:4-19.
+--
+-- `owner_id` continua presente e preenchido: e a autoria que a UI de TeamProvider
+-- mostra ("criado por"), e o backup/restore da Task 9+ transporta a coluna
+-- (plano:4621), entao `team_id` precisa de default para o insert do restore.
+--
+-- Nomes novos, todos livres (conferido em 0001..0013; `revenue_categor` nao casa
+-- nada fora deste arquivo e do plano):
+--   revenue_categories, revenue_categories_team_id_id_key,
+--   revenue_categories_team_name_key, revenue_categories_team_active_idx,
+--   revenue_categories_team_select, revenue_categories_00_stamp_team,
+--   revenue_categories_01_guard_team, create_revenue_category,
+--   archive_revenue_category, financial_payments_team_revenue_category_fk,
+--   financial_payments_team_revenue_category_idx, project_tasks_category_check.
+-- `add column` de `financial_payments.revenue_category_id` e `add constraint` da
+-- FK recaem sobre uma coluna toda-NULA recem-criada, entao nao ha linha a validar
+-- no `add constraint` -- o gate G1 desta migration nao se aplica aqui.
+-- ---------------------------------------------------------------------------
+
+create table if not exists public.revenue_categories (
   id uuid primary key default gen_random_uuid(),
+  team_id uuid not null default public.current_user_team_id()
+    references public.teams (id) on delete restrict,
   owner_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
-  name text not null check (length(pg_catalog.btrim(name)) > 0),
+  updated_by uuid,
+  name text not null check (pg_catalog.length(pg_catalog.btrim(name)) > 0),
   archived_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  constraint revenue_categories_owner_id_id_key unique (owner_id, id)
+  constraint revenue_categories_team_id_id_key unique (team_id, id)
 );
 
-create unique index revenue_categories_owner_name_key
-  on public.revenue_categories (owner_id, lower(name));
-create index revenue_categories_owner_active_idx
-  on public.revenue_categories (owner_id, name) where archived_at is null;
+create unique index if not exists revenue_categories_team_name_key
+  on public.revenue_categories (team_id, pg_catalog.lower(pg_catalog.btrim(name)));
+create index if not exists revenue_categories_team_active_idx
+  on public.revenue_categories (team_id, pg_catalog.lower(name)) where archived_at is null;
 
 alter table public.revenue_categories enable row level security;
+drop policy if exists revenue_categories_team_select on public.revenue_categories;
+create policy revenue_categories_team_select on public.revenue_categories
+  for select to authenticated using (public.is_team_member(team_id));
+
+drop trigger if exists revenue_categories_00_stamp_team on public.revenue_categories;
+create trigger revenue_categories_00_stamp_team before insert or update on public.revenue_categories
+  for each row execute function public.stamp_team_columns();
+drop trigger if exists revenue_categories_01_guard_team on public.revenue_categories;
+create trigger revenue_categories_01_guard_team before update on public.revenue_categories
+  for each row execute function public.guard_team_immutable();
+
+-- Escrita direta do papel authenticated morre nos revokes abaixo: a gravacao
+-- acontece so dentro das duas RPCs definer, do mesmo jeito que
+-- `expense_categories` e select-only desde 0009:156-160 / 0011:1066.
 revoke all on public.revenue_categories from public, anon, authenticated;
 grant select on public.revenue_categories to authenticated;
-create policy revenue_categories_select_own on public.revenue_categories
-  for select using (auth.uid() = owner_id);
 
 create or replace function public.create_revenue_category(p_name text)
 returns jsonb
@@ -2532,13 +2893,23 @@ set search_path = ''
 as $$
 declare
   v_owner uuid := auth.uid();
-  v_name text := pg_catalog.btrim(p_name);
+  v_team uuid := public.current_user_team_id();
+  v_name text := pg_catalog.btrim(coalesce(p_name, ''));
   v_row public.revenue_categories;
 begin
   if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if v_team is null then raise exception 'Equipe não ativa: crie sua equipe ou aceite um convite.' using errcode = '42501'; end if;
   if length(v_name) = 0 then
     raise exception 'Informe um nome de categoria não vazio.' using errcode = '22023';
   end if;
+  -- DIVERGENCIA deliberada de create_expense_category (0011:2825), que e
+  -- idempotente por nome e devolve a linha existente: aqui a duplicidade sobe
+  -- unique_violation, porque o contrato da Task 4 (harness t12) e a UI precisam
+  -- distinguishing "criei" de "ja existia" em vez de receber uma linha arquivada
+  -- calada. O teto de comprimento fica no mesmo lugar que em expense_categories:
+  -- nenhum, so o btrim nao-vazio -- os Tasks 9 e 10 tratam nome de 61 caracteres
+  -- como VALIDO (plano:5726, 5756, 6810), entao um cap de 60 aqui romperia o
+  -- pacote de backup.
   insert into public.revenue_categories (owner_id, name) values (v_owner, v_name)
   returning * into v_row;
   return to_jsonb(v_row);
@@ -2554,11 +2925,13 @@ set search_path = ''
 as $$
 declare
   v_owner uuid := auth.uid();
+  v_team uuid := public.current_user_team_id();
   v_row public.revenue_categories;
 begin
   if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if v_team is null then raise exception 'Equipe não ativa: crie sua equipe ou aceite um convite.' using errcode = '42501'; end if;
   update public.revenue_categories set archived_at = coalesce(archived_at, now())
-    where id = p_id and owner_id = v_owner
+    where id = p_id and team_id = v_team
   returning * into v_row;
   if not found then raise exception 'Categoria de receita não encontrada.' using errcode = 'P0002'; end if;
   return to_jsonb(v_row);
@@ -2573,22 +2946,69 @@ grant execute on function public.archive_revenue_category(uuid) to authenticated
 alter table public.financial_payments
   add column if not exists revenue_category_id uuid;
 alter table public.financial_payments
-  add constraint financial_payments_revenue_category_owner_fk
-  foreign key (owner_id, revenue_category_id)
-  references public.revenue_categories (owner_id, id) on delete restrict;
-create index financial_payments_owner_revenue_category_idx
-  on public.financial_payments (owner_id, revenue_category_id);
+  drop constraint if exists financial_payments_team_revenue_category_fk;
+-- FK composta pela equipe: so amarra uma categoria da MESMA equipe, do mesmo modo
+-- que os re-keys da Seção 6.5 de 0011. Sem a coluna team_id no par, um id
+-- adivinhado de outra equipe passaria (o PK e so `id`).
+alter table public.financial_payments
+  add constraint financial_payments_team_revenue_category_fk
+  foreign key (team_id, revenue_category_id)
+  references public.revenue_categories (team_id, id) on delete restrict;
+create index if not exists financial_payments_team_revenue_category_idx
+  on public.financial_payments (team_id, revenue_category_id);
 
+-- Categoria textual da tarefa: texto livre de ate 40 pontos de codigo, nao FK.
+-- 40 e o mesmo teto do `projects.taskCategories` das preferencias
+-- (src/types/settings.ts:97 e CHECK da 0013 Seção 4), entao o datalist da UI e a
+-- constraint nunca discordam. Declara e amarra separado porque
+-- `add column ... check` inline ganharia nome de sistema a cada reaplicacao.
 alter table public.project_tasks
-  add column if not exists category text
-  check (category is null or (length(category) between 1 and 40 and pg_catalog.btrim(category) <> ''));
+  add column if not exists category text;
+alter table public.project_tasks
+  drop constraint if exists project_tasks_category_check;
+alter table public.project_tasks
+  add constraint project_tasks_category_check
+  check (category is null
+         or (pg_catalog.length(category) between 1 and 40
+             and pg_catalog.btrim(category) <> ''));
 ```
+
+Três pontos que o modelo do plano não continha e que o gate remoto tem de confirmar:
+
+- `create_revenue_category` **não** é idempotente por nome (diferente de `create_expense_category`,
+  0011:2825): duplicidade sobe `unique_violation`, porque a UI precisa distinguir "criei" de "já
+  existia". Nenhum teto de comprimento — o `btrim` não-vazio é o único filtro, senão o backup dos
+  Tasks 9/10 (que trata nome de 61 caracteres como válido) quebraria.
+- A FK de `financial_payments` é composta por `(team_id, revenue_category_id) → revenue_categories
+  (team_id, id)`: com `id` sozinho, um uuid adivinhado de outra equipe passaria, já que o PK da tabela
+  é só `id`.
+- O teto de `project_tasks.category` (1..40 pontos de código, `btrim` não-vazio) é o mesmo teto de
+  `projects.taskCategories` nas preferências (`src/types/settings.ts:97` e o CHECK da seção 4 desta
+  mesma migration), para datalist e constraint nunca discordarem.
 
 - [ ] **Step 3: Preservar `record_payment(jsonb)` e delegar a categoria de receita**
 
-Não edite nem redefina `0009_etapa3_finance.sql`. A RPC canônica continua sendo a única dona de validação financeira, locks, idempotência, saldo, estornos e alocações. Crie somente um wrapper aditivo que chama `record_payment` dentro da mesma transação; após um recebimento novo, ele valida e atualiza o vínculo opcional de categoria. Se a validação da categoria falhar, a exceção reverte também o pagamento canônico. Um replay idempotente retorna antes de revalidar a categoria, preservando o comportamento canônico.
+Não edite nem redefina `0009_etapa3_finance.sql` nem o `record_payment` da `0011`. A RPC canônica
+continua sendo a única dona de validação financeira, locks, idempotência, saldo, estornos e alocações.
+Crie somente um wrapper aditivo que chama `record_payment` dentro da mesma transação; após um
+recebimento novo, ele valida e atualiza o vínculo opcional de categoria. Se a validação da categoria
+falhar, a exceção reverte também o pagamento canônico. Um replay idempotente retorna antes de
+revalidar a categoria, preservando o comportamento canônico.
 
 ```sql
+-- ---------------------------------------------------------------------------
+-- 9. record_payment com categoria de receita. NAO reescreve record_payment: a
+--    RPC canonica (0011 Seção 9) continua unica dona de validacao financeira,
+--    locks, idempotencia, saldo, estornos e alocações. Esta e uma camada
+--    aditiva que (a) delega, (b) so toca em `revenue_category_id` -- coluna nova,
+--    que record_payment nao le nem escreve -- e (c) se a categoria for recusada,
+--    a excecao reverte tambem o pagamento recem-criado, porque tudo roda na
+--    mesma transacao da chamada. Replay idempotente sai antes de revalidar a
+--    categoria: e o que preserva o comportamento canonico (pagar, arquivar a
+--    categoria, repetir o mesmo `idempotency_key` continua devolvendo a linha e
+--    nunca um 23514 novo).
+-- ---------------------------------------------------------------------------
+
 create or replace function public.record_payment_with_revenue_category(p_payload jsonb)
 returns jsonb
 language plpgsql
@@ -2598,6 +3018,7 @@ set search_path = ''
 as $$
 declare
   v_owner uuid := auth.uid();
+  v_team uuid := public.current_user_team_id();
   v_result jsonb;
   v_payment public.financial_payments;
   v_payment_id uuid;
@@ -2605,6 +3026,7 @@ declare
   v_category_id uuid;
 begin
   if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if v_team is null then raise exception 'Equipe não ativa: crie sua equipe ou aceite um convite.' using errcode = '42501'; end if;
   if p_payload is null or jsonb_typeof(p_payload) <> 'object' then
     raise exception 'Dados do pagamento inválidos.' using errcode = '22023';
   end if;
@@ -2613,18 +3035,21 @@ begin
 
   v_payment_id := (v_result ->> 'id')::uuid;
   v_category_text := nullif(pg_catalog.btrim(p_payload ->> 'revenue_category_id'), '');
+  -- O cast `::uuid` cru levantaria 22P02 com a frase do Postgres; a regex entrega
+  -- a frase do produto, igual à guarda de `idempotency_key` em record_payment
+  -- (0011:2552).
   if v_category_text is not null and v_category_text !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
     raise exception 'Categoria de receita inválida ou inativa.' using errcode = '22023';
   end if;
   v_category_id := v_category_text::uuid;
   if v_category_id is not null and not exists (
     select 1 from public.revenue_categories
-    where id = v_category_id and owner_id = v_owner and archived_at is null
+    where id = v_category_id and team_id = v_team and archived_at is null
   ) then
     raise exception 'Categoria de receita inválida ou inativa.' using errcode = '23514';
   end if;
   update public.financial_payments set revenue_category_id = v_category_id
-    where id = v_payment_id and owner_id = v_owner
+    where id = v_payment_id and team_id = v_team
     returning * into v_payment;
   if not found then raise exception 'Pagamento não encontrado ou acesso negado.' using errcode = '42501'; end if;
   return to_jsonb(v_payment) || jsonb_build_object(
@@ -2638,47 +3063,82 @@ grant execute on function public.record_payment_with_revenue_category(jsonb) to 
 
 - [ ] **Step 4: Escrever testes RED de TypeScript**
 
-Em `src/services/projectTaskService.test.ts`:
+Em `src/services/projectTaskService.test.ts` (linhas 127..146, dentro do `describe` do serviço):
 
 ```ts
-it('envia a categoria textual junto com o payload completo da tarefa', async () => {
-  await updateTask('task-1', {
-    title: 'Layout', description: '', status: 'completed', responsibleName: '',
-    startDate: null, dueDate: null, priority: 'medium', notes: '', category: 'Design',
+  it('envia a categoria textual junto com o payload completo da tarefa', async () => {
+    const query = { update: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), select: vi.fn().mockReturnThis(), single: vi.fn().mockResolvedValue({ data: { id: 'task-1' }, error: null }) }
+    from.mockReturnValue(query)
+    await updateTask('task-1', { ...taskInput, status: 'completed', category: 'Design' })
+    expect(query.update).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Criar layout', status: 'completed', category: 'Design',
+    }))
   })
-  expect(update).toHaveBeenCalledWith(expect.objectContaining({
-    title: 'Layout', status: 'completed', category: 'Design',
-  }))
-})
 
-it('mantém criação e edição sem categoria e normaliza string vazia', async () => {
-  await createTask('project-1', {
-    title: 'Tarefa legada', description: '', status: 'pending', responsibleName: '',
-    startDate: null, dueDate: null, priority: 'medium', notes: '',
+  it('mantém criação e edição sem categoria e normaliza string vazia', async () => {
+    const insertQuery = { insert: vi.fn().mockReturnThis(), select: vi.fn().mockReturnThis(), single: vi.fn().mockResolvedValue({ data: { id: 'task-1' }, error: null }) }
+    from.mockReturnValueOnce(insertQuery)
+    await createTask('project-1', taskInput)
+    expect(insertQuery.insert).toHaveBeenCalledWith(expect.objectContaining({ category: null }))
+
+    const updateQuery = { update: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), select: vi.fn().mockReturnThis(), single: vi.fn().mockResolvedValue({ data: { id: 'task-1' }, error: null }) }
+    from.mockReturnValueOnce(updateQuery)
+    await updateTask('task-1', { ...taskInput, category: '' })
+    expect(updateQuery.update).toHaveBeenCalledWith(expect.objectContaining({ category: null }))
   })
-  expect(insert).toHaveBeenCalledWith(expect.objectContaining({ category: null }))
-  await updateTask('task-1', {
-    title: 'Tarefa legada', description: '', status: 'pending', responsibleName: '',
-    startDate: null, dueDate: null, priority: 'medium', notes: '', category: '',
-  })
-  expect(update).toHaveBeenCalledWith(expect.objectContaining({ category: null }))
-})
 ```
 
-Em `src/services/contractService.test.ts`:
+Em `src/services/contractService.test.ts` (linhas 69..116):
 
 ```ts
-it('envia categoria de receita opcional sem mudar o payload legado', async () => {
-  db.rpc.mockResolvedValue({ data: { ...contractRow, id: 'payment-1', allocations: [], already_existed: false }, error: null })
-  await recordPayment('contract-1', {
-    idempotencyKey: '11111111-1111-4111-8111-111111111111', type: 'receipt',
-    amountCents: 100, receivedAt: '2026-11-25T12:00:00-03:00', paymentMethod: 'pix',
-    notes: '', relatedPaymentId: null, revenueCategoryId: 'category-1', allocations: [],
+  it('envia categoria de receita pela RPC wrapper sem tocar no caminho legado', async () => {
+    db.rpc.mockResolvedValue({
+      data: { ...contractRow, id: 'payment-1', amount: '1.00', allocations: [], already_existed: false },
+      error: null,
+    })
+    await recordPayment('contract-1', {
+      idempotencyKey: '11111111-1111-4111-8111-111111111111', type: 'receipt',
+      amountCents: 100, receivedAt: '2026-11-25T12:00:00-03:00', paymentMethod: 'pix',
+      notes: '', relatedPaymentId: null, revenueCategoryId: 'category-1', allocations: [],
+    })
+    expect(db.rpc).toHaveBeenCalledWith('record_payment_with_revenue_category', expect.objectContaining({
+      p_payload: expect.objectContaining({ revenue_category_id: 'category-1' }),
+    }))
+    expect(db.rpc).not.toHaveBeenCalledWith('record_payment', expect.anything())
   })
-  expect(db.rpc).toHaveBeenCalledWith('record_payment_with_revenue_category', expect.objectContaining({
-    p_payload: expect.objectContaining({ revenue_category_id: 'category-1' }),
-  }))
-})
+
+  it('omite a chave de categoria no payload legado quando revenueCategoryId é null', async () => {
+    db.rpc.mockResolvedValue({
+      data: { ...contractRow, id: 'payment-1', amount: '1.00', allocations: [], already_existed: false },
+      error: null,
+    })
+    await recordPayment('contract-1', {
+      idempotencyKey: '11111111-1111-4111-8111-111111111111', type: 'receipt',
+      amountCents: 100, receivedAt: '2026-11-25T12:00:00-03:00', paymentMethod: 'pix',
+      notes: '', relatedPaymentId: null, revenueCategoryId: null, allocations: [],
+    })
+    expect(db.rpc).toHaveBeenCalledTimes(1)
+    const [rpcName, args] = db.rpc.mock.calls[0] as [string, { p_payload: Record<string, unknown> }]
+    expect(rpcName).toBe('record_payment')
+    expect(args.p_payload).not.toHaveProperty('revenue_category_id')
+  })
+
+  it('lista categorias de receita ativas ordenadas pelo nome', async () => {
+    const { listRevenueCategories } = await import('./contractService')
+    const chain: Record<string, ReturnType<typeof vi.fn>> = {}
+    chain.select = vi.fn(() => chain)
+    chain.is = vi.fn(() => chain)
+    chain.order = vi.fn().mockResolvedValue({ data: [{ id: 'category-1', name: 'Consultoria' }], error: null })
+    db.from.mockReturnValue(chain)
+
+    const result = await listRevenueCategories()
+
+    expect(db.from).toHaveBeenCalledWith('revenue_categories')
+    expect(chain.select).toHaveBeenCalledWith('*')
+    expect(chain.is).toHaveBeenCalledWith('archived_at', null)
+    expect(chain.order).toHaveBeenCalledWith('name')
+    expect(result).toEqual([{ id: 'category-1', name: 'Consultoria' }])
+  })
 ```
 
 Comando RED:
@@ -2687,15 +3147,15 @@ Comando RED:
 npm test -- src/services/projectTaskService.test.ts src/services/contractService.test.ts
 ```
 
-Esperado: as propriedades novas não são enviadas.
+Esperado e medido (`t4-red.log`): os três casos novos falham porque `taskPayload` não envia `category`,
+`recordPayment` chama sempre `record_payment` e `listRevenueCategories` não existe no módulo — o último
+falha em `... is not a function`, não em asserção.
 
 - [ ] **Step 5: Aplicar patches TypeScript**
 
-Em `src/types/finance.ts`, acrescente `revenue_category_id: string | null` a `FinancialPayment` e `revenueCategoryId?: string | null` a `PaymentInput`. Em `src/types/project.ts`, acrescente `category: string | null` a `ProjectTask` e `category?: string | null` a `ProjectTaskWrite`. Ausência e string vazia normalizam para `null`; criação/edição legadas sem categoria continuam válidas.
-
-Em `src/services/contractService.ts`, inclua `revenue_category_id: input.revenueCategoryId ?? null` no objeto enviado à RPC e inclua `revenue_category_id: row.revenue_category_id ?? null` em `toPayment`. Quando `revenueCategoryId` estiver presente, chame `record_payment_with_revenue_category`; caso contrário, preserve a chamada canônica a `record_payment`. O wrapper sempre delega a operação financeira a `record_payment` e nunca duplica suas regras.
-
-Acrescente:
+Em `src/types/finance.ts`: `revenue_category_id: string | null` em `FinancialPayment` (linha 29) e a
+interface nova, que segue a convenção dos row types do projeto — só colunas consumidas pela UI, sem
+`team_id`:
 
 ```ts
 export interface RevenueCategory {
@@ -2706,81 +3166,164 @@ export interface RevenueCategory {
   created_at: string
   updated_at: string
 }
+```
 
+Em `src/types/project.ts`: `category: string | null` em `ProjectTask` (linha 64) e
+`category?: string | null` em `ProjectTaskWrite` (linha 165). Ausência e string vazia normalizam para
+`null`; criação/edição legadas sem categoria continuam válidas.
+
+Em `src/services/contractService.ts`:
+
+```ts
 export async function listRevenueCategories(): Promise<RevenueCategory[]> {
   const { data, error } = await requireSupabase()
     .from('revenue_categories').select('*').is('archived_at', null).order('name')
   throwDbError(error)
-  return data ?? []
+  return (data ?? []) as RevenueCategory[]
 }
 ```
 
-Em `src/services/projectTaskService.ts`, acrescente `category: nullable(input.category)` a `taskPayload`.
+```ts
+export async function recordPayment(contractId: string, input: PaymentInput): Promise<PaymentResult> {
+  const payload = {
+    contract_id: contractId, idempotency_key: input.idempotencyKey, type: input.type,
+    amount: toMoneyDecimal(input.amountCents), received_at: input.receivedAt,
+    payment_method: input.paymentMethod.trim() || null, notes: input.notes.trim() || null,
+    related_payment_id: input.relatedPaymentId,
+    allocations: input.allocations.map((allocation) => ({
+      installment_id: allocation.installmentId, amount: toMoneyDecimal(allocation.amountCents),
+    })),
+  }
+  // Sem categoria, o payload legado é exatamente o que `record_payment` já recebia:
+  // a chave extra só entra no caminho do wrapper.
+  const { data, error } = await requireSupabase().rpc(
+    input.revenueCategoryId ? 'record_payment_with_revenue_category' : 'record_payment',
+    {
+      p_payload: input.revenueCategoryId
+        ? { ...payload, revenue_category_id: input.revenueCategoryId }
+        : payload,
+    },
+  )
+```
+
+Divergência registrada do modelo do plano (ruling T4-3): o plano prescrevia
+`revenue_category_id: input.revenueCategoryId ?? null` no payload sempre. O entregue **omite a chave**
+no caminho legado e só a injeta no caminho do wrapper. **Por quê:** o teste de payload exato em
+`contractService.test.ts:58-65` e o contrato do harness t16 ("o caminho legado permanece exatamente o
+que `record_payment` já recebia") ficam byte-a-byte verificáveis; `record_payment` não valida o conjunto
+exato de chaves, mas a asserção negativa `not.toHaveProperty('revenue_category_id')` só existe porque a
+chave entra somente quando há categoria. **Custo se errado:** um chamador que envie `null` explícito
+passa a cair no caminho canônico sem a chave — comportamento idêntico, mas o wrapper deixaria de ser o
+único portador da chave.
+
+Em `src/services/projectTaskService.ts` — `nullable` passou a aceitar `undefined` porque
+`ProjectTaskWrite.category` é opcional:
+
+```ts
+function nullable(value: string | null | undefined): string | null {
+  return value?.trim() ? value.trim() : null
+}
+
+function taskPayload(input: ProjectTaskWrite) {
+  return {
+    title: input.title,
+    description: nullable(input.description),
+    status: input.status,
+    responsible_name: nullable(input.responsibleName),
+    start_date: input.startDate,
+    due_date: input.dueDate,
+    priority: input.priority,
+    notes: nullable(input.notes),
+    category: nullable(input.category),
+  }
+}
+```
 
 - [ ] **Step 6: Integrar seletores nas telas**
 
-Em `PaymentDialog.tsx`:
+Em `src/components/finance/PaymentDialog.tsx`:
 
-- Importe `listRevenueCategories` e `type RevenueCategory`.
-- Acrescente `const [revenueCategoryId, setRevenueCategoryId] = useState('')` e `const [revenueCategories, setRevenueCategories] = useState<RevenueCategory[]>([])`.
-- No efeito que abre o diálogo, execute `void listRevenueCategories().then(setRevenueCategories).catch(() => setRevenueCategories([]))`; uma falha ao listar categorias não impede recebimento sem categoria.
-- No reset, execute `setRevenueCategoryId('')`.
-- Em `buildPayload`, acrescente `revenueCategoryId: revenueCategoryId || null` ao objeto retornado.
-- Depois do `Select` de forma de pagamento, renderize:
-
-```tsx
-<Select
-  label="Categoria de receita (opcional)"
-  value={revenueCategoryId}
-  disabled={disabled}
-  onChange={(event) => setRevenueCategoryId(event.target.value)}
-  options={[
-    { value: '', label: 'Sem categoria' },
-    ...revenueCategories.map((category) => ({ value: category.id, label: category.name })),
-  ]}
-/>
-```
-
-Em `ProjectTaskList.tsx`:
-
-- Importe `usePreferences`.
-- Em `TaskDraft`, acrescente `category: string`.
-- Em `emptyDraft`, use `category: ''`.
-- Em `draftFromTask`, use `category: task.category ?? ''`.
-- Em `writeFromDraft` e `writeFromTask`, use `category: draft.category.trim()` e `category: task.category ?? ''`.
-- Logo após o campo `responsibleName`, renderize:
+- Importe `listRevenueCategories` e `type RevenueCategory` de `../../services/contractService` e
+  `../../types/finance` (linhas 2 e 3).
+- Acrescente `const [revenueCategoryId, setRevenueCategoryId] = useState('')` e
+  `const [revenueCategories, setRevenueCategories] = useState<RevenueCategory[]>([])` (linhas 60..61).
+- No efeito que abre o diálogo, execute `setRevenueCategoryId('')` e
+  `void listRevenueCategories().then(setRevenueCategories).catch(() => setRevenueCategories([]))`; uma
+  falha ao listar categorias não impede recebimento sem categoria.
+- Em `buildPayload`, acrescente `revenueCategoryId: revenueCategoryId || null` ao objeto retornado
+  (linha 167).
+- Depois do `Select` de forma de pagamento, renderize (linhas 245..254):
 
 ```tsx
-<Input
-  label="Categoria (opcional)"
-  value={draft.category}
-  disabled={disabled}
-  maxLength={40}
-  list="project-task-categories"
-  onChange={(event) => updateDraft({ category: event.target.value })}
-/>
-<datalist id="project-task-categories">
-  {preferences.projects.taskCategories.map((category) => <option key={category} value={category} />)}
-</datalist>
+        <Select
+          label="Categoria de receita (opcional)"
+          value={revenueCategoryId}
+          disabled={disabled}
+          onChange={(event) => setRevenueCategoryId(event.target.value)}
+          options={[
+            { value: '', label: 'Sem categoria' },
+            ...revenueCategories.map((category) => ({ value: category.id, label: category.name })),
+          ]}
+        />
 ```
 
-- Em cada cartão, mostre `{task.category && <span className="text-xs text-muted">{task.category}</span>}`.
-- Na mudança apenas de status, `writeFromTask(task, nextStatus)` já preserva a categoria; não altere `calculateProjectProgress`.
+Em `src/components/projects/ProjectTaskList.tsx`:
+
+- A fonte das sugestões é `DEFAULT_PREFERENCES.projects.taskCategories` (import em `:11`). Divergência
+  registrada do modelo do plano (ruling T4-4): `usePreferences` só nasce na Task 5, então o campo lê o
+  default hoje e **a Task 5 tem um passo explícito** para trocar a fonte por `usePreferences()`.
+- Em `TaskDraft`, `category: string` (linha 38); em `emptyDraft`, `category: ''` (linha 58); em
+  `draftFromTask`, `category: task.category ?? ''` (linha 67); em `writeFromDraft`,
+  `category: draft.category.trim()` (linha 76); em `writeFromTask`, `category: task.category ?? ''`
+  (linha 85) — é isso que faz `writeFromTask(task, nextStatus)`, usado só para mudar status, preservar a
+  categoria. `calculateProjectProgress` não foi tocado.
+- Depois do campo `Responsável`, o campo e o `datalist` reais usam `setField` — o helper local do
+  arquivo, não o `updateDraft` que o plano supunha — e ficam nas linhas 401..406:
+
+```tsx
+          <Input label="Categoria (opcional)" value={draft.category} maxLength={40} list="project-task-categories" disabled={actionsDisabled} onChange={(event) => setField('category', event.target.value)} />
+          <datalist id="project-task-categories">
+            {DEFAULT_PREFERENCES.projects.taskCategories.map((category) => (
+              <option key={category} value={category}>{category}</option>
+            ))}
+          </datalist>
+```
+
+- `<option>` do `datalist` precisa de filho de texto: `ProjectTaskList.test.tsx` aserta
+  `textContent` do mock, e um `<option value={c} />` renderizaria vazio.
+- No cartão da tarefa (linha 366):
+
+```tsx
+                  {task.category ? <span className="text-xs text-muted">{task.category}</span> : null}
+```
 
 - [ ] **Step 7: GREEN**
 
-Use um banco local autorizado e descartável, restaurado à base antes de `0013`, para aplicar a migration modificada sem duplicar constraints já existentes.
+O banco local autorizado e descartável não existe nesta máquina (sem `psql`, sem CLI, Docker proibido),
+então a metade SQL do Step 7 continua **pendente de configuração externa**:
 
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0013_etapa3_settings.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
-npm test -- src/services/projectTaskService.test.ts src/services/contractService.test.ts src/components/finance/PaymentDialog.test.tsx src/components/projects/ProjectTaskList.test.tsx
-git diff --check
 ```
 
-Esperado: o harness SQL comprova categorias, constraint `23514` e categoria textual; categoria de receita é opcional, estornos continuam válidos, tarefas antigas continuam com `category = null`, e seletores não alteram status/progresso. Sem banco local/configuração autorizada, o SQL fica **pendente de configuração externa**.
+A metade TypeScript/React foi executada na árvore final e está medida:
+
+```bash
+npx tsc -b                     # exit=0  -> t4-final-tsc.log
+npm test                       # exit=0, 90 arquivos / 1552 testes -> t4-final-full.log
+npx oxlint src                 # exit=0, 28 warnings / 0 errors em 239 arquivos -> t4-final-oxlint.log
+git diff --check               # exit=0  -> t4-final-diffcheck.log
+```
+
+Esperado do gate remoto, quando houver sessão autorizada: o harness comprova a constraint composta por
+equipe, o `23514 'Categoria de receita inválida ou inativa.'`, o replay idempotente depois de arquivar
+a categoria, o caminho legado sem a chave e o CHECK de 1..40 pontos de código; categoria de receita é
+opcional, estornos continuam válidos, tarefas antigas continuam com `category = null`, e os seletores
+não alteram status nem progresso.
 
 ---
+
 
 ### Task 5: Provider de preferências e consumidores centralizados
 
@@ -3194,6 +3737,7 @@ export function needLabel(preferences: UserPreferences, need: string): string {
 - `ProjectsPage.tsx`: no filtro, substitua `PROJECT_STATUS_LABELS[status]` por `projectStatusLabel(preferences, status)`; os badges já centralizados ficam em `ProjectStatusBadge`.
 - `ProjectDetailPage.tsx`: substitua `PROJECT_STATUS_LABELS[status]` nas options de mudança de status e `PROJECT_STATUS_LABELS[pendingStatus]` na descrição do modal por `projectStatusLabel(preferences, ...)`.
 - `ClientDetailPage.tsx` e `ClientsPage.tsx` continuam usando `CLIENT_STATUS_LABELS`: `commercial.statusLabels` valida exclusivamente `LEAD_STATUSES` e não contém códigos de cliente. Nenhuma mutação usa rótulo como código.
+- `ProjectTaskList.tsx`: dívida registrada pela Task 4 (ruling T4-4). O `datalist` de categorias de tarefa foi entregue lendo `DEFAULT_PREFERENCES.projects.taskCategories` (`src/components/projects/ProjectTaskList.tsx:403`) porque `usePreferences` ainda não existia. Aqui importe `usePreferences`, derive `preferences` e troque a fonte do map para `preferences.projects.taskCategories`; mantenha `maxLength={40}`, `list="project-task-categories"`, `setField('category', ...)` e o filho de texto do `<option>` (a asserção de `textContent` do teste da Task 4 depende dele). Regressão a acrescentar em `ProjectTaskList.test.tsx`: renderizar a lista dentro de `PreferencesProvider` com `projects.taskCategories` customizadas e asserir que o `<datalist>` traz a opção customizada — sem isso a troca de fonte passa despercebida, pois o default já contém as quatro categorias canônicas.
 
 Acrescente esta regressão a `ProjectStatusBadge.test.tsx`; ela prova que o código do status não foi substituído pelo rótulo customizado:
 
