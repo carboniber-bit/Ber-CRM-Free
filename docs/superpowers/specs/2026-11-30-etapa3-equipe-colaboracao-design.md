@@ -361,10 +361,18 @@ Nova sequência planejada:
 
 ```text
 0011_etapa3_teams.sql
-0012_etapa3_settings.sql
-0013_etapa3_backup.sql
-0014_etapa3_security_audit.sql
+0012_etapa3_leave_team.sql
+0013_etapa3_settings.sql
+0014_etapa3_backup.sql
+0015_etapa3_security_audit.sql
 ```
+
+> **Atualização da Task 16 (Opção C).** O WP4 foi aplicado no banco com `0011_etapa3_teams.sql` e, ao
+> convidar uma pessoa que já tinha participado de outra equipe, o `create_team_invite` recusou com
+> "Esta conta já pertence a outra equipe." sem existir caminho para sair. A correção ocupa a `0012`
+> (`leave_team()`), então settings/backup/auditoria sobem um número: `0013`, `0014`, `0015`. A renumeração
+> seguiu o mesmo procedimento da task que reservou o `0011` para o WP4, e a lista acima é agora a
+> numeração canônica deste projeto.
 
 A migration `0011_etapa3_teams.sql` será aditiva e reversível em transação quando o ambiente permitir reset local. O plano executável deve proibir qualquer operação destrutiva no remoto sem backup e confirmação.
 

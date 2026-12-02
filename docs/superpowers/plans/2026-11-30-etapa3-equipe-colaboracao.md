@@ -8353,6 +8353,36 @@ pendência desde a Etapa 2) e a documentação do novo modelo de isolamento. Sem
 - Consumes: tudo das Tasks 1-15.
 - Produces: nenhuma API nova; produz o relatório final do WP4 e o commit de fechamento.
 
+> **Atualização da Task 16 (Opção C).** O WP4 fechou no banco aplicado, e o smoke do Step 4 item 2 revelou o
+> buraco do modelo: convidar quem **já participou** de outra equipe é recusado por
+> `create_team_invite` (`0011:357-364`) com "Esta conta já pertence a outra equipe.", e a 0011 não expõe
+> nenhuma saída — o comentário `0011:1031-1033` diz explicitamente que remover membro não está implementado
+> e deixa o ciclo de vida do membro para o pacote de Segurança.
+> A correção é uma RPC nova, `public.leave_team()`, na migration **`0012_etapa3_leave_team.sql`**, com
+> `leaveTeam()` em `src/services/teamService.ts` e o botão **Sair da equipe** (diálogo de confirmação) em
+> `src/pages/TeamPage.tsx`. Escopo: autoescopo deliberado (a RPC não recebe usuário nem equipe, então não
+> existe caminho por aqui para remover outra pessoa), `DELETE` físico da própria linha de `team_members`,
+> revogação de **todo convite `pending` da equipe em que a pessoa é autora (`invited_by`) ou destinatária do
+> e-mail** — o ramo de autoria existe porque `accept_team_invite` (`0011:477-529`) nunca revalida se
+> `invited_by` ainda é membro, e a saída do último deixaria um convite vivo dentro da equipe vazia, e **nada**
+> de apagar equipe ou registros — quem sai perde a leitura dos cadastros, inclusive dos que criou, que
+> continuam com quem ficou. Consequências aceitas e
+> registradas: fundador que sai deixa `teams.founder_user_id` apontando para ex-membro (a FK é `on delete
+> restrict`, `0011:46`, e a 0012 apaga só `team_members`); `leads.owner_id` do que sai fica órfão de perfil e
+> `team_author_label` devolve NULL — a sentinela `(desconhecido)` de `src/lib/duplicate-checks.ts:17` só
+> aparece na mensagem de duplicidade e é traduzida para `'Autor anterior'` (`src/lib/teams.ts:9`) na lista,
+> na ficha e no rascunho do aviso; no CSV de exportação a célula fica vazia (`src/lib/csv.ts:44`);
+> uma equipe da qual o último membro sai
+> continua existindo vazia. A equipe vazia volta a existir por `create_own_team` (`0011:199`) ou aceitando um
+> convite (`0011:477`) — não há RPC de "reentrar". Efeito colateral documental: settings/backup/auditoria
+> sobem para `0013`/`0014`/`0015` nos planos e specs posteriores, como a task que reservou o `0011` já tinha
+> feito. Nenhum checkbox desta task se move: a 0012 **não** foi aplicada e o harness
+> `supabase/tests/etapa3_leave_team.sql` foi **escrito, não executado** — os Steps 1, 2 e 4 continuam
+> bloqueados pela mesma autorização de sempre. Evidência em
+> `.superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/`: `t16-c-leave-team-map.md`,
+> `t16-d-leave-team-brief.md`, `t16-d-leave-team-report.md` e os logs `t16-d-gate-final.log`,
+> `t16-d-full-suite-final.log`, `t16-d-mutation-dbsentinel.log`, `t16-d-docs-churn.txt`.
+
 - [ ] **Step 1: Backup antes de tocar o ambiente remoto**
 
 Peça autorização explícita do usuário e faça o snapshot **antes** de qualquer SQL. Ponto de restauração não
