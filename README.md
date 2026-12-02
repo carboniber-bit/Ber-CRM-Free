@@ -6,13 +6,15 @@ CRM profissional construído por etapas, 100% em planos gratuitos.
 O CRM inclui Leads / Prospecção, Oportunidades, Pipeline Kanban, Follow-ups, Dashboard,
 Configurações, Clientes com contratos, Projetos com tarefas, revisões, histórico e entrega,
 e Financeiro com contratos, parcelas, recebimentos, estornos, despesas, categorias e fluxo de caixa.
-Relatórios continua como placeholder temporário desta Etapa 3 até os planos incrementais de finalização.
-As migrations `0006_etapa3_clients.sql`, `0007_lead_maps_url.sql`, `0008_etapa3_projects.sql`,
-`0009_etapa3_finance.sql`, `0010_etapa3_reports.sql` e `0011_etapa3_teams.sql` e seus testes SQL
-estão no repositório. O histórico anterior registra as migrations `0001`–`0008` como aplicadas no
-ambiente Supabase atual; para `0009`, `0010` e `0011` não há registro de aplicação nem de validação
-autenticada nesta tarefa. A validação SQL autenticada completa e o
-isolamento RLS entre dois usuários continuam pendentes até execução real, com evidência registrada.
+Relatórios já é página real (`/relatorios`, seis visões e exportação) e Equipe também (`/equipe`,
+convites e autoria). As migrations `0006_etapa3_clients.sql`, `0007_lead_maps_url.sql`,
+`0008_etapa3_projects.sql`, `0009_etapa3_finance.sql`, `0010_etapa3_reports.sql` e
+`0011_etapa3_teams.sql` e seus testes SQL estão no repositório. O histórico anterior registra as
+migrations `0001`–`0008` como aplicadas no ambiente Supabase atual; `0009` e `0010` estão aplicadas
+(objetos confirmados no catálogo em 2026-12-02) e `0011_etapa3_teams.sql` foi aplicada nesse mesmo dia,
+com o harness `etapa3_teams.sql` rodando verde no banco. A validação autenticada completa — inclusive o
+isolamento RLS entre dois usuários com duas sessões logadas — continua pendente até execução real, com
+evidência registrada.
 
 ## Stack
 
@@ -72,9 +74,10 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
    [`0010_etapa3_reports.sql`](supabase/migrations/0010_etapa3_reports.sql) e
    [`0011_etapa3_teams.sql`](supabase/migrations/0011_etapa3_teams.sql).
    As migrations criam tabelas privadas, índices, políticas RLS, triggers e RPCs transacionais.
-   As migrations `0009`, `0010` e `0011` estão incluídas no schema, mas não há reivindicação de que
-   já tenham sido aplicadas ou validadas autenticadamente no ambiente atual. `0011_etapa3_teams.sql`
-   — que cria as tabelas de equipe e de convites — está explicitamente **não aplicada**.
+   `0001`–`0011` estão aplicadas no projeto Supabase deste repositório. A `0011_etapa3_teams.sql`
+   — que cria as tabelas de equipe e de convites — foi aplicada em 2026-12-02, com snapshot lógico
+   `backup_wp4` tirado antes, e validada pelo harness [`etapa3_teams.sql`](supabase/tests/etapa3_teams.sql)
+   e pelas verificações de catálogo do WP4. `0009` e `0010` seguem sem smoke autenticado registrado.
 4. **Crie seu usuário**: Dashboard → Authentication → Users → *Add user* → informe e-mail e senha,
    **deixe *Auto Confirm User* desligado** e confirme o e-mail pelo link do Supabase. Manter a
    confirmação ligada é parte do desenho da equipe: com ela desligada, `/criar-conta` vira
@@ -89,8 +92,9 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
    [`etapa3_finance.sql`](supabase/tests/etapa3_finance.sql),
    [`etapa3_reports.sql`](supabase/tests/etapa3_reports.sql) e
    [`etapa3_teams.sql`](supabase/tests/etapa3_teams.sql) — os dois últimos só fazem sentido depois de
-   aplicar `0010_etapa3_reports.sql` e `0011_etapa3_teams.sql`, o que ainda não foi validado no
-   ambiente atual. Os harnesses com `dblink` só devem
+   aplicar `0010_etapa3_reports.sql` e `0011_etapa3_teams.sql`, o que já aconteceu; `etapa3_teams.sql`
+   rodou verde nesse banco em 2026-12-02 (1 338 linhas, 27 savepoints com rollback, zero `ERROR`).
+   Os harnesses com `dblink` só devem
    rodar em um banco Supabase descartável. Só marque a validação de RLS entre dois usuários
    como concluída após testar duas sessões distintas e registrar data, ambiente e resultado.
 
@@ -98,10 +102,49 @@ Projeto Supabase: `nuzjlizqdldhygsliwwc`
 
 - Apenas a chave **pública** (anon/publishable) é usada no frontend.
   **Nunca** coloque a `service_role` key no `.env.local` ou no código.
-- RLS ativo nas tabelas privadas com `owner_id = auth.uid()`; a validação cruzada
-  com dois usuários está pendente até a execução autenticada dos testes.
+- RLS ativo nas tabelas privadas. Desde `0011_etapa3_teams.sql` o isolamento é por equipe: as policies usam
+  `public.is_team_member(team_id)` (função `security definer`), e `owner_id` é apenas o autor da linha.
+  `profiles` e `user_settings` mantêm escopo pessoal. A verificação com **duas contas reais** continua
+  pendente: o gate desta versão é o harness `etapa3_teams.sql` verde no banco aplicado mais as verificações
+  de catálogo do WP4; os itens de tela que exigem duas sessões logadas estão registrados como pendentes no
+  fechamento do WP4.
 - Rotas internas protegidas por sessão; sem sessão → redireciona para `/login`.
 - `.env.local` está no `.gitignore` — credenciais nunca vão para o GitHub.
+
+## Equipe e colaboração
+
+O CRM é compartilhado por uma equipe. A partir da migration `0011_etapa3_teams.sql` o isolamento deixou de
+ser por usuário e passou a ser por equipe:
+
+- Toda tabela de negócio tem `team_id` (a equipe dona do registro) e `owner_id` (quem cadastrou). Edições
+  registram `updated_by` por trigger.
+- As policies conferem associação por `public.is_team_member(team_id)` e `public.current_user_team_id()`
+  (funções `security definer`), nunca por `owner_id = auth.uid()`.
+- Leads, clientes, contratos, projetos, recebimentos e despesas são vistos por todos os membros.
+  `profiles` e `user_settings` continuam pessoais: cada conta lê e edita só o próprio perfil e as próprias
+  preferências.
+- Na interface, quem cadastrou aparece como **Cadastrado por** e a última edição como **Última alteração
+  por**. **Responsável** continua sendo o contato no estabelecimento (`responsible_name`).
+- Convite: em `/equipe`, informe o e-mail da pessoa. O link `/convite/<token>` tem uso único e expira em
+  7 dias (`TEAM_INVITE_TTL_DAYS`). A mensagem é montada como rascunho para envio manual — nada é disparado
+  automaticamente e nenhum serviço de e-mail pago é usado.
+- Se a conta convidada ainda não existe, o aceite leva a `/criar-conta?email=…&invite=…` e, depois de
+  criar ou entrar, volta ao convite via `?next=`.
+- `/criar-conta` é pública e usa a chave anônima com a confirmação de e-mail do Supabase ativa. Uma conta
+  criada sem convite existe, mas não enxerga nenhum dado de equipe (fica sem `team_id`). Contas criadas
+  contam no limite mensal de usuários do plano gratuito.
+- Nesta versão todos os membros têm papel `admin`. Não existe papel somente-leitura, nem ação de sair da
+  equipe: a tela `/equipe` avisa que remover membro não está disponível porque as linhas que a pessoa criou
+  precisam de um destino antes.
+- Duplicidade é bloqueada por equipe: telefone, e-mail ou Instagram já usados por outro membro são recusados
+  no cadastro, e o formulário diz quem já cadastrou. O CSV de importação mantém o bloqueio sem duplicar.
+- Autor desconhecido (registro anterior à equipe ou pessoa que saiu) aparece como **Autor anterior**; no CSV
+  de exportação a célula fica vazia.
+- Numa conta **sem equipe ativa** a lista de leads não mostra a coluna **Cadastrado por** nem o filtro por
+  autor, enquanto o CSV continua exportando `criado_por` (vazio). É comportamento aceito desta versão: a
+  coluna depende do roster da equipe para traduzir o autor em nome.
+- Os dados existentes foram movidos para a equipe do titular da conta. `updated_by` fica nulo nos registros
+  anteriores à equipe — ausência de edição registrada, não ausência de autor.
 
 ## Estrutura do projeto
 
@@ -117,27 +160,30 @@ src/
     finance/      ContractPanel, ExpensePanel, categorias, pagamentos e gráficos financeiros
     pipeline/     KanbanCard e KanbanColumn
     followups/    FollowupItem
+    teams/        TeamProvider, teamContext, TeamNotice
   pages/          LoginPage, DashboardPage, StatusPage, NotFoundPage, LeadsPage,
                   LeadNewPage, LeadDetailPage, LeadEditPage, OpportunitiesPage,
                   PipelinePage, FollowUpsPage, SettingsPage, ClientsPage, ClientNewPage,
                   ClientDetailPage, ProjectsPage, ProjectNewPage, ProjectDetailPage,
-                  FinancePage, ModulePlaceholderPage
+                  FinancePage, ModulePlaceholderPage, TeamPage, TeamInvitationPage, SignupPage
   layouts/        AuthLayout (login) e AppLayout (app autenticado, sidebar + drawer mobile)
-  hooks/          useAuth, useToast, useProjectStatusQueue
+  hooks/          useAuth, useToast, useProjectStatusQueue, useTeamContext
   services/       authService, leadService, activityService, followupService,
                   digitalCheckService, dashboardService, settingsService, clientService,
                   projectService, projectTaskService, projectRevisionService,
-                  contractService, expenseService, financialService
+                  contractService, expenseService, financialService, teamService
   lib/            supabase.ts (cliente único), db.ts, csv.ts, format.ts, leadForm.ts,
                   opportunity.ts, whatsapp.ts, dashboard.ts, pipeline.ts, money.ts,
-                  finance.ts, projectProgress.ts (+ testes próprios)
+                  finance.ts, projectProgress.ts, teams.ts, duplicate-checks.ts (+ testes próprios)
   types/          Profile, Lead, Activity, Followup, Check, Settings, Client, Contract,
-                  Project, ProjectTask, ProjectRevision, ClientActivity, finance
+                  Project, ProjectTask, ProjectRevision, ClientActivity, finance,
+                  Team, TeamMember, TeamInvite
   utils/          helpers
   routes/         AppRoutes + ProtectedRoute
 supabase/
   migrations/   0001–0011 (profiles, leads, follow-ups, clientes, projetos, financeiro,
-               relatórios e equipe); 0009–0011 sem aplicação/validação autenticada registrada
+               relatórios e equipe); 0009–0010 sem smoke autenticado registrado e 0011 com
+               smoke multiusuário pendente
   tests/        etapa3_clients.sql, etapa3_projects.sql, etapa3_task_concurrency.sql,
                etapa3_finance.sql, etapa3_reports.sql e etapa3_teams.sql
 ```
@@ -223,4 +269,5 @@ Limites atuais dos planos gratuitos:
 | 3 · Plano 1 | Clientes, contratos, conversão e histórico | implementado; validação SQL autenticada/RLS pendente |
 | 3 · Plano 2 | Projetos, tarefas, revisões, Kanban e entrega | implementado; validação SQL autenticada/RLS pendente |
 | 3 · Plano 3 | Financeiro | implementado; validação SQL autenticada/RLS pendente |
+| 3 · WP4 Equipe | Equipe compartilhada, convites por e-mail, autoria ("Cadastrado por") e bloqueio de duplicidade | implementado; `0011` aplicado no banco e verificado por catálogo, harness `etapa3_teams.sql` verde; smoke multiusuário pendente |
 | 3 · Finalização | Relatórios, configurações, backup, segurança e auditoria | pendente |
