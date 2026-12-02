@@ -3,12 +3,22 @@
 -- 0012_etapa3_leave_team.sql. Encerra com rollback: nada persiste.
 --
 -- ===========================================================================
--- ESTADO DESTE ARQUIVO (leia antes de interpretar qualquer linha): ESCRITO, NAO EXECUTADO.
--- A entrega da Task 16 termina em RED local + GREEN local; aplicar a 0012 e rodar esta bateria
--- sao tarefas separadas, bloqueadas pelo gate do projeto "sem SQL no banco live sem autorizacao
--- explicita do usuario". Nenhum resultado abaixo e medido -- as expectativas por caso sao
--- expectativa estatica, o mesmo aviso de etapa3_teams.sql:21-22. "Caso N passa" so pode ser
--- escrito por quem rodou a bateria numa sessao autorizada.
+-- ESTADO DESTE ARQUIVO (leia antes de interpretar qualquer linha): EXECUTADO, VERDE.
+-- Bateria rodada no SQL Editor do projeto alvo em 2026-12-02, depois de aplicar a 0012. A pagina nao
+-- mostrou `Failed to run sql query` nem a palavra ERROR e o ultimo conjunto devolvido foi a linha de
+-- `set_config` -- que e o sinal de verde deste veiculo (mesmo criterio de etapa3_teams.sql). O
+-- inventario read-only de antes e de depois da execucao e identico (team_members = 4, team_invites = 3,
+-- zero linhas de fixture), entao o `rollback` final segurou: nada da bateria ficou no banco. Medicao em
+-- .superpowers/sdd/2026-11-30-etapa3-equipe-colaboracao/t16-k-harness-green-log.md.
+--
+-- Duas assercoes so ficaram verdes depois de corrigidas contra o contrato real, e as duas correcoes
+-- continuam sendo o que o arquivo testa:
+--   * `->>` em vez de `->` no Caso 1 e no Caso 8 -- a 0011:264-269 e 0011:5493 sempre devolvem a chave
+--     preenchida com JSON null, e o escalar jsonb null NAO e SQL NULL (medido em
+--     t16-g-jsonb-null-semantics.sql: arrow_is_not_null = true);
+--   * a contagem de team_members do Caso 1 e do Caso 7 escopada pela equipe da fixture -- `role
+--     postgres` nao passa pelo RLS e o banco live ja tem os 4 membros da equipe real, entao contar a
+--     tabela inteira dava 5 e o caso falharia sem o bug existir (medido em t16-j-live-inventory.sql).
 --
 -- Pre-condicao: 0011 aplicada (tables/grants/RPCs de equipe) E 0012 aplicada (leave_team + ACL).
 -- Com a 0011 so, todos os casos abortam em `perform public.leave_team()` com
@@ -81,7 +91,10 @@ begin
     raise exception 'Caso 1 falhou: ex-membro ainda tem current_user_team_id()';
   end if;
   v_snap := public.list_team_snapshot();
-  if (v_snap -> 'team') is not null then
+  -- `->>` e nao `->`: a 0011:264-269 sempre devolve a chave `team`, preenchida com JSON null para
+  -- quem nao tem equipe. `-> 'team'` entrega o escalar jsonb null, que NAO e SQL NULL, entao
+  -- `is not null` seria verdadeiro para todo mundo (medido: arrow_is_not_null = true).
+  if (v_snap ->> 'team') is not null then
     raise exception 'Caso 1 falhou: o snapshot do ex-membro ainda traz a equipe';
   end if;
   if jsonb_array_length(v_snap -> 'members') <> 0 then
@@ -107,9 +120,17 @@ end $$;
 set local role postgres;
 do $$
 begin
-  if (select count(*) from public.team_members) <> 1 then
-    raise exception 'Caso 1 falhou: team_members tem % linhas, esperado 1',
-      (select count(*) from public.team_members);
+  -- Escopado pela equipe da fixture porque `role postgres` nao passa pelo RLS e o banco live ja tem
+  -- membros de outras equipes (medido em t16-j-live-inventory.sql: team_members = 4, todos da equipe
+  -- 'Carboni Digital', e fixture_name_taken = 0). Contar a tabela inteira daria 5 e o caso falharia
+  -- sem o bug existir -- mesma razao de a assercao de cima usar o snapshot, que e por equipe.
+  if (select count(*) from public.team_members as m
+        join public.teams as t on t.id = m.team_id
+       where t.name = 'Ber Studio') <> 1 then
+    raise exception 'Caso 1 falhou: a equipe da fixture tem % membros, esperado 1',
+      (select count(*) from public.team_members as m
+         join public.teams as t on t.id = m.team_id
+        where t.name = 'Ber Studio');
   end if;
   if exists (select 1 from public.team_members where user_id = 'a0000000-0000-4000-8000-000000000002') then
     raise exception 'Caso 1 falhou: a linha de quem saiu continua gravada';
@@ -387,7 +408,9 @@ begin
   if not exists (select 1 from public.teams where name = 'Ber Studio') then
     raise exception 'Caso 7 falhou: a equipe foi apagada junto com o ultimo membro (ruling 4 diz o contrario)';
   end if;
-  if (select count(*) from public.team_members) <> 0 then
+  if (select count(*) from public.team_members as m
+        join public.teams as t on t.id = m.team_id
+       where t.name = 'Ber Studio') <> 0 then
     raise exception 'Caso 7 falhou: sobrou membro numa equipe que ficou vazia';
   end if;
   if (select l.team_id from public.leads as l where l.name = 'Barbearia Solitaria')
@@ -445,7 +468,9 @@ begin
   if (v_out -> 0 ->> 'lead_id')::uuid <> v_lead then
     raise exception 'Caso 8 falhou: o conflito encontrado nao e a linha orfa';
   end if;
-  if (v_out -> 0 -> 'owner_name') is not null then
+  -- Mesmo `->>` do Caso 1: 0011:5493 monta `'owner_name', team_author_label(...)` dentro de
+  -- jsonb_build_object, entao um rotulo NULL vira JSON null com a chave presente.
+  if (v_out -> 0 ->> 'owner_name') is not null then
     raise exception 'Caso 8 falhou: owner_name veio como "%" em vez de null', v_out -> 0 ->> 'owner_name';
   end if;
 end $$;
