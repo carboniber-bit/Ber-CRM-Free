@@ -254,4 +254,5 @@ export interface LeadFilters {
   hasNeeds?: boolean
 }
 
-export type LeadSort = 'created_desc' | 'created_asc' | 'score_desc' | 'score_asc'
+export const LEAD_SORTS = ['created_desc', 'created_asc', 'score_desc', 'score_asc'] as const
+export type LeadSort = (typeof LEAD_SORTS)[number]

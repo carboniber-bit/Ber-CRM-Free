@@ -4,6 +4,7 @@ import { LEAD_STATUSES, NEEDS, NICHES } from '../types/lead'
 import { PROJECT_STATUSES } from '../types/project'
 import { DEFAULT_PREFERENCES, type UserPreferences } from '../types/settings'
 import { applyServicePriceReferences, validatePreferences } from './preferences'
+import { MAX_MONEY_CENTS } from './money'
 
 function valid(): UserPreferences {
   return structuredClone(DEFAULT_PREFERENCES)
@@ -82,13 +83,21 @@ describe('validatePreferences', () => {
     expect(validatePreferences(invalidDefault).ok).toBe(false)
   })
 
-  it('rejeita chaves extras e categorias de tarefa vazias', () => {
+  it('rejeita chaves extras e categorias de tarefa duplicadas', () => {
     const extra = { ...valid(), admin: true }
     expect(validatePreferences(extra).ok).toBe(false)
 
     const categories = valid()
     categories.projects.taskCategories = ['Design', 'Design']
     expect(validatePreferences(categories).ok).toBe(false)
+
+    const emptyCategories = valid()
+    emptyCategories.projects.taskCategories = []
+    expect(validatePreferences(emptyCategories).ok).toBe(true)
+
+    const emptyChecklistItems = valid()
+    emptyChecklistItems.projects.checklistTemplates = [{ name: 'Site', items: [] }]
+    expect(validatePreferences(emptyChecklistItems).ok).toBe(true)
   })
 
   it('aplica NFC, aparamento Unicode e limite em pontos de código sem alterar o conteúdo', () => {
@@ -122,6 +131,49 @@ describe('validatePreferences', () => {
     const surrogate = valid()
     surrogate.company.name = '\uD800'
     expect(validatePreferences(surrogate).ok).toBe(false)
+  })
+
+  it('rejeita cedo toda entrada que não é objeto', () => {
+    for (const input of [undefined, null, 'x', []]) {
+      expect(validatePreferences(input)).toEqual({ ok: false, errors: ['Preferências inválidas.'] })
+    }
+  })
+
+  it('não muta a entrada recebida nem devolve o mesmo objeto', () => {
+    const input = valid()
+    const snapshot = structuredClone(input)
+
+    const accepted = validatePreferences(input)
+    expect(accepted.ok).toBe(true)
+    expect(input).toEqual(snapshot)
+    if (accepted.ok) {
+      expect(accepted.value).not.toBe(input)
+      accepted.value.company.name = 'mutado'
+      accepted.value.company.services[0].referenceValueCents = 1
+      accepted.value.projects.taskCategories.push('Mutado')
+      expect(input).toEqual(snapshot)
+    }
+
+    const rejected = validatePreferences({ ...input, version: 2 })
+    expect(rejected.ok).toBe(false)
+    expect(input).toEqual(snapshot)
+
+    const priced = applyServicePriceReferences(input, {
+      site: 10, landing: 20, cardapio: null, catalogo: 0, outros: 30,
+    })
+    expect(priced).not.toBe(input)
+    expect(priced.company.services[0].referenceValueCents).toBe(1000)
+    expect(input).toEqual(snapshot)
+  })
+
+  it('aceita MAX_MONEY_CENTS como valor de referência e rejeita acima dele', () => {
+    const atLimit = valid()
+    atLimit.company.services[0].referenceValueCents = MAX_MONEY_CENTS
+    expect(validatePreferences(atLimit).ok).toBe(true)
+
+    const aboveLimit = valid()
+    aboveLimit.company.services[0].referenceValueCents = MAX_MONEY_CENTS + 1
+    expect(validatePreferences(aboveLimit).ok).toBe(false)
   })
 })
 

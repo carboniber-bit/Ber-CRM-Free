@@ -1,4 +1,5 @@
 import { LEAD_STATUSES, NICHES } from './lead'
+import { PROJECT_PRIORITIES } from './project'
 
 export interface ServicePrices {
   site: number
@@ -97,7 +98,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
     checklistTemplates: [
       { name: 'Site', items: ['Briefing', 'Conteúdo', 'Layout', 'Homologação'] },
     ],
-    priorities: ['very_high', 'high', 'medium', 'low'],
+    priorities: [...PROJECT_PRIORITIES],
   },
   finance: { paymentMethods: ['pix', 'cartao', 'boleto', 'transferencia'], display: 'comfortable' },
   ui: { density: 'comfortable', itemsPerPage: 20, defaultLeadSort: 'created_desc' },

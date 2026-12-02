@@ -5,7 +5,8 @@ export const PROJECT_STATUSES = [
 ] as const
 
 export type ProjectStatus = typeof PROJECT_STATUSES[number]
-export type ProjectPriority = 'very_high' | 'high' | 'medium' | 'low'
+export const PROJECT_PRIORITIES = ['very_high', 'high', 'medium', 'low'] as const
+export type ProjectPriority = typeof PROJECT_PRIORITIES[number]
 
 export interface Project {
   id: string

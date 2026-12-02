@@ -1,6 +1,6 @@
 import { MAX_MONEY_CENTS, parseMoneyInput, toMoneyDecimal } from './money'
-import { LEAD_STATUSES, NEEDS, NICHES } from '../types/lead'
-import { PROJECT_STATUSES } from '../types/project'
+import { LEAD_SORTS, LEAD_STATUSES, NEEDS, NICHES } from '../types/lead'
+import { PROJECT_PRIORITIES, PROJECT_STATUSES } from '../types/project'
 import {
   DEFAULT_PREFERENCES, SERVICE_LABELS,
   type ServicePrices, type UserPreferences,
@@ -11,8 +11,6 @@ export type PreferencesValidation =
   | { ok: false; errors: string[] }
 
 const SERVICE_CODES = Object.keys(SERVICE_LABELS)
-const LEAD_SORTS = ['created_desc', 'created_asc', 'score_desc', 'score_asc']
-const PROJECT_PRIORITIES = ['very_high', 'high', 'medium', 'low']
 const PAGE_SIZES = [10, 20, 50, 100]
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -28,6 +26,9 @@ function exactKeys(value: unknown, keys: readonly string[]): value is Record<str
   return object(value) && onlyKeys(value, keys)
 }
 
+// Os caracteres de controle U+0009-U+000D são intencionais: fazem parte do conjunto de whitespace
+// que a validação apara, então a regra no-control-regex não se aplica a esta expressão.
+// oxlint-disable-next-line no-control-regex
 const PREFERENCE_WHITESPACE = /^[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+|[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+$/g
 const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
@@ -77,6 +78,9 @@ function paymentMethods(value: unknown): value is string[] {
 export function validatePreferences(input: unknown): PreferencesValidation {
   const errors: string[] = []
   if (!object(input)) return { ok: false, errors: ['Preferências inválidas.'] }
+  // Acoplamento obrigatório: é esta allowlist que dá sentido ao `as unknown as UserPreferences` do
+  // retorno no fim da função. Uma oitava seção adicionada só aqui, sem o bloco de checagem
+  // correspondente, fluiria para o valor aceito sem nenhuma validação de conteúdo.
   if (!onlyKeys(input, ['version','company','commercial','opportunities','projects','finance','ui'])) {
     errors.push('Há campos desconhecidos nas preferências.')
   }
@@ -165,7 +169,7 @@ export function validatePreferences(input: unknown): PreferencesValidation {
     if (!integer(ui.itemsPerPage, 10, 100) || !PAGE_SIZES.includes(ui.itemsPerPage)) {
       errors.push('Itens por página inválido.')
     }
-    if (typeof ui.defaultLeadSort !== 'string' || !LEAD_SORTS.includes(ui.defaultLeadSort)) {
+    if (typeof ui.defaultLeadSort !== 'string' || !(LEAD_SORTS as readonly string[]).includes(ui.defaultLeadSort)) {
       errors.push('Ordenação padrão inválida.')
     }
   } else errors.push('Seção ui inválida.')
@@ -200,8 +204,9 @@ export function applyServicePriceReferences(
     centsByCode.set(code, cents)
   }
   for (const service of next.company.services) {
-    if (centsByCode.has(service.code)) {
-      service.referenceValueCents = centsByCode.get(service.code) ?? null
+    const cents = centsByCode.get(service.code)
+    if (cents !== undefined) {
+      service.referenceValueCents = cents
     }
   }
   return next
