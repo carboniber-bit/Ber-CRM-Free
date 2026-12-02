@@ -279,6 +279,7 @@ import { LEAD_STATUSES, NEEDS, NICHES } from '../types/lead'
 import { PROJECT_STATUSES } from '../types/project'
 import { DEFAULT_PREFERENCES, type UserPreferences } from '../types/settings'
 import { applyServicePriceReferences, validatePreferences } from './preferences'
+import { MAX_MONEY_CENTS } from './money'
 
 function valid(): UserPreferences {
   return structuredClone(DEFAULT_PREFERENCES)
@@ -357,13 +358,21 @@ describe('validatePreferences', () => {
     expect(validatePreferences(invalidDefault).ok).toBe(false)
   })
 
-  it('rejeita chaves extras e categorias de tarefa vazias', () => {
+  it('rejeita chaves extras e categorias de tarefa duplicadas', () => {
     const extra = { ...valid(), admin: true }
     expect(validatePreferences(extra).ok).toBe(false)
 
     const categories = valid()
     categories.projects.taskCategories = ['Design', 'Design']
     expect(validatePreferences(categories).ok).toBe(false)
+
+    const emptyCategories = valid()
+    emptyCategories.projects.taskCategories = []
+    expect(validatePreferences(emptyCategories).ok).toBe(true)
+
+    const emptyChecklistItems = valid()
+    emptyChecklistItems.projects.checklistTemplates = [{ name: 'Site', items: [] }]
+    expect(validatePreferences(emptyChecklistItems).ok).toBe(true)
   })
 
   it('aplica NFC, aparamento Unicode e limite em pontos de código sem alterar o conteúdo', () => {
@@ -397,6 +406,49 @@ describe('validatePreferences', () => {
     const surrogate = valid()
     surrogate.company.name = '\uD800'
     expect(validatePreferences(surrogate).ok).toBe(false)
+  })
+
+  it('rejeita cedo toda entrada que não é objeto', () => {
+    for (const input of [undefined, null, 'x', []]) {
+      expect(validatePreferences(input)).toEqual({ ok: false, errors: ['Preferências inválidas.'] })
+    }
+  })
+
+  it('não muta a entrada recebida nem devolve o mesmo objeto', () => {
+    const input = valid()
+    const snapshot = structuredClone(input)
+
+    const accepted = validatePreferences(input)
+    expect(accepted.ok).toBe(true)
+    expect(input).toEqual(snapshot)
+    if (accepted.ok) {
+      expect(accepted.value).not.toBe(input)
+      accepted.value.company.name = 'mutado'
+      accepted.value.company.services[0].referenceValueCents = 1
+      accepted.value.projects.taskCategories.push('Mutado')
+      expect(input).toEqual(snapshot)
+    }
+
+    const rejected = validatePreferences({ ...input, version: 2 })
+    expect(rejected.ok).toBe(false)
+    expect(input).toEqual(snapshot)
+
+    const priced = applyServicePriceReferences(input, {
+      site: 10, landing: 20, cardapio: null, catalogo: 0, outros: 30,
+    })
+    expect(priced).not.toBe(input)
+    expect(priced.company.services[0].referenceValueCents).toBe(1000)
+    expect(input).toEqual(snapshot)
+  })
+
+  it('aceita MAX_MONEY_CENTS como valor de referência e rejeita acima dele', () => {
+    const atLimit = valid()
+    atLimit.company.services[0].referenceValueCents = MAX_MONEY_CENTS
+    expect(validatePreferences(atLimit).ok).toBe(true)
+
+    const aboveLimit = valid()
+    aboveLimit.company.services[0].referenceValueCents = MAX_MONEY_CENTS + 1
+    expect(validatePreferences(aboveLimit).ok).toBe(false)
   })
 })
 
@@ -606,6 +658,9 @@ function exactKeys(value: unknown, keys: readonly string[]): value is Record<str
   return object(value) && onlyKeys(value, keys)
 }
 
+// Os caracteres de controle U+0009-U+000D são intencionais: fazem parte do conjunto de whitespace
+// que a validação apara, então a regra no-control-regex não se aplica a esta expressão.
+// oxlint-disable-next-line no-control-regex
 const PREFERENCE_WHITESPACE = /^[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+|[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+$/g
 const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
@@ -655,6 +710,9 @@ function paymentMethods(value: unknown): value is string[] {
 export function validatePreferences(input: unknown): PreferencesValidation {
   const errors: string[] = []
   if (!object(input)) return { ok: false, errors: ['Preferências inválidas.'] }
+  // Acoplamento obrigatório: é esta allowlist que dá sentido ao `as unknown as UserPreferences` do
+  // retorno no fim da função. Uma oitava seção adicionada só aqui, sem o bloco de checagem
+  // correspondente, fluiria para o valor aceito sem nenhuma validação de conteúdo.
   if (!onlyKeys(input, ['version','company','commercial','opportunities','projects','finance','ui'])) {
     errors.push('Há campos desconhecidos nas preferências.')
   }
@@ -749,7 +807,7 @@ export function validatePreferences(input: unknown): PreferencesValidation {
   } else errors.push('Seção ui inválida.')
 
   if (errors.length > 0) return { ok: false, errors }
-  return { ok: true, value: structuredClone(input) as UserPreferences }
+  return { ok: true, value: structuredClone(input) as unknown as UserPreferences }
 }
 
 export type ServicePriceReferences = Partial<Record<keyof ServicePrices, number | null>>
@@ -778,8 +836,9 @@ export function applyServicePriceReferences(
     centsByCode.set(code, cents)
   }
   for (const service of next.company.services) {
-    if (centsByCode.has(service.code)) {
-      service.referenceValueCents = centsByCode.get(service.code) ?? null
+    const cents = centsByCode.get(service.code)
+    if (cents !== undefined) {
+      service.referenceValueCents = cents
     }
   }
   return next
@@ -815,15 +874,107 @@ Esperado: todos os testes passam.
 - Modify: `src/services/settingsService.ts`
 - Modify: `src/services/settingsService.test.ts`
 - Modify: `src/pages/SettingsPage.test.tsx`
+- Modify: `src/pages/OpportunitiesPage.test.tsx` — acrescentado pelo controller (adjudicação I1/I2 da
+  revisão da Task 2): `UserSettings` passou a exigir `preferences` e o fixture
+  `vi.mocked(getSettings).mockResolvedValue({...})` de `src/pages/OpportunitiesPage.test.tsx:212-216`
+  não tinha a chave. Tratado como em `SettingsPage.test.tsx`: importar `DEFAULT_PREFERENCES` de
+  `../types/settings` e somar `preferences: structuredClone(DEFAULT_PREFERENCES)`. Sem isso o gate
+  `npx tsc -b` não fecha.
 
-**Interfaces produced:** `default_user_preferences()`, `validate_user_preferences(jsonb)`, `save_user_settings(jsonb)`, `save_configuration(text,jsonb)`.
+**Interfaces produced:** `default_user_preferences()`, `preferences_canonical_niches()`,
+`validate_user_preferences(jsonb)`, `backup_preferences_valid(jsonb)`, `valid_service_prices(jsonb)`,
+`save_user_settings(jsonb)`, `save_configuration(text,jsonb)`. Os helpers de forma
+(`jsonb_object_has_exact_keys`, `jsonb_array_has_exact_texts`, `preferences_text_trimmed`,
+`preferences_key`, `preferences_text_valid`, `jsonb_labels_valid`, `jsonb_text_array_valid`,
+`jsonb_int_in_range`, `jsonb_int_array_valid`) e `validated_settings_payload` são internos do contrato:
+existem no schema, mas só `validate_user_preferences`, `backup_preferences_valid`,
+`valid_service_prices` e os três helpers de texto recebem `EXECUTE` de `authenticated`.
 
 - [ ] **Step 1: Escrever o teste SQL RED**
 
 ```sql
 -- supabase/tests/etapa3_settings.sql
+-- Testes do WP Configurações e Backup, Task 3 (preferences persistidas + RPC de
+-- salvamento). Executar no SQL Editor do projeto alvo, DEPOIS de aplicar
+-- supabase/migrations/0013_etapa3_settings.sql. Encerra com rollback: nada persiste.
+--
+-- ===========================================================================
+-- ESTADO DESTE ARQUIVO (leia antes de interpretar qualquer linha): ESCRITO,
+-- NAO EXECUTADO. Nesta máquina não há `psql` nem Supabase CLI, e Docker está
+-- proibado pelo plano, então o comando RED do plano
+-- (`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql`)
+-- não pôde rodar. Nada aqui foi medido contra um banco: as frases abaixo dizem o
+-- que o arquivo ASSERTA, não o que ele passou. O gate remoto (sessão autorizada)
+-- é: rodar as sondagens G1/G2/G3 do cabeçalho da 0013, aplicar a 0013, rodar este
+-- arquivo e conferir que a última saída é a linha de `set_config` -- o mesmo
+-- critério de verde usado por etapa3_teams.sql e etapa3_leave_team.sql -- com
+-- `Failed to run sql query` / `ERROR` ausentes.
+--
+-- RED por construção: com a 0013 ausente, o primeiro
+-- `public.default_user_preferences()` aborta em `function does not exist` (42883)
+-- e a transação cai em 25P02. Isso é esperado e não é falha de isolamento.
+--
+-- Pré-condição: 0013 aplicada (funções + coluna `preferences` + as três CHECKs +
+-- os grants). `user_settings` é tabela viva desde 0002_etapa2.sql:247, então todo
+-- `exists`/contagem abaixo é escopado por owner_id -- pelo mesmo motivo registrado
+-- em etapa3_leave_team.sql:13-17 (papel com privilégio de dono não passa pelo RLS
+-- e o banco já tem linhas reais; contar a tabela inteira daria falso positivo).
+--
+-- Escopo: `user_settings` continua escopada por `owner_id = auth.uid()`
+-- (0002_etapa2.sql:258-261), NÃO por team_id: é preferência pessoal, e o próprio
+-- plano o diz (docs/superpowers/plans/2026-11-26-etapa3-configuracoes-backup.md:28).
+-- Por isso a bateria usa dois donos sem equipe e não toca em `team_members`.
+--
+-- O que cada caso trava:
+--   t1  `default_user_preferences()` passa no validador E no wrapper sem raise,
+--       inclusive com `referenceValueCents: null`; `null` cai nas duas portas; e o
+--       `company.niches` do default é exatamente a lista canônica de 19
+--       (src/types/lead.ts:22). O subconjunto de 12 que o plano trazia -- que
+--       passaria no t1 original e faria toda gravacao real morrer na CHECK --
+--       morre aqui.
+--   t2  Fronteira de texto nos quatro caminhos medidos (company.name 120,
+--       company.commercialNotes 2000, company.services/0/label 60,
+--       projects.checklistTemplates/0/name 80): 60 pontos de código visíveis
+--       cercados de whitespace Unicode passam; o limite exato passa; um acima
+--       falha; `a`+U+0301 x60 é normalizado para NFC; emoji fora do BMP conta como
+--       um ponto de código; e whitespace-only é recusado SÓ onde o TS recusa.
+--   t3  Acordo TS->SQL na direção que quebra a página: whitespace-only em
+--       `company.name` e `company.commercialNotes` é ACEITO (preferences.ts:91,94
+--       usam allowEmpty=true) e persiste verbatim (preferences.ts:178 devolve
+--       structuredClone, que não reescreve nada). O `full_name` do PERFIL continua
+--       aparado: outro campo, outra regra.
+--   t4  Dinheiro: `-1`, `1.5` e `100000000000000` CENTAVOS recusados,
+--       MAX_MONEY_CENTS aceito; `1.001` (três casas), `"1.001"` (texto) e
+--       1000000000000.00 REAIS recusados. No SQL o hazard do milhar brasileiro de
+--       parseMoneyInput (src/lib/money.ts:17-19) não existe -- a regex de duas
+--       casas é a contraparte da guarda de ida e volta do TS (preferences.ts:195-199).
+--   t5  Colisão de categorias depois do aparamento + case folding ASCII, e
+--       categoria composta só de whitespace.
+--   t6  `save_configuration` grava as três colunas em uma chamada, aparando o
+--       nome e convertendo cada preço em centavos POR SERVIÇO (1200.50 -> 120050,
+--       750 -> 75000, null -> json null, 0 -> 0), devolvendo o owner_id da sessão.
+--   t7  Template com 4001 caracteres -> 22023 (invalid_parameter_value), não a
+--       frase do Postgres para a CHECK de 4000.
+--   t8  `version: 2` -> 22023.
+--   t9  `whatsapp_template` que não é string -> 22023; sem a guarda de tipo da
+--       0013 o null cairia em 23502 (not-null) com a mensagem do banco.
+--   t10 RLS cruzada: owner B não lê a linha do owner A, salva a própria, e continua
+--       sem ver a do A depois.
+--   t11 `revoke insert, update, delete on public.user_settings` tem efeito: a
+--       escrita direta do papel authenticated morre em 42501, que é o que aposenta
+--       o `client.from('user_settings').upsert(...)` que a settingsService fazia.
+--       A leitura direta continua, porque getSettings() depende dela.
+--
+-- v_client_id / v_contract_id / v_project_id / v_category_id /
+-- v_foreign_category_id / v_payment_id / v_state ficam declarados sem uso nesta
+-- Task: a Task 4 acrescenta os casos dela AO FINAL deste mesmo bloco `do $$` e
+-- consome exatamente essas variáveis (plano, Task 4 Step 1).
+-- ===========================================================================
 begin;
 
+-- ---------------------------------------------------------------------------
+-- Fixture: dois donos sem equipe (mesma forma de etapa3_clients.sql:30).
+-- ---------------------------------------------------------------------------
 do $$
 begin
   insert into auth.users (id, email) values
@@ -839,6 +990,7 @@ declare
   v_owner uuid := '00000000-0000-4000-8000-000000000001';
   v_other uuid := '00000000-0000-4000-8000-000000000002';
   v_default jsonb;
+  v_prefs jsonb;
   v_payload jsonb;
   v_result jsonb;
   v_name text;
@@ -854,12 +1006,43 @@ declare
   v_max integer;
 begin
   perform set_config('request.jwt.claim.sub', v_owner::text, true);
+
+  -- -------------------------------------------------------------------------
+  -- t1: default canonico, nas duas portas, com a lista canônica de nichos
+  -- inteira. DEFAULT_PREFERENCES.company.niches e [...NICHES]
+  -- (src/types/settings.ts:60), entao 19 e o unico tamanho que a UI manda.
+  -- -------------------------------------------------------------------------
   v_default := public.default_user_preferences();
   if not public.validate_user_preferences(v_default)
     or not public.backup_preferences_valid(v_default) then
     raise exception 'Default de preferences inválido, inclusive para referenceValueCents null.';
   end if;
+  if public.validate_user_preferences(null) or public.backup_preferences_valid(null) then
+    raise exception 'Preferences null passou nas duas portas.';
+  end if;
+  if (v_default -> 'company' -> 'niches') <> to_jsonb(public.preferences_canonical_niches()) then
+    raise exception 'O default nao espelha a lista canônica de nichos (src/types/lead.ts:22).';
+  end if;
+  if jsonb_array_length(v_default -> 'company' -> 'niches') <> 19 then
+    raise exception 'Lista canônica de nichos com % itens em vez de 19.',
+      jsonb_array_length(v_default -> 'company' -> 'niches');
+  end if;
+  -- Contrafactual do defeito: a lista de 12 que o plano carregava. Um literal
+  -- unico, sem || -- `text || jsonb` resolve para anynonarray e devolve text, que
+  -- jsonb_set recusaria.
+  v_payload := jsonb_set(v_default, '{company,niches}',
+    '["barbearia","manicure","nail_designer","salao_beleza","restaurante","pizzaria","hamburgueria","lanchonete","cafeteria","clinica_estetica","comercio","outros"]'::jsonb,
+    true);
+  if public.validate_user_preferences(v_payload) then
+    raise exception 'Preferences aceitou o subconjunto de 12 nichos do plano.';
+  end if;
+  if v_default -> 'company' -> 'services' -> 0 -> 'referenceValueCents' <> 'null'::jsonb then
+    raise exception 'Default de referenceValueCents nao e JSON null.';
+  end if;
 
+  -- -------------------------------------------------------------------------
+  -- t2: fronteira de texto nos quatro caminhos que o contrato mede.
+  -- -------------------------------------------------------------------------
   for v_path, v_max in select * from (values
     (array['company','name']::text[], 120),
     (array['company','commercialNotes']::text[], 2000),
@@ -897,38 +1080,118 @@ begin
     if public.validate_user_preferences(v_payload) then
       raise exception 'Preferences aceitou acima do limite em emojis fora do BMP no caminho %.', v_path;
     end if;
+    -- O aparamento so e cobrado onde o TS cobra: label (60) e checklist name (80)
+    -- vao com allowEmpty=false; name (120) e commercialNotes (2000) vao com
+    -- allowEmpty=true e o whitespace-only deles tem de passar (t3).
+    v_payload := jsonb_set(v_default, v_path, to_jsonb(v_text), true);
     if v_max in (60, 80) then
-      v_payload := jsonb_set(v_default, v_path, to_jsonb(v_text), true);
       if public.validate_user_preferences(v_payload) then
         raise exception 'Preferences aceitou whitespace-only onde vazio não é permitido: %.', v_path;
+      end if;
+    else
+      if not public.validate_user_preferences(v_payload) then
+        raise exception 'Preferences recusou whitespace-only onde validatePreferences aceita: %.', v_path;
       end if;
     end if;
   end loop;
 
+  -- -------------------------------------------------------------------------
+  -- t3: a direcao do acordo que quebraria a pagina de Configuracoes. Se a CHECK
+  -- tivesse `btrim(x) <> ''` no nome da empresa, getSettings() passaria a lancar
+  -- 'Preferências salvas são inválidas. Atualize as migrations.' para todo usuario
+  -- que salvou o nome em branco -- e e isso que a UI faz por default.
+  -- -------------------------------------------------------------------------
+  v_prefs := jsonb_set(
+    jsonb_set(v_default, '{company,name}', to_jsonb(pg_catalog.chr(160) || pg_catalog.chr(32)), true),
+    '{company,commercialNotes}', to_jsonb(pg_catalog.chr(8195)), true);
+  if not public.validate_user_preferences(v_prefs) then
+    raise exception 'Preferences recusou o whitespace-only que validatePreferences aceita.';
+  end if;
+  v_payload := jsonb_build_object(
+    'service_prices', jsonb_build_object('site', 0, 'landing', 0, 'cardapio', 0, 'catalogo', 0, 'outros', 0),
+    'whatsapp_template', '',
+    'preferences', v_prefs
+  );
+  v_result := public.save_configuration('  Beatriz  ', v_payload);
+  -- Verbatim: nem aparamento, nem NFC reescrito na saida -- mesmo comportamento do
+  -- structuredClone do lado TS.
+  if (v_result -> 'preferences' -> 'company' ->> 'name') <> (pg_catalog.chr(160) || pg_catalog.chr(32)) then
+    raise exception 'Whitespace-only de company.name foi reescrito ao persistir; o TS guarda verbatim.';
+  end if;
+  if (v_result -> 'preferences' -> 'company' -> 'commercialNotes') <> to_jsonb(pg_catalog.chr(8195)) then
+    raise exception 'Whitespace-only de commercialNotes foi reescrito ao persistir.';
+  end if;
+  -- ... e o nome de PERFIL continua aparado pela RPC (regra outra, com outra frase).
+  select full_name into v_name from public.profiles where id = v_owner;
+  if v_name <> 'Beatriz' then raise exception 'Nome de perfil não foi aparado/persistido.'; end if;
+
+  -- -------------------------------------------------------------------------
+  -- t5: colisoes depois de aparamento + case folding ASCII.
+  -- -------------------------------------------------------------------------
   v_payload := jsonb_set(v_default, '{projects,taskCategories}', '["Ana"," ANA "]'::jsonb, true);
   if public.validate_user_preferences(v_payload) then
     raise exception 'Preferences aceitou duplicidade Ana / ANA após aparamento e case folding ASCII.';
   end if;
-  v_payload := jsonb_set(v_default, '{projects,taskCategories}', jsonb_build_array(v_text), true);
+  v_payload := jsonb_set(v_default, '{projects,taskCategories}',
+    jsonb_build_array(pg_catalog.chr(8194) || pg_catalog.chr(12288)), true);
   if public.validate_user_preferences(v_payload) then
     raise exception 'Preferences aceitou categoria de tarefa composta somente de whitespace.';
   end if;
+
+  -- -------------------------------------------------------------------------
+  -- t4: dinheiro nas duas unidades. referenceValueCents e CENTAVO (teto
+  -- MAX_MONEY_CENTS); service_prices e REAL (teto 999999999999.99 = o mesmo teto
+  -- dividido por 100). As duas guardas da 0013 sao o mesmo numero escrito em
+  -- unidades diferentes -- nao ha dois tetos.
+  -- -------------------------------------------------------------------------
   for v_text in select unnest(array['-1', '1.5', '100000000000000']) loop
     v_payload := jsonb_set(v_default, '{company,services,0,referenceValueCents}', to_jsonb(v_text::numeric), true);
     if public.validate_user_preferences(v_payload) then
       raise exception 'Preferences aceitou referenceValueCents inválido: %.', v_text;
     end if;
   end loop;
-
+  v_prefs := jsonb_set(v_default, '{company,services,0,referenceValueCents}',
+    to_jsonb(99999999999999::numeric), true);
+  if not public.validate_user_preferences(v_prefs) then
+    raise exception 'Preferences recusou MAX_MONEY_CENTS como valor de referência.';
+  end if;
   v_payload := jsonb_build_object(
     'service_prices', jsonb_build_object('site', 1200.50, 'landing', 750, 'cardapio', null, 'catalogo', 0, 'outros', 0),
     'whatsapp_template', 'Olá!',
     'preferences', v_default
   );
+  begin
+    perform public.save_user_settings(jsonb_set(v_payload, '{preferences,company,services,0,referenceValueCents}',
+      to_jsonb(100000000000000::numeric), true));
+    raise exception 'referenceValueCents acima de MAX_MONEY_CENTS foi aceito.';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.save_user_settings(jsonb_set(v_payload, '{service_prices,site}', to_jsonb(1.001::numeric), true));
+    raise exception 'Preço com três casas decimais foi aceito.';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.save_user_settings(jsonb_set(v_payload, '{service_prices,site}', to_jsonb('1.001'::text), true));
+    raise exception 'Preço enviado como texto foi aceito.';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.save_user_settings(jsonb_set(v_payload, '{service_prices,site}',
+      to_jsonb(1000000000000.00::numeric), true));
+    raise exception 'Preço acima do teto de 12 digitos foi aceito.';
+  exception when invalid_parameter_value then null;
+  end;
+  -- 1200.50 e 750 viram centavos exatos: a virgula decimal do `service_prices`
+  -- legado e preservada sem o parse regional do cliente (t6 mede a saida).
+
+  -- -------------------------------------------------------------------------
+  -- t6: uma chamada, tres colunas, conversao por servico.
+  -- -------------------------------------------------------------------------
   v_result := public.save_configuration('  Ana Lima  ', v_payload);
   if (v_result ->> 'owner_id') <> v_owner::text then raise exception 'Dono incorreto.'; end if;
   if (v_result ->> 'whatsapp_template') <> 'Olá!' then raise exception 'Template não persistido.'; end if;
-  if (v_result -> 'preferences' -> 'company' -> 'services' -> 0 ->> 'referenceValueCents' <> '120050'
+  if v_result -> 'preferences' -> 'company' -> 'services' -> 0 ->> 'referenceValueCents' <> '120050'
     or v_result -> 'preferences' -> 'company' -> 'services' -> 1 ->> 'referenceValueCents' <> '75000'
     or v_result -> 'preferences' -> 'company' -> 'services' -> 2 -> 'referenceValueCents' <> 'null'::jsonb
     or v_result -> 'preferences' -> 'company' -> 'services' -> 3 ->> 'referenceValueCents' <> '0' then
@@ -936,6 +1199,10 @@ begin
   end if;
   select full_name into v_name from public.profiles where id = v_owner;
   if v_name <> 'Ana Lima' then raise exception 'Nome não foi aparado/persistido.'; end if;
+
+  -- -------------------------------------------------------------------------
+  -- t7, t8: os dois 22023 que o plano nomeia.
+  -- -------------------------------------------------------------------------
   begin
     perform public.save_user_settings(v_payload || jsonb_build_object('whatsapp_template', repeat('x', 4001)));
     raise exception 'Template acima do limite foi aceito.';
@@ -950,6 +1217,23 @@ begin
   exception when invalid_parameter_value then null;
   end;
 
+  -- -------------------------------------------------------------------------
+  -- t9: template que nao e string -> 22023 da RPC, nao 23502 do not-null.
+  -- -------------------------------------------------------------------------
+  begin
+    perform public.save_user_settings(v_payload || jsonb_build_object('whatsapp_template', null));
+    raise exception 'Template JSON null foi aceito.';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.save_user_settings(v_payload || jsonb_build_object('whatsapp_template', 42));
+    raise exception 'Template numérico foi aceito.';
+  exception when invalid_parameter_value then null;
+  end;
+
+  -- -------------------------------------------------------------------------
+  -- t10: RLS cruzada entre os dois donos.
+  -- -------------------------------------------------------------------------
   perform set_config('request.jwt.claim.sub', v_other::text, true);
   if exists (select 1 from public.user_settings where owner_id = v_owner) then
     raise exception 'RLS vazou settings de outro dono.';
@@ -961,6 +1245,38 @@ begin
   end if;
   if exists (select 1 from public.user_settings where owner_id = v_owner) then
     raise exception 'RLS vazou settings do owner A após salvamento do owner B.';
+  end if;
+  if (v_result ->> 'whatsapp_template') <> 'Olá!' then
+    raise exception 'Owner B não gravou o próprio template (colisão com a linha de A).';
+  end if;
+
+  -- -------------------------------------------------------------------------
+  -- t11: a escrita direta morreu junto com o upsert de cliente; a leitura ficou.
+  -- -------------------------------------------------------------------------
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  begin
+    insert into public.user_settings (owner_id, service_prices, whatsapp_template)
+    values (v_owner, '{"site":0,"landing":0,"cardapio":0,"catalogo":0,"outros":0}', 'x');
+    raise exception 'Insert direto em user_settings foi aceito.';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    update public.user_settings set whatsapp_template = 'y' where owner_id = v_owner;
+    raise exception 'Update direto em user_settings foi aceito.';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    delete from public.user_settings where owner_id = v_owner;
+    raise exception 'Delete direto em user_settings foi aceito.';
+  exception when insufficient_privilege then null;
+  end;
+  if not exists (select 1 from public.user_settings where owner_id = v_owner) then
+    raise exception 'Owner A não lê a própria linha depois das revogações.';
+  end if;
+  -- A leitura do proprio dono continua mostrando o template salvo pela RPC, nao o
+  -- 'y' do update recusado.
+  if (select whatsapp_template from public.user_settings where owner_id = v_owner) <> 'Olá!' then
+    raise exception 'Update direto alterou a linha apesar do revoke.';
   end if;
 end
 $$;
@@ -976,55 +1292,161 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql
 
 Esperado: falha porque as funções/coluna de `0013` não existem.
 
+**Espelho da execução (Task 3).** O bloco acima é o arquivo shipped de
+`supabase/tests/etapa3_settings.sql` (389 linhas) e substitui o esqueleto que este plano trazia; o
+cabeçalho do próprio arquivo — linhas 33..71 do bloco — documenta o que cada caso `t1`..`t11` trava,
+então o plano não repete a lista. O essencial do espelho:
+
+- nada do esqueleto se perdeu: os quatro caminhos de texto do `t2`, a duplicidade `Ana`/`ANA` do `t5`,
+  os três `referenceValueCents` do `t4`, a persistência por `save_configuration` do `t6`, os dois
+  `22023` (`t7` template de 4001 e `t8` `version: 2`) e a RLS cruzada do `t10` continuam afirmados;
+- três casos novos matam cada defeito que o esqueleto deixaria vivo. `t1` exige que
+  `company.niches` do default seja **exatamente** `preferences_canonical_niches()` (19 itens,
+  `src/types/lead.ts:22`): o subconjunto de 12 que o plano carregava passaria no `t1` antigo e faria
+  toda gravação real cair na CHECK. `t3` afirma que whitespace-only em `company.name` e
+  `company.commercialNotes` é **aceito** pelo validador **e** pela RPC e volta verbatim na resposta,
+  espelhando o `structuredClone(input)` de `src/lib/preferences.ts:178`, que não reescreve conteúdo —
+  o `full_name` do perfil continua aparado, campo outro e regra outra. `t9` afirma que
+  `whatsapp_template` JSON `null` e numérico morre em `22023` da RPC, não em `23502` do not-null da
+  tabela;
+- `t11` é a prova de que a escrita direta do cliente está morta: `insert`/`update`/`delete` em
+  `public.user_settings` pelo papel `authenticated` caem em `insufficient_privilege` (42501), enquanto
+  a `select` do dono continua — dela depende `getSettings()`;
+- todo `exists` e contagem é escopado por `owner_id`: `user_settings` é tabela viva desde
+  `0002_etapa2.sql:247` e um papel com privilégio de dono não passa pelo RLS, então contar a tabela
+  inteira daria falso positivo (mesmo registro de `etapa3_leave_team.sql:13-17`);
+- as variáveis `v_client_id`, `v_contract_id`, `v_project_id`, `v_category_id`,
+  `v_foreign_category_id`, `v_payment_id`, `v_state` ficam declaradas sem uso de propósito: a Task 4
+  acrescenta os casos dela ao final deste mesmo bloco `do $$` e consome exatamente essas variáveis.
+
+O comando RED **não foi executado**: esta máquina não tem `psql` nem Supabase CLI e Docker está proibado
+pelo plano. O arquivo está **escrito e revisado estaticamente**, pendente do gate remoto autorizado. O
+RED é por construção: sem a `0013`, o primeiro `public.default_user_preferences()` aborta em 42883 e a
+transação cai em 25P02.
+
 - [ ] **Step 2: Criar `0013_etapa3_settings.sql`**
 
 ```sql
 -- supabase/migrations/0013_etapa3_settings.sql
+-- Etapa 3 · WP Configurações e Backup · Task 3
+-- Aplica no Supabase Dashboard -> SQL Editor (mesmo veiculo das 0011/0012).
+--
+-- O que este arquivo produz (interfaces da Task 3):
+--   public.default_user_preferences()          -> jsonb  (default versionado da coluna)
+--   public.validate_user_preferences(jsonb)    -> boolean (porta de escrita do contrato)
+--   public.backup_preferences_valid(jsonb)     -> boolean (leitura sem raise, usada pelo backup)
+--   public.valid_service_prices(jsonb)         -> boolean (precos em reais, regra unica)
+--   public.save_user_settings(jsonb)           -> jsonb   (RPC atomica, sem upsert no cliente)
+--   public.save_configuration(text,jsonb)      -> jsonb   (perfil + settings em uma chamada)
+--
+-- ===========================================================================
+-- GATE DE APLICACAO (nada aqui foi executado nesta sessao -- nao ha psql, nao ha
+-- Supabase CLI e Docker esta proibido). Quem aplicar precisa conferir, ANTES, os
+-- tres itens abaixo; cada um deles pode fazer o `add constraint` falhar em banco
+-- com dados, e falhar no meio de uma migration e pior do que nao aplicar.
+--
+--   G1  `user_settings` NAO e vazia: a tabela nasce em 0002_etapa2.sql:247 e o
+--       produto ja tem linhas. `add constraint user_settings_preferences_check`
+--       valida linha por linha -- como a coluna `preferences` acaba de ser criada
+--       com o default canonico, ela vale para todas as linhas existentes e so
+--       falha se `default_user_preferences()` for invalido. Ja
+--       `user_settings_service_prices_check` e `user_settings_whatsapp_length_check`
+--       recaem sobre dados gravados pela UI antiga (upsert do cliente, sem CHECK
+--       nenhum). Sondagem read-only antes de aplicar:
+--
+--         select owner_id, service_prices, pg_catalog.length(whatsapp_template) as template_len
+--           from public.user_settings
+--          where jsonb_typeof(service_prices) <> 'object'
+--             or (select count(*) from jsonb_object_keys(service_prices)) <> 5
+--             or exists (
+--                   select 1 from unnest(array['site','landing','cardapio','catalogo','outros']) as k(key)
+--                   where not (service_prices ? k.key))
+--             or exists (
+--                   select 1 from jsonb_each(service_prices) as e(key, value)
+--                   where jsonb_typeof(e.value) not in ('number','null')
+--                      or (jsonb_typeof(e.value) = 'number'
+--                          and ((e.value #>> '{}') !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
+--                               or (e.value #>> '{}')::numeric > 999999999999.99)))
+--             or pg_catalog.length(whatsapp_template) > 4000;
+--
+--       (a consulta usa so operadores nativos de jsonb porque os helpers desta
+--       migration ainda nao existem quando ela e rodada; depois de criar as
+--       funcoes, dentro da mesma transacao de teste, a mesma pergunta fica
+--       `select owner_id from public.user_settings
+--        where not public.valid_service_prices(service_prices);`).
+--       Se vier linha, o `add constraint` correspondente falha na aplicacao.
+--       Nesse caso a decisao e NORMALIZAR essas linhas num UPDATE dentro da
+--       mesma transacao, ou aplicar com `add constraint ... not valid` e
+--       `validate constraint` depois. Nao aplicar com linha inválida sabida.
+--
+--   G2  `pg_catalog.normalize(text, NFC)` (usado por preferences_text_trimmed)
+--       exige PostgreSQL compilado com ICU. Supabase atende; se nao atendesse, o
+--       erro apareceria na primeira chamada, nao na criacao da funcao. Versao
+--       minima: PG 13. Sondagem: `show icu;` / `select pg_catalog.version();`.
+--
+--   G3  Os nomes de constraint usados aqui
+--       (user_settings_preferences_check, user_settings_service_prices_check,
+--       user_settings_whatsapp_length_check) precisam estar livres. Conferido
+--       nesta sessao por inspecao das migrations 0001..0012: `user_settings` nao
+--       tem nenhuma constraint inline a nao ser a PK. Sondagem em banco:
+--       `select conname from pg_constraint where conrelid = 'public.user_settings'::regclass;`
+--
+-- ===========================================================================
+-- ACORDO TS <-> SQL (check de revisao nomeado). A porta de leitura e
+-- `validatePreferences` em src/lib/preferences.ts:81 e a de escrita e
+-- `validate_user_preferences` abaixo. Se uma aceitar o que a outra recusa, a
+-- frase resultante e 'Preferencias salvas sao invalidas. Atualize as migrations.'
+-- em src/services/settingsService.ts e o usuario perde a pagina de Configuracoes.
+-- Onde cada regra mora no TS:
+--   * secoes exatas e nomes de chave ...... preferences.ts:84 (onlyKeys)
+--   * company.name / commercialNotes ...... preferences.ts:91,94 -> VAZIO E
+--     PERMITIDO (trim-then-length com allowEmpty=true) e o valor aceito e
+--     `structuredClone(input)` (preferences.ts:178), que NAO reescreve o conteudo.
+--     Logo: whitespace-only e aceito nas duas pontas e persiste verbatim. As
+--     CHECKs abaixo passam p_allow_empty = true para os mesmos dois campos, e os
+--     unicos campos onde whitespace-only e recusado (label 60, checklist name 80,
+--     itens de categoria/template, paymentMethods) sao os que o TS chama com
+--     allowEmpty = false.
+--   * rótulos canonicos .................. NICHES src/types/lead.ts:22 (19 itens),
+--     LEAD_STATUSES src/types/lead.ts:1, NEEDS src/types/lead.ts:89,
+--     PROJECT_STATUSES src/types/project.ts:1, PROJECT_PRIORITIES
+--     src/types/project.ts:8, LEAD_SORTS src/types/lead.ts:257, codigos de
+--     servico = Object.keys(SERVICE_LABELS) (src/types/settings.ts:12, lido em
+--     src/lib/preferences.ts:13) -- aqui: array['site','landing',
+--     'cardapio','catalogo','outros'].
+--     ATENCAO: `src/types/lead.ts:100` exporta um PRIORITIES *diferente*
+--     (muito_alta/alta/media/baixa), que e o de leads e nao pode ser espelhado
+--     em projects.priorities.
+--   * dinheiro ............................ MAX_MONEY_CENTS = 99_999_999_999_999
+--     centavos (src/lib/money.ts:2). A regex `^[0-9]{1,12}(\.[0-9]{1,2})?$` limita
+--     a parte inteira a 12 digitos, ou seja, no maximo 999999999999.99 reais, que
+--     multiplicado por 100 e exatamente MAX_MONEY_CENTS centavos. As duas guardas
+--     (`referenceValueCents > 99999999999999` e `::numeric > 999999999999.99`) sao
+--     o MESMO teto escrito nas duas unidades; elas ficam explicitas de proposito
+--     para que mexer no {1,12} da regex nao mova o teto silenciosamente.
+--   * dinheiro, ida e volta (ruling 3) .... `parseMoneyInput("1.001")` le milhar
+--     brasileira e devolve 100100 (src/lib/money.ts:17-19); o TS fecha isso com a
+--     guarda de ida e volta em preferences.ts:195-199. No SQL o hazard nao existe:
+--     o valor e validado pela REPRESENTACAO jsonb (`->>`, numeric puro, sem
+--     separador de milhar) e a regex aceita no maximo duas casas, entao `1.001`
+--     cai na regex em vez de virar milheiro. O t4 do harness trava isso.
+--   * followupIntervalsDays .............. o TS deduplica por NÚMERO (Set de
+--     number); o SQL deduplica pelo texto jsonb. `[1,1.0]` passaria no teste de
+--     duplicidade textual mas e recusado antes pela guarda de inteiro
+--     (`^[0-9]+$`), entao as duas pontas recusam -- nao ha teto divergente aqui.
+--   * surrogate isolado .................. o TS recusa (preferences.ts:33); no SQL
+--     o caso e inalcanca, porque o parser de jsonb do Postgres recusa par
+--     solitario de surrogate antes de qualquer funcao nossa (22P05). Mesma saida:
+--     nao persiste.
+
 begin;
 
-create or replace function public.default_user_preferences()
-returns jsonb
-language sql
-immutable
-security invoker
-set search_path = ''
-as $$
-  select '{
-    "version":1,
-    "company":{
-      "name":"",
-      "niches":["barbearia","manicure","nail_designer","salao_beleza","restaurante","pizzaria","hamburgueria","lanchonete","cafeteria","clinica_estetica","comercio","outros"],
-      "services":[
-        {"code":"site","label":"Site","defaultDays":15,"referenceValueCents":null},
-        {"code":"landing","label":"Landing page","defaultDays":7,"referenceValueCents":null},
-        {"code":"cardapio","label":"Cardápio digital","defaultDays":10,"referenceValueCents":null},
-        {"code":"catalogo","label":"Catálogo digital","defaultDays":10,"referenceValueCents":null},
-        {"code":"outros","label":"Outros serviços","defaultDays":15,"referenceValueCents":null}
-      ],
-      "paymentMethods":["pix","cartao","boleto","transferencia"],
-      "commercialNotes":""
-    },
-    "commercial":{
-      "statusLabels":{"novo":"Novo","contato_realizado":"Contato realizado","aguardando_resposta":"Aguardando resposta","pediu_informacoes":"Pediu informações","interessado":"Interessado","negociando":"Negociando","aceitou":"Aceitou","ignorou":"Ignorou","nao_interessado":"Não interessado","follow_up":"Follow-up","perdido":"Perdido"},
-      "statusOrder":["novo","contato_realizado","aguardando_resposta","pediu_informacoes","interessado","negociando","aceitou","ignorou","nao_interessado","follow_up","perdido"],
-      "defaultStatus":"novo",
-      "followupIntervalsDays":[1,3,7,15],
-      "scoringThresholds":{"veryHigh":80,"high":60,"medium":40}
-    },
-    "opportunities":{"needLabels":{"site":"Precisa de site","cardapio":"Precisa de cardápio digital","landing":"Precisa de landing page","catalogo":"Precisa de catálogo digital","presenca":"Precisa melhorar presença digital"}},
-    "projects":{
-      "statusLabels":{"not_started":"Não iniciado","planning":"Planejamento","in_development":"Em desenvolvimento","awaiting_client_info":"Aguardando cliente","in_review":"Em revisão","awaiting_approval":"Aguardando aprovação","changes_requested":"Alterações solicitadas","completed":"Concluído","delivered":"Entregue","cancelled":"Cancelado"},
-      "taskCategories":["Design","Conteúdo","Desenvolvimento","Revisão","Entrega"],
-      "checklistTemplates":[{"name":"Site","items":["Briefing","Conteúdo","Layout","Homologação"]}],
-      "priorities":["very_high","high","medium","low"]
-    },
-    "finance":{"paymentMethods":["pix","cartao","boleto","transferencia"],"display":"comfortable"},
-    "ui":{"density":"comfortable","itemsPerPage":20,"defaultLeadSort":"created_desc"}
-  }'::jsonb;
-$$;
-
-revoke all on function public.default_user_preferences() from public, anon;
-grant execute on function public.default_user_preferences() to authenticated;
+-- ---------------------------------------------------------------------------
+-- 1. Helpers de forma. Todos immutable + security invoker + search_path vazio.
+--    Recebem EXECUTE de authenticated porque `validate_user_preferences` e
+--    security invoker: chamada por um CHECK ou por uma leitura do proprio usuario
+--    (o preview do backup, Task 9), roda com o privilegio do chamador.
+-- ---------------------------------------------------------------------------
 
 create or replace function public.jsonb_object_has_exact_keys(p_value jsonb, p_keys text[])
 returns boolean
@@ -1065,6 +1487,9 @@ strict
 security invoker
 set search_path = ''
 as $$
+  -- MESMO conjunto de whitespace de PREFERENCE_WHITESPACE (src/lib/preferences.ts:32):
+  -- U+0009-U+000D, U+0020, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F,
+  -- U+205F, U+3000, U+FEFF. NFC antes do aparamento, na mesma ordem do TS.
   select pg_catalog.btrim(
     pg_catalog.normalize(p_value, NFC),
     pg_catalog.chr(9) || pg_catalog.chr(10) || pg_catalog.chr(11) || pg_catalog.chr(12)
@@ -1085,6 +1510,9 @@ strict
 security invoker
 set search_path = ''
 as $$
+  -- translate() e ASCII-only, igual ao replace(/[A-Z]/g, ...) de preferenceKey
+  -- (src/lib/preferences.ts:41). tolower()/lower() fariam case folding Unicode e
+  -- criariam colizoes que o TS nao ve.
   select pg_catalog.translate(
     public.preferences_text_trimmed(p_value),
     'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'
@@ -1099,6 +1527,8 @@ strict
 security invoker
 set search_path = ''
 as $$
+  -- length(text) conta pontos de codigo, que e o que Array.from().length conta no
+  -- TS (preferences.ts:47). Em UTF-8 um emoji fora do BMP conta 1 nos dois lados.
   select pg_catalog.length(public.preferences_text_trimmed(p_value)) <= p_max
     and (p_allow_empty or pg_catalog.length(public.preferences_text_trimmed(p_value)) > 0);
 $$;
@@ -1171,6 +1601,93 @@ as $$
       = jsonb_array_length(p_value);
 $$;
 
+-- ---------------------------------------------------------------------------
+-- 2. Nichos canonicos: fonte unica dentro da migration.
+--    Espelha NICHES de src/types/lead.ts:22 (19 itens). O plano foi escrito
+--    quando a lista tinha 12; b2666fd somou fisioterapeuta/esteticista/
+--    nutricionista e a lista do TS sempre teve imobiliaria/construtora/advogado/
+--    bar. Como `DEFAULT_PREFERENCES.company.niches = [...NICHES]`
+--    (src/types/settings.ts:60), uma lista de 12 aqui faria o CHECK recusar o
+--    payload que a propria UI manda: toda gravacao falharia. O literal so aparece
+--    UMA vez; default e validador consomem esta funcao.
+-- ---------------------------------------------------------------------------
+
+create or replace function public.preferences_canonical_niches()
+returns text[]
+language sql
+immutable
+security invoker
+set search_path = ''
+as $$
+  select array[
+    'barbearia','manicure','nail_designer','salao_beleza','restaurante','pizzaria','hamburgueria',
+    'lanchonete','cafeteria','clinica_estetica','fisioterapeuta','esteticista','nutricionista',
+    'imobiliaria','construtora','advogado','bar','comercio','outros'
+  ];
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 3. Default versionado. Espelha DEFAULT_PREFERENCES (src/types/settings.ts:56).
+--    "niches" chega a [] no literal e e preenchido por jsonb_set a partir de
+--    preferences_canonical_niches(): assim default e validador nao podem divergir.
+-- ---------------------------------------------------------------------------
+
+create or replace function public.default_user_preferences()
+returns jsonb
+language sql
+immutable
+security invoker
+set search_path = ''
+as $$
+  select pg_catalog.jsonb_set(
+    '{
+      "version":1,
+      "company":{
+        "name":"",
+        "niches":[],
+        "services":[
+          {"code":"site","label":"Site","defaultDays":15,"referenceValueCents":null},
+          {"code":"landing","label":"Landing page","defaultDays":7,"referenceValueCents":null},
+          {"code":"cardapio","label":"Cardápio digital","defaultDays":10,"referenceValueCents":null},
+          {"code":"catalogo","label":"Catálogo digital","defaultDays":10,"referenceValueCents":null},
+          {"code":"outros","label":"Outros serviços","defaultDays":15,"referenceValueCents":null}
+        ],
+        "paymentMethods":["pix","cartao","boleto","transferencia"],
+        "commercialNotes":""
+      },
+      "commercial":{
+        "statusLabels":{"novo":"Novo","contato_realizado":"Contato realizado","aguardando_resposta":"Aguardando resposta","pediu_informacoes":"Pediu informações","interessado":"Interessado","negociando":"Negociando","aceitou":"Aceitou","ignorou":"Ignorou","nao_interessado":"Não interessado","follow_up":"Follow-up","perdido":"Perdido"},
+        "statusOrder":["novo","contato_realizado","aguardando_resposta","pediu_informacoes","interessado","negociando","aceitou","ignorou","nao_interessado","follow_up","perdido"],
+        "defaultStatus":"novo",
+        "followupIntervalsDays":[1,3,7,15],
+        "scoringThresholds":{"veryHigh":80,"high":60,"medium":40}
+      },
+      "opportunities":{"needLabels":{"site":"Precisa de site","cardapio":"Precisa de cardápio digital","landing":"Precisa de landing page","catalogo":"Precisa de catálogo digital","presenca":"Precisa melhorar presença digital"}},
+      "projects":{
+        "statusLabels":{"not_started":"Não iniciado","planning":"Planejamento","in_development":"Em desenvolvimento","awaiting_client_info":"Aguardando cliente","in_review":"Em revisão","awaiting_approval":"Aguardando aprovação","changes_requested":"Alterações solicitadas","completed":"Concluído","delivered":"Entregue","cancelled":"Cancelado"},
+        "taskCategories":["Design","Conteúdo","Desenvolvimento","Revisão","Entrega"],
+        "checklistTemplates":[{"name":"Site","items":["Briefing","Conteúdo","Layout","Homologação"]}],
+        "priorities":["very_high","high","medium","low"]
+      },
+      "finance":{"paymentMethods":["pix","cartao","boleto","transferencia"],"display":"comfortable"},
+      "ui":{"density":"comfortable","itemsPerPage":20,"defaultLeadSort":"created_desc"}
+    }'::jsonb,
+    '{company,niches}',
+    to_jsonb(public.preferences_canonical_niches()),
+    false
+  );
+$$;
+
+revoke all on function public.default_user_preferences() from public, anon;
+grant execute on function public.default_user_preferences() to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 4. Validador. Retorna boolean e nunca da raise: e o que a CHECK exige
+--    (constraint com funcao que raise transformaria dado ruim em erro opaco e
+--    travaria o rollback). As frases do lado TS vivem em preferences.ts; aqui o
+--    contrato e so sim/nao.
+-- ---------------------------------------------------------------------------
+
 create or replace function public.validate_user_preferences(p_value jsonb)
 returns boolean
 language plpgsql
@@ -1191,6 +1708,11 @@ begin
     or not public.jsonb_object_has_exact_keys(p_value, array['version','company','commercial','opportunities','projects','finance','ui']) then
     return false;
   end if;
+  -- `version` e comparado como jsonb: so o numero 1 passa. O TS faz `input.version
+  -- !== 1` (preferences.ts:87), que tambem so aceita 1, e o literal do cliente e
+  -- tipado como `version: 1` (src/types/settings.ts:57), entao nao ha forma da UI
+  -- produzir outra coisa. O t8 do harness confirma que um payload com versao 2
+  -- morre em 22023 na RPC e nao em 23514 na constraint.
   if not public.jsonb_object_has_exact_keys(p_value -> 'opportunities', array['needLabels'])
     or not public.jsonb_labels_valid(p_value -> 'opportunities' -> 'needLabels',
       array['site','cardapio','landing','catalogo','presenca']) then return false;
@@ -1212,10 +1734,7 @@ begin
     or not public.preferences_text_valid(v_company ->> 'name', 120, true)
     or jsonb_typeof(v_company -> 'commercialNotes') <> 'string'
     or not public.preferences_text_valid(v_company ->> 'commercialNotes', 2000, true)
-    or not public.jsonb_array_has_exact_texts(v_company -> 'niches', array[
-      'barbearia','manicure','nail_designer','salao_beleza','restaurante','pizzaria','hamburgueria',
-      'lanchonete','cafeteria','clinica_estetica','comercio','outros'
-    ])
+    or not public.jsonb_array_has_exact_texts(v_company -> 'niches', public.preferences_canonical_niches())
     or not public.jsonb_text_array_valid(v_company -> 'paymentMethods', 12, 40, false) then return false;
   end if;
   if jsonb_typeof(v_company -> 'services') <> 'array'
@@ -1229,7 +1748,7 @@ begin
       or not public.preferences_text_valid(v_service ->> 'label', 60, false)
       or not public.jsonb_int_in_range(v_service, 'defaultDays', 1, 365)
       or case
-        -- JSON null é um valor de referência válido; não entra no ramo numérico.
+        -- JSON null e um valor de referencia valido; nao entra no ramo numerico.
         when v_service -> 'referenceValueCents' = 'null'::jsonb then false
         when jsonb_typeof(v_service -> 'referenceValueCents') = 'number'
           and (v_service ->> 'referenceValueCents') ~ '^[0-9]+$'
@@ -1289,15 +1808,9 @@ begin
 end;
 $$;
 
-revoke all on function public.jsonb_object_has_exact_keys(jsonb,text[]) from public, anon, authenticated;
-revoke all on function public.jsonb_array_has_exact_texts(jsonb,text[]) from public, anon, authenticated;
-revoke all on function public.preferences_text_trimmed(text) from public, anon, authenticated;
-revoke all on function public.preferences_key(text) from public, anon, authenticated;
-revoke all on function public.preferences_text_valid(text,int,boolean) from public, anon, authenticated;
-revoke all on function public.jsonb_labels_valid(jsonb,text[]) from public, anon, authenticated;
-revoke all on function public.jsonb_text_array_valid(jsonb,int,int,boolean) from public, anon, authenticated;
-revoke all on function public.jsonb_int_in_range(jsonb,text,int,int) from public, anon, authenticated;
-revoke all on function public.jsonb_int_array_valid(jsonb,int,int) from public, anon, authenticated;
+-- Envolucro sem raise para leitura agregada (o preview/restore do backup, Task 9,
+-- precisa contar linhas ruins sem que uma linha corrompida derrube a consulta).
+-- Vive aqui, na 0013, porque e o contrato de preferences que ele protege.
 create or replace function public.backup_preferences_valid(p_value jsonb)
 returns boolean
 language plpgsql
@@ -1312,7 +1825,26 @@ exception when others then
 end;
 $$;
 
+-- ---------------------------------------------------------------------------
+-- 4b. ACLs dos helpers e do validador. `revoke ... from authenticated` antes do
+--     grant nao e burocracia: sem ele o `grant` anterior a revogacao deixaria o
+--     EXECUTE herdado de PUBLIC de pe para funcoes que o plano quer invisiveis
+--     (e o revoke de `validate_user_preferences` logo abaixo so vale se vier
+--     depois do revoke de PUBLIC).
+-- ---------------------------------------------------------------------------
+
+revoke all on function public.jsonb_object_has_exact_keys(jsonb,text[]) from public, anon, authenticated;
+revoke all on function public.jsonb_array_has_exact_texts(jsonb,text[]) from public, anon, authenticated;
+revoke all on function public.preferences_text_trimmed(text) from public, anon, authenticated;
+revoke all on function public.preferences_key(text) from public, anon, authenticated;
+revoke all on function public.preferences_text_valid(text,int,boolean) from public, anon, authenticated;
+revoke all on function public.jsonb_labels_valid(jsonb,text[]) from public, anon, authenticated;
+revoke all on function public.jsonb_text_array_valid(jsonb,int,int,boolean) from public, anon, authenticated;
+revoke all on function public.jsonb_int_in_range(jsonb,text,int,int) from public, anon, authenticated;
+revoke all on function public.jsonb_int_array_valid(jsonb,int,int) from public, anon, authenticated;
+revoke all on function public.preferences_canonical_niches() from public, anon, authenticated;
 revoke all on function public.validate_user_preferences(jsonb) from public, anon, authenticated;
+
 grant execute on function public.jsonb_object_has_exact_keys(jsonb,text[]) to authenticated;
 grant execute on function public.jsonb_array_has_exact_texts(jsonb,text[]) to authenticated;
 grant execute on function public.preferences_text_trimmed(text) to authenticated;
@@ -1322,16 +1854,42 @@ grant execute on function public.jsonb_labels_valid(jsonb,text[]) to authenticat
 grant execute on function public.jsonb_text_array_valid(jsonb,int,int,boolean) to authenticated;
 grant execute on function public.jsonb_int_in_range(jsonb,text,int,int) to authenticated;
 grant execute on function public.jsonb_int_array_valid(jsonb,int,int) to authenticated;
+grant execute on function public.preferences_canonical_niches() to authenticated;
 grant execute on function public.validate_user_preferences(jsonb) to authenticated;
 revoke all on function public.backup_preferences_valid(jsonb) from public, anon, authenticated;
 grant execute on function public.backup_preferences_valid(jsonb) to authenticated;
 
+-- ---------------------------------------------------------------------------
+-- 5. Coluna preferences + CHECK. `add column if not exists` deixa claro que o
+--    arquivo quer ser re-aplicavel; as constraints, no entanto, nao sao
+--    idempotentes em `add constraint` puro (second run cai com 42710
+--    duplicate_object), entao cada uma entra precedida de drop if exists. O drop
+--    + add revalida a tabela inteira, que e exatamente o que se quer ao mudar o
+--    validador na mesma transacao.
+--    A coluna `preferences` fica escopada por owner_id: `user_settings` e
+--    preferencia pessoal e nao segue a equipe (0011), conforme o plano
+--    (docs/superpowers/plans/2026-11-26-etapa3-configuracoes-backup.md:28).
+-- ---------------------------------------------------------------------------
+
 alter table public.user_settings
   add column if not exists preferences jsonb not null default public.default_user_preferences();
 
+-- AVISO PARA AS PROXIMAS TASKS: `add column ... default f()` com f() immutable
+-- congela o valor de `preferences` das linhas JA EXISTENTES no momento desta
+-- aplicacao (missing value materializado). Se uma migration futura acrescentar
+-- uma chave obrigatoria ao formato, o `jsonb_object_has_exact_keys` passara a
+-- recusar essas linhas, e a migration futura precisa dar o backfill
+-- (`update public.user_settings set preferences = jsonb_set(preferences, ...)`)
+-- ANTES de recriar a CHECK no mesmo transaction. Nao basta mexer no default.
+alter table public.user_settings
+  drop constraint if exists user_settings_preferences_check;
 alter table public.user_settings
   add constraint user_settings_preferences_check check (public.validate_user_preferences(preferences));
 
+-- Preco de servico: fonte unica da regra do dinheiro em reais. `service_prices`
+-- guarda REAIS (0002:249) e `referenceValueCents` guarda CENTAVOS: as duas
+-- unidades tem o mesmo teto, MAX_MONEY_CENTS (ver cabecalho). `null` segue
+-- valido: e como o produto limpa a referencia de um servico.
 create or replace function public.valid_service_prices(p_value jsonb)
 returns boolean
 language plpgsql
@@ -1348,6 +1906,11 @@ begin
   end if;
   for v_key in select jsonb_object_keys(p_value) loop
     if p_value -> v_key = 'null'::jsonb then continue; end if;
+    -- `->>` nao distingue o numero 1200.5 do texto "1200.5": sem esta guarda a
+    -- regex de baixo aceitaria string, que nao e o tipo declarado de
+    -- ServicePrices (src/types/settings.ts:4) e que o backup reescreveria como
+    -- texto no CSV. So number (ou null, tratado acima) passa.
+    if jsonb_typeof(p_value -> v_key) <> 'number' then return false; end if;
     if (p_value ->> v_key) !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
       or (p_value ->> v_key)::numeric > 999999999999.99 then return false;
   end loop;
@@ -1358,10 +1921,24 @@ $$;
 revoke all on function public.valid_service_prices(jsonb) from public, anon, authenticated;
 grant execute on function public.valid_service_prices(jsonb) to authenticated;
 alter table public.user_settings
+  drop constraint if exists user_settings_service_prices_check;
+alter table public.user_settings
   add constraint user_settings_service_prices_check check (public.valid_service_prices(service_prices));
 
+-- O limite de 4000 e o mesmo que `validated_settings_payload` cobra na RPC; aqui
+-- ele chega como CHECK para valer tambem em qualquer escrita futura. `length()`
+-- conta pontos de codigo, como `.length` do TS conta unidades de codigo -- o
+-- template e texto puro digitado na UI, e o case do harness usa ASCII.
 alter table public.user_settings
-  add constraint user_settings_whatsapp_length_check check (length(whatsapp_template) <= 4000);
+  drop constraint if exists user_settings_whatsapp_length_check;
+alter table public.user_settings
+  add constraint user_settings_whatsapp_length_check check (pg_catalog.length(whatsapp_template) <= 4000);
+
+-- ---------------------------------------------------------------------------
+-- 6. Payload validado. Funcao interna, sem grant para ninguem: so as RPCs
+--    definer a chamam. Ela levanta 22023 (invalid_parameter_value) -- a CHECK da
+--    tabela nao levanta, mas a RPC precisa de uma frase por causa.
+-- ---------------------------------------------------------------------------
 
 create or replace function public.validated_settings_payload(p_payload jsonb)
 returns jsonb
@@ -1382,18 +1959,19 @@ begin
   end if;
   v_prices := p_payload -> 'service_prices';
   v_preferences := p_payload -> 'preferences';
-  if jsonb_typeof(v_prices) <> 'object'
-    or not public.jsonb_object_has_exact_keys(v_prices, array['site','landing','cardapio','catalogo','outros']) then
+  -- Uma unica copia da regra do dinheiro: valid_service_prices, a mesma funcao da
+  -- CHECK. O plano tinha o bloco duplicado aqui (chave a chave, regex repetida);
+  -- duas copias de teto sao dois tetos que podem divergir.
+  if not public.valid_service_prices(v_prices) then
     raise exception 'Preços de serviço inválidos.' using errcode = '22023';
   end if;
-  for v_key in select jsonb_object_keys(v_prices) loop
-    if v_prices -> v_key = 'null'::jsonb then continue; end if;
-    if (v_prices ->> v_key) !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
-      or (v_prices ->> v_key)::numeric > 999999999999.99 then
-      raise exception 'Preços de serviço inválidos.' using errcode = '22023';
-    end if;
-  end loop;
-  if length(p_payload ->> 'whatsapp_template') > 4000 then
+  -- `whatsapp_template` precisa ser string: sem esta guarda, JSON null viraria
+  -- SQL NULL e a linha cairia em 23502 (not-null) com a frase do Postgres, nao
+  -- em 22023 com a frase do produto.
+  if jsonb_typeof(p_payload -> 'whatsapp_template') <> 'string' then
+    raise exception 'Template do WhatsApp inválido.' using errcode = '22023';
+  end if;
+  if pg_catalog.length(p_payload ->> 'whatsapp_template') > 4000 then
     raise exception 'Template do WhatsApp excede 4000 caracteres.' using errcode = '22023';
   end if;
   if not public.validate_user_preferences(v_preferences) then
@@ -1421,6 +1999,13 @@ end;
 $$;
 
 revoke all on function public.validated_settings_payload(jsonb) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 7. RPCs de gravacao. `security definer` porque o dono e o postgres (dono da
+--    tabela, fura o RLS e os grants revogados no fim do arquivo) e o autor e
+--    resolvido por auth.uid() DENTRO da funcao: o cliente nunca escolhe owner_id.
+--    Escopo aqui e owner_id, nao team_id -- ver secao 5.
+-- ---------------------------------------------------------------------------
 
 create or replace function public.save_user_settings(p_payload jsonb)
 returns jsonb
@@ -1460,7 +2045,7 @@ declare
   v_settings jsonb;
 begin
   if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
-  if length(v_name) > 120 then raise exception 'Nome deve ter no máximo 120 caracteres.' using errcode = '22023'; end if;
+  if pg_catalog.length(v_name) > 120 then raise exception 'Nome deve ter no máximo 120 caracteres.' using errcode = '22023'; end if;
   v_settings := public.save_user_settings(p_payload);
   update public.profiles set full_name = v_name where id = v_owner;
   if not found then
@@ -1476,6 +2061,11 @@ revoke all on function public.save_configuration(text,jsonb) from public, anon, 
 grant execute on function public.save_user_settings(jsonb) to authenticated;
 grant execute on function public.save_configuration(text,jsonb) to authenticated;
 
+-- A partir daqui o unico caminho de escrita e as RPCs acima. As policies de
+-- 0002:258-261 continuam de pe (leitura direta do dono), mas insert/update/delete
+-- diretos do papel authenticated morrem aqui: e isso que impede o antigo
+-- `client.from('user_settings').upsert(...)` de continuar gravando sem passar
+-- pelo validador.
 revoke insert, update, delete on public.user_settings from authenticated;
 
 commit;
@@ -1487,7 +2077,9 @@ Substitua `src/services/settingsService.ts` por:
 
 ```ts
 import { requireSupabase, throwDbError } from '../lib/db'
-import { DEFAULT_SETTINGS, type ServicePrices, type UserPreferences, type UserSettings } from '../types/settings'
+import {
+  DEFAULT_SETTINGS, type ServicePrices, type UserPreferences, type UserSettings,
+} from '../types/settings'
 import { applyServicePriceReferences, defaultPreferences, validatePreferences } from '../lib/preferences'
 
 function objectData<T>(data: unknown, message: string): T {
@@ -1536,6 +2128,14 @@ export async function updateProfileName(fullName: string): Promise<void> {
   throwDbError(error)
 }
 
+/**
+ * Via estreita: escreve só as settings pela RPC `save_user_settings` e não toca no
+ * perfil. ATENÇÃO: o payload leva `defaultPreferences()`, então um cliente que já
+ * salvou preferências personalizadas perde essas edições ao passar por aqui. A tela
+ * de Configurações pré-Task 6 é a única chamada viva e ela só conhece preços e
+ * template; a via atômica (perfil + settings + preferências) é `saveConfiguration`,
+ * que substitui este wrapper quando a Task 6 chegar.
+ */
 export async function saveSettings(
   prices: ServicePrices,
   whatsappTemplate: string,
@@ -1553,6 +2153,12 @@ export async function saveConfiguration(
 ): Promise<UserSettings> {
   const validation = validatePreferences(preferences)
   if (!validation.ok) throw new Error(validation.errors.join(' '))
+  // O teto do dinheiro mora num lugar só dos dois lados do contrato:
+  // `applyServicePriceReferences` chama `parseMoneyInput`, que devolve null acima de
+  // MAX_MONEY_CENTS (src/lib/money.ts:36) e exige a ida e volta dos centavos
+  // (src/lib/preferences.ts:201). Um preço que passasse aqui mas não a
+  // `^[0-9]{1,12}(\.[0-9]{1,2})?$` de supabase/migrations/0013_etapa3_settings.sql
+  // chegaria como 22023 e o usuário leria a frase genérica de src/lib/db.ts:49.
   const normalized = applyServicePriceReferences(validation.value, prices)
   const { data, error } = await requireSupabase().rpc(
     saveProfile ? 'save_configuration' : 'save_user_settings',
@@ -1570,7 +2176,7 @@ export async function saveConfiguration(
 
 - [ ] **Step 4: Ampliar testes de serviço**
 
-Ajuste o import existente de `./settingsService` em `settingsService.test.ts` para incluir `getSettings` e `saveConfiguration`, e importe `DEFAULT_PREFERENCES`, `DEFAULT_SETTINGS` e `type UserSettings` de `../types/settings`. Em seguida, acrescente ao `describe` de `settingsService.test.ts`:
+Ajuste o import existente de `./settingsService` em `settingsService.test.ts` para incluir `getSettings`, `saveConfiguration` e `saveSettings`, e importe `DEFAULT_PREFERENCES`, `DEFAULT_SETTINGS` e `type UserSettings` de `../types/settings`. Em seguida acrescente o `describe` abaixo — bloco shipped, com os 13 casos do arquivo em disco — junto da fiação de mock que ele pressupõe: `rpc` entra no objeto devolvido por `requireSupabase()` no `beforeEach` do próprio describe, e `upsert` **continua** no mock de propósito para que os testes de gravação afirmem que ele não é chamado — é exatamente o caminho que a `0013` revoga. O `afterEach` comum (nenhum `console.error`/`console.warn`) permanece.
 
 ```ts
 describe('getSettings e saveConfiguration', () => {
@@ -1592,14 +2198,50 @@ describe('getSettings e saveConfiguration', () => {
   it('devolve defaults versionados quando não há linha', async () => {
     maybeSingle.mockResolvedValue({ data: null, error: null })
     const result = await getSettings()
+
     expect(result.preferences.version).toBe(1)
     expect(result.service_prices.site).toBe(0)
     expect(readEq).toHaveBeenCalledWith('owner_id', userId)
+    expect(rpc).not.toHaveBeenCalled()
+    expect(upsert).not.toHaveBeenCalled()
+  })
+
+  it('não vaza a referência do default entre chamadas', async () => {
+    maybeSingle.mockResolvedValue({ data: null, error: null })
+    const first = await getSettings()
+    first.preferences.ui.itemsPerPage = 50
+    const second = await getSettings()
+
+    expect(second.preferences.ui.itemsPerPage).toBe(DEFAULT_PREFERENCES.ui.itemsPerPage)
+  })
+
+  it('valida e clona as preferences vindas da linha', async () => {
+    const row = { ...settings, preferences: structuredClone(DEFAULT_PREFERENCES) }
+    maybeSingle.mockResolvedValue({ data: row, error: null })
+    const result = await getSettings()
+
+    expect(result.preferences).toEqual(DEFAULT_PREFERENCES)
+    expect(result.preferences).not.toBe(row.preferences)
+  })
+
+  it('recusa linha cujas preferences não passam no validador', async () => {
+    maybeSingle.mockResolvedValue({
+      data: {
+        ...settings,
+        preferences: { ...DEFAULT_PREFERENCES, ui: { ...DEFAULT_PREFERENCES.ui, itemsPerPage: 15 } },
+      },
+      error: null,
+    })
+
+    await expect(getSettings()).rejects.toThrow('Preferências salvas são inválidas. Atualize as migrations.')
   })
 
   it('salva perfil e settings em uma única RPC', async () => {
     rpc.mockResolvedValue({ data: { ...settings, preferences: settings.preferences }, error: null })
-    await saveConfiguration(' Ana Silva ', settings.service_prices, settings.whatsapp_template, settings.preferences)
+    const result = await saveConfiguration(
+      ' Ana Silva ', settings.service_prices, settings.whatsapp_template, settings.preferences,
+    )
+
     expect(rpc).toHaveBeenCalledWith('save_configuration', {
       p_full_name: 'Ana Silva',
       p_payload: {
@@ -1608,6 +2250,8 @@ describe('getSettings e saveConfiguration', () => {
         preferences: expect.objectContaining({ version: 1 }),
       },
     })
+    expect(result.owner_id).toBe(userId)
+    expect(upsert).not.toHaveBeenCalled()
     expect(update).not.toHaveBeenCalled()
   })
 
@@ -1617,10 +2261,82 @@ describe('getSettings e saveConfiguration', () => {
     })).rejects.toThrow('Itens por página inválido.')
     expect(rpc).not.toHaveBeenCalled()
   })
+
+  it('valida a resposta da RPC antes de entregar', async () => {
+    rpc.mockResolvedValue({
+      data: { ...settings, preferences: { ...DEFAULT_PREFERENCES, version: 2 } },
+      error: null,
+    })
+
+    await expect(saveConfiguration('Ana', settings.service_prices, '', settings.preferences))
+      .rejects.toThrow('Resposta inválida ao salvar as configurações.')
+  })
+
+  it('trata resposta vazia ou em lista da RPC como falha de salvamento', async () => {
+    rpc.mockResolvedValue({ data: null, error: null })
+    await expect(saveConfiguration('Ana', settings.service_prices, '', settings.preferences))
+      .rejects.toThrow('Não foi possível salvar as configurações.')
+
+    rpc.mockResolvedValue({ data: [], error: null })
+    await expect(saveConfiguration('Ana', settings.service_prices, '', settings.preferences))
+      .rejects.toThrow('Não foi possível salvar as configurações.')
+  })
+
+  it('propaga o erro do banco traduzido pela RPC', async () => {
+    rpc.mockResolvedValue({ data: null, error: { message: 'permission denied for function save_configuration' } })
+
+    await expect(saveConfiguration('Ana', settings.service_prices, '', settings.preferences))
+      .rejects.toThrow('Sem permissão no banco. Verifique se a migration foi executada (grants/RLS).')
+  })
+
+  it('rota saveSettings para a RPC save_user_settings sem escolher owner_id', async () => {
+    rpc.mockResolvedValue({ data: { ...settings }, error: null })
+    const prices = { site: 1200, landing: 750, cardapio: 900, catalogo: 1400, outros: 300 }
+
+    await saveSettings(prices, 'Olá!')
+
+    expect(rpc).toHaveBeenCalledWith('save_user_settings', {
+      p_payload: {
+        service_prices: prices,
+        whatsapp_template: 'Olá!',
+        preferences: expect.objectContaining({ version: 1 }),
+      },
+    })
+    expect(from).not.toHaveBeenCalled()
+    expect(upsert).not.toHaveBeenCalled()
+    // O dono vem do auth.uid() dentro da função definer; o cliente não consulta sessão
+    // nem manda owner_id quando a gravação é só de settings.
+    expect(getUser).not.toHaveBeenCalled()
+  })
+
+  it('converte os preços em reais para centavos por serviço antes de gravar', async () => {
+    rpc.mockResolvedValue({ data: { ...settings }, error: null })
+
+    await saveSettings({ site: 1200.5, landing: 750, cardapio: 0, catalogo: 0, outros: 0 }, 'x')
+
+    const call = rpc.mock.calls[0]?.[1] as { p_payload: { preferences: UserPreferences } }
+    expect(call.p_payload.preferences.company.services.map((service) => service.referenceValueCents))
+      .toEqual([120050, 75000, 0, 0, 0])
+  })
+
+  it('recusa preço que não volta na ida e volta dos centavos', async () => {
+    // '1.001' é lido como milhar brasileira (src/lib/money.ts:17) e viraria 1001 reais.
+    await expect(saveSettings({ ...DEFAULT_SETTINGS.service_prices, site: 1.001 }, 'x'))
+      .rejects.toThrow('Preço de serviço inválido.')
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('recusa preço acima do teto de dinheiro', async () => {
+    // parseMoneyInput devolve null acima de MAX_MONEY_CENTS (src/lib/money.ts:36),
+    // então o teto do TS é o mesmo `^[0-9]{1,12}(\.[0-9]{1,2})?$` da CHECK da 0013.
+    await expect(saveSettings({ ...DEFAULT_SETTINGS.service_prices, site: 1_000_000_000_000 }, 'x'))
+      .rejects.toThrow('Preço de serviço inválido.')
+    expect(rpc).not.toHaveBeenCalled()
+  })
 })
 ```
 
-Atualize o fixture `settings` de `SettingsPage.test.tsx` para incluir `preferences: structuredClone(DEFAULT_PREFERENCES)` e importe `DEFAULT_PREFERENCES`.
+Atualize os dois fixtures de `getSettings` das páginas: `src/pages/SettingsPage.test.tsx` (objeto `settings`) e `src/pages/OpportunitiesPage.test.tsx` (o `vi.mocked(getSettings).mockResolvedValue({...})`) passam a levar `preferences: structuredClone(DEFAULT_PREFERENCES)`, com `DEFAULT_PREFERENCES` importado de `../types/settings`, porque `UserSettings` agora exige a chave e sem isso o gate `npx tsc -b` não fecha.
 
 - [ ] **Step 5: GREEN**
 
