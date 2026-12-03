@@ -4429,6 +4429,8 @@ Esperado: o harness SQL não auditado comprova o contrato `{ affected, by_priori
 
 ### Task 6: Completar SettingsPage com todas as seções
 
+> **Registro de execução (03/12/2026).** Implementada. Divergências do código abaixo: seções usam `Card`; o card Equipe foi mantido; campos de lista e de preço usam `DraftInput`, porque os controles literais apagavam a vírgula durante a digitação; corrigidos uma chave sobrando no bloco Projetos e a comparação com espaço não separável no teste.
+
 **Files:**
 
 - Modify: `src/pages/SettingsPage.tsx`

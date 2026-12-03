@@ -6,17 +6,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthContext } from '../components/auth/authContext'
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
 import { ToastContext } from '../hooks/useToast'
-import {
-  getProfileName, getSettings, saveSettings, updateProfileName,
-} from '../services/settingsService'
+import { getProfileName, getSettings, saveConfiguration } from '../services/settingsService'
+import { applyServicePriceReferences } from '../lib/preferences'
 import { DEFAULT_PREFERENCES, type UserSettings } from '../types/settings'
 import { SettingsPage } from './SettingsPage'
 
+const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }))
 vi.mock('../services/settingsService', () => ({
   getSettings: vi.fn(),
   getProfileName: vi.fn(),
-  saveSettings: vi.fn(),
-  updateProfileName: vi.fn(),
+  saveConfiguration: vi.fn(),
+  previewOpportunityRecalculation: vi.fn(),
+  confirmOpportunityRecalculation: vi.fn(),
+}))
+vi.mock('../components/preferences/PreferencesProvider', () => ({
+  usePreferences: () => ({ refresh }),
 }))
 
 const settings: UserSettings = {
@@ -119,8 +123,11 @@ beforeEach(() => {
   consoleWarn = vi.spyOn(console, 'warn')
   vi.mocked(getSettings).mockResolvedValue(settings)
   vi.mocked(getProfileName).mockResolvedValue('Ana Lima')
-  vi.mocked(saveSettings).mockResolvedValue(settings)
-  vi.mocked(updateProfileName).mockResolvedValue(undefined)
+  vi.mocked(saveConfiguration).mockResolvedValue({
+    ...settings,
+    preferences: applyServicePriceReferences(settings.preferences, settings.service_prices),
+  })
+  refresh.mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -180,8 +187,7 @@ describe('SettingsPage carregamento e perfil', () => {
     expect(screen.getByRole('heading', { name: 'Configurações' })).toBeTruthy()
     expect(within(alert).getByRole('button', { name: 'Tentar novamente' })).toBeTruthy()
     expectNoEditableForm()
-    expect(saveSettings).not.toHaveBeenCalled()
-    expect(updateProfileName).not.toHaveBeenCalled()
+    expect(saveConfiguration).not.toHaveBeenCalled()
     expect(toast).toHaveBeenCalledWith('Falha ao carregar configurações.', 'error')
   })
 
@@ -195,8 +201,7 @@ describe('SettingsPage carregamento e perfil', () => {
     expect(screen.getByRole('heading', { name: 'Configurações' })).toBeTruthy()
     expect(within(alert).getByRole('button', { name: 'Tentar novamente' })).toBeTruthy()
     expectNoEditableForm()
-    expect(saveSettings).not.toHaveBeenCalled()
-    expect(updateProfileName).not.toHaveBeenCalled()
+    expect(saveConfiguration).not.toHaveBeenCalled()
     expect(toast).toHaveBeenCalledWith('Não foi possível ler o perfil.', 'error')
   })
 
@@ -326,35 +331,61 @@ describe('SettingsPage carregamento e perfil', () => {
 })
 
 describe('SettingsPage preços, template e salvamento', () => {
-  it('salva os cinco preços e o template com o nome aparado', async () => {
+  it('salva perfil, preços legados, template e preferences em uma única ação', async () => {
     await renderLoaded()
 
     fireEvent.change(screen.getByLabelText('Seu nome'), { target: { value: '  Ana Silva  ' } })
-    fireEvent.change(screen.getByLabelText('Site (R$)'), { target: { value: '2500.50' } })
+    fireEvent.change(screen.getByLabelText('Nome da empresa'), { target: { value: 'Ber Studio' } })
+    fireEvent.change(screen.getByLabelText('Notas comerciais'), { target: { value: 'Atendimento remoto.' } })
+    fireEvent.change(screen.getByLabelText('Itens por página'), { target: { value: '50' } })
+    fireEvent.change(screen.getByLabelText('Site (R$)'), { target: { value: '2500,50' } })
     fireEvent.change(screen.getByLabelText('Template (editável a cada envio)'), {
       target: { value: 'Nova mensagem\nPara o lead.' },
     })
     fireEvent.click(saveButton())
 
-    await waitFor(() => expect(saveSettings).toHaveBeenCalledWith(
+    await waitFor(() => expect(saveConfiguration).toHaveBeenCalledWith(
+      'Ana Silva',
       { site: 2500.5, landing: 750, cardapio: 900, catalogo: 1400, outros: 300 },
       'Nova mensagem\nPara o lead.',
+      expect.objectContaining({
+        company: expect.objectContaining({
+          name: 'Ber Studio',
+          commercialNotes: 'Atendimento remoto.',
+          services: expect.arrayContaining([
+            expect.objectContaining({ code: 'site', referenceValueCents: 250050 }),
+          ]),
+        }),
+        ui: expect.objectContaining({ itemsPerPage: 50 }),
+      }),
+      true,
     ))
-    expect(updateProfileName).toHaveBeenCalledWith('Ana Silva')
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
     expect(toast).toHaveBeenCalledWith('Configurações salvas.')
   })
 
-  it('normaliza preço negativo para zero e mantém atributos de valor não negativo', async () => {
+  it('mostra erro de validação e não salva itens por página inválidos', async () => {
+    await renderLoaded()
+
+    fireEvent.change(screen.getByLabelText('Itens por página'), { target: { value: '15' } })
+    fireEvent.click(saveButton())
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Itens por página inválido.')
+    expect(saveConfiguration).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('normaliza preço negativo para zero e aceita vírgula decimal', async () => {
     await renderLoaded()
 
     const site = screen.getByLabelText('Site (R$)') as HTMLInputElement
-    expect(site.min).toBe('0')
-    expect(site.step).toBe('0.01')
+    expect(site.type).toBe('text')
+    expect(site.inputMode).toBe('decimal')
 
     fireEvent.change(site, { target: { value: '-80' } })
     expect(site.value).toBe('0')
 
-    fireEvent.change(site, { target: { value: '249.90' } })
+    fireEvent.change(site, { target: { value: '249,90' } })
     expect(site.value).toBe('249.9')
   })
 
@@ -372,31 +403,65 @@ describe('SettingsPage preços, template e salvamento', () => {
     expect(screen.getByText('Preview:').nextElementSibling?.textContent).toBe('Olá,\nTudo bem?')
   })
 
-  it('exibe estado de salvamento e só libera o botão quando as duas gravações terminam', async () => {
+  it('mantém o botão bloqueado até a RPC e libera após o refresh do provider', async () => {
     const pendingSave = deferred<UserSettings>()
-    vi.mocked(saveSettings).mockReturnValue(pendingSave.promise)
+    vi.mocked(saveConfiguration).mockReturnValue(pendingSave.promise)
     await renderLoaded()
 
     fireEvent.click(saveButton())
     expect(saveButton().disabled).toBe(true)
     expect(within(saveButton()).getByLabelText('Carregando')).toBeTruthy()
+    expect(refresh).not.toHaveBeenCalled()
 
     await act(async () => { pendingSave.resolve(settings) })
 
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(saveButton().disabled).toBe(false))
     expect(within(saveButton()).queryByLabelText('Carregando')).toBeNull()
     expect(toast).toHaveBeenCalledWith('Configurações salvas.')
   })
 
-  it('mostra erro de salvamento sem anunciar sucesso e libera o botão', async () => {
-    vi.mocked(updateProfileName).mockRejectedValue(new Error('Não foi possível salvar o perfil.'))
+  it('mostra erro de salvamento sem anunciar sucesso nem atualizar o provider', async () => {
+    vi.mocked(saveConfiguration).mockRejectedValue(new Error('Não foi possível salvar as configurações.'))
     await renderLoaded()
 
     fireEvent.click(saveButton())
 
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('Não foi possível salvar o perfil.', 'error'))
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Não foi possível salvar as configurações.', 'error'))
     expect(toast).not.toHaveBeenCalledWith('Configurações salvas.')
+    expect(refresh).not.toHaveBeenCalled()
     expect(saveButton().disabled).toBe(false)
+  })
+
+  it('consome a referência persistida e normalizada depois de salvar', async () => {
+    const nextPrices = { ...settings.service_prices, site: 1200.5 }
+    const saved = {
+      ...settings,
+      service_prices: nextPrices,
+      preferences: applyServicePriceReferences(DEFAULT_PREFERENCES, nextPrices),
+    }
+    vi.mocked(saveConfiguration).mockResolvedValue(saved)
+    await renderLoaded()
+
+    fireEvent.change(screen.getByLabelText('Site (R$)'), { target: { value: '1200,50' } })
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(saveConfiguration).toHaveBeenCalledWith(
+      'Ana Lima',
+      nextPrices,
+      settings.whatsapp_template,
+      expect.objectContaining({
+        company: expect.objectContaining({
+          services: expect.arrayContaining([
+            expect.objectContaining({ code: 'site', referenceValueCents: 120050 }),
+          ]),
+        }),
+      }),
+      true,
+    ))
+    expect((await screen.findByText('Referência: R$ 1.200,50')).textContent?.replace(/\u00a0/g, ' '))
+      .toBe('Referência: R$ 1.200,50')
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
   })
 
   it('não soma preços alternativos e preserva os avisos de estimativa e envio manual', async () => {
@@ -405,5 +470,38 @@ describe('SettingsPage preços, template e salvamento', () => {
     expect(screen.getByText(/Valores estimados não são faturamento/)).toBeTruthy()
     expect(screen.getByText(/Você revisa e envia manualmente no WhatsApp/)).toBeTruthy()
     expect(screen.queryByText(/Valor potencial total dos serviços/)).toBeNull()
+  })
+})
+
+describe('SettingsPage digitação em campos derivados', () => {
+  it('preserva a vírgula enquanto o campo de lista tem foco e normaliza ao sair', async () => {
+    await renderLoaded()
+    const field = screen.getByLabelText('Categorias de tarefa') as HTMLInputElement
+    fireEvent.focus(field)
+    fireEvent.change(field, { target: { value: 'Design, ' } })
+    expect(field.value).toBe('Design, ')
+    fireEvent.blur(field)
+    expect(field.value).toBe('Design')
+  })
+
+  it('não inventa intervalo zero depois da vírgula', async () => {
+    await renderLoaded()
+    const field = screen.getByLabelText('Intervalos de follow-up em dias') as HTMLInputElement
+    fireEvent.focus(field)
+    fireEvent.change(field, { target: { value: '2,' } })
+    fireEvent.blur(field)
+    expect(field.value).toBe('2')
+  })
+
+  it('permite digitar centavos no preço', async () => {
+    await renderLoaded()
+    const site = screen.getByLabelText('Site (R$)') as HTMLInputElement
+    fireEvent.focus(site)
+    for (const text of ['10', '10,', '10,0', '10,05']) {
+      fireEvent.change(site, { target: { value: text } })
+      expect(site.value).toBe(text)
+    }
+    fireEvent.blur(site)
+    expect(site.value).toBe('10.05')
   })
 })
