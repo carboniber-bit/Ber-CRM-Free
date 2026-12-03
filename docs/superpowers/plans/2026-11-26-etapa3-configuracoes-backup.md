@@ -3889,6 +3889,8 @@ Inclua `vi` no import de `vitest`. Atualize as expectativas dos testes de `Proje
 
 - [ ] **Step 5: Recálculo explícito de prioridades com prévia vinculada**
 
+> **Registro de execução (03/12/2026).** Implementado; a fonte vigente do SQL é a Seção 10 da `0013`, não o bloco abaixo. Divergências: prévia, aplicação e token são escopados por `team_id` (mesma regra da ruling T4-1); o cartão usa as variantes/cores existentes (`outline`, `border-line`, `text-mint`). A primeira aplicação da `0013` num PostgreSQL 16 local revelou três erros, corrigidos no arquivo (`normalize(..., 'NFC')`, parênteses no `CASE` dentro do `IF`, `end if` ausente em `valid_service_prices`), e os bits de `tgtype` do harness estavam errados. Os blocos antigos deste plano não foram reespelhados. `etapa3_settings_audit.sql` segue pendente da `0015`.
+
 Antes de modificar `0013` nesta etapa, acrescente ao harness a prova read-only definida abaixo e registre o RED contra a migration da Task 4 já aplicada. Não aplique ainda o bloco SQL desta etapa.
 
 Comando RED:

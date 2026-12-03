@@ -5,16 +5,11 @@
 -- supabase/migrations/0013_etapa3_settings.sql. Encerra com rollback: nada persiste.
 --
 -- ===========================================================================
--- ESTADO DESTE ARQUIVO (leia antes de interpretar qualquer linha): ESCRITO,
--- NAO EXECUTADO. Nesta máquina não há `psql` nem Supabase CLI, e Docker está
--- proibado pelo plano, então o comando RED do plano
--- (`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/etapa3_settings.sql`)
--- não pôde rodar. Nada aqui foi medido contra um banco: as frases abaixo dizem o
--- que o arquivo ASSERTA, não o que ele passou. O gate remoto (sessão autorizada)
--- é: rodar as sondagens G1/G2/G3 do cabeçalho da 0013, aplicar a 0013, rodar este
--- arquivo e conferir que a última saída é a linha de `set_config` -- o mesmo
--- critério de verde usado por etapa3_teams.sql e etapa3_leave_team.sql -- com
--- `Failed to run sql query` / `ERROR` ausentes.
+-- ESTADO DESTE ARQUIVO: verde em 03/12/2026 num PostgreSQL 16 LOCAL, com um
+-- substituto mínimo do schema `auth` e dos papéis do Supabase, depois de aplicar
+-- 0001..0013. AINDA NAO EXECUTADO no projeto Supabase real. O gate remoto segue
+-- sendo: sondagens G1/G2/G3 do cabeçalho da 0013, aplicar a 0013, rodar este
+-- arquivo sem `ERROR`.
 --
 -- RED por construção: com a 0013 ausente, o primeiro
 -- `public.default_user_preferences()` aborta em `function does not exist` (42883)
@@ -512,15 +507,15 @@ begin
   -- das Tasks 9/10 apresentam como última modificação. Não dá para assinar isso por
   -- comportamento dentro deste bloco: `now()` é o timestamp da transação, então o
   -- `updated_at` gravado pelo trigger seria idêntico ao de criação. A asserção é
-  -- estrutural. Bits de `pg_trigger.tgtype` (trigger.h): 1 = row, 8 = before, 64 = update;
+  -- estrutural. Bits de `pg_trigger.tgtype` (trigger.h): 1 = row, 2 = before, 16 = update;
   -- `tgconstraint = 0` exclui trigger de constraint e `tgenabled = 'O'` exclui desabilitado.
   if (select count(*) from pg_catalog.pg_trigger
         where tgrelid = 'public.revenue_categories'::regclass
           and tgname = 'revenue_categories_set_updated_at'
           and tgconstraint = 0
           and (tgtype & 1) = 1
-          and (tgtype & 8) <> 0
-          and (tgtype & 64) <> 0
+          and (tgtype & 2) <> 0
+          and (tgtype & 16) <> 0
           and tgenabled = 'O') <> 1 then
     raise exception 'revenue_categories sem o trigger row-level "before update" revenue_categories_set_updated_at: arquivar categoria deixaria updated_at de criação.';
   end if;
@@ -858,6 +853,57 @@ begin
   if (select count(*) from public.project_tasks where project_id = v_project_id) <> 2 then
     raise exception 'Os inserts recusados deixaram linhas em project_tasks.';
   end if;
+end
+$$;
+
+-- Task 5: prévia de recálculo (read-only, não exige a 0015).
+do $$
+declare
+  v_owner uuid := '00000000-0000-4000-8000-000000000001';
+  v_thresholds jsonb := public.default_user_preferences() -> 'commercial' -> 'scoringThresholds';
+  v_result jsonb;
+  v_bad jsonb;
+begin
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+  -- Garante equipe e settings próprios deste bloco, sem depender dos casos anteriores.
+  if public.current_user_team_id() is null then perform public.create_own_team('Equipe do recálculo'); end if;
+  perform public.save_user_settings(pg_catalog.jsonb_build_object(
+    'service_prices', pg_catalog.jsonb_build_object('site', null, 'landing', null, 'cardapio', null, 'catalogo', null, 'outros', null),
+    'whatsapp_template', 'Olá!', 'preferences', public.default_user_preferences()));
+  v_result := public.preview_opportunity_recalculation(v_thresholds);
+  if (v_result ->> 'affected')::int <> 0
+    or not public.jsonb_object_has_exact_keys(v_result, array['affected','by_priority','thresholds','token'])
+    or v_result -> 'thresholds' is distinct from v_thresholds
+    or (v_result ->> 'token') !~ '^[0-9a-f]{64}$'
+    or pg_catalog.jsonb_typeof(v_result -> 'by_priority') <> 'object' then
+    raise exception 'Prévia de recálculo não retornou o contrato SQL canônico.';
+  end if;
+  begin
+    perform public.preview_opportunity_recalculation(null);
+    raise exception 'Prévia aceitou thresholds nulos.';
+  exception when invalid_parameter_value then null;
+  end;
+  for v_bad in select value from pg_catalog.jsonb_array_elements('[
+    {"veryHigh":80,"high":60},
+    {"veryHigh":80,"high":60,"medium":40,"extra":1},
+    {"veryHigh":"80","high":60,"medium":40},
+    {"veryHigh":80.5,"high":60,"medium":40},
+    {"veryHigh":0,"high":60,"medium":40},
+    {"veryHigh":101,"high":60,"medium":40},
+    {"veryHigh":80,"high":0,"medium":40},
+    {"veryHigh":80,"high":101,"medium":40},
+    {"veryHigh":80,"high":60,"medium":101},
+    {"veryHigh":80,"high":60,"medium":-1},
+    {"veryHigh":60,"high":60,"medium":40},
+    {"veryHigh":80,"high":40,"medium":40},
+    {"veryHigh":79,"high":60,"medium":40}
+  ]'::jsonb) as item(value) loop
+    begin
+      perform public.preview_opportunity_recalculation(v_bad);
+      raise exception 'Prévia aceitou thresholds inválidos ou divergentes: %', v_bad;
+    exception when invalid_parameter_value then null;
+    end;
+  end loop;
 end
 $$;
 

@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { requireSupabase } from '../lib/db'
 import { DEFAULT_PREFERENCES, DEFAULT_SETTINGS, type UserPreferences, type UserSettings } from '../types/settings'
 import {
-  getProfileName, getSettings, saveConfiguration, saveSettings, updateProfileName,
+  confirmOpportunityRecalculation, getProfileName, getSettings, previewOpportunityRecalculation, saveConfiguration, saveSettings, updateProfileName,
+  type OpportunityRecalculationPreview,
 } from './settingsService'
+import type { ScoringThresholds } from '../lib/opportunity'
 
 vi.mock('../lib/db', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/db')>()
@@ -272,6 +274,72 @@ describe('getSettings e saveConfiguration', () => {
     // então o teto do TS é o mesmo `^[0-9]{1,12}(\.[0-9]{1,2})?$` da CHECK da 0013.
     await expect(saveSettings({ ...DEFAULT_SETTINGS.service_prices, site: 1_000_000_000_000 }, 'x'))
       .rejects.toThrow('Preço de serviço inválido.')
+    expect(rpc).not.toHaveBeenCalled()
+  })
+})
+
+describe('recálculo de oportunidades com prévia canônica', () => {
+  const rpc = vi.fn()
+  const thresholds: ScoringThresholds = { veryHigh: 80, high: 60, medium: 40 }
+  const token = 'a'.repeat(64)
+  const preferences = structuredClone(DEFAULT_PREFERENCES)
+  preferences.commercial.scoringThresholds = thresholds
+  const settings: UserSettings = {
+    owner_id: userId,
+    service_prices: { ...DEFAULT_SETTINGS.service_prices },
+    whatsapp_template: '',
+    preferences,
+  }
+  const rawPreview = {
+    affected: 3,
+    by_priority: { muito_alta: 1, alta: 2 },
+    thresholds,
+    token,
+  }
+  const preview: OpportunityRecalculationPreview = {
+    affected: 3,
+    byPriority: { muito_alta: 1, alta: 2 },
+    thresholds,
+    token,
+  }
+
+  beforeEach(() => {
+    rpc.mockReset()
+    maybeSingle.mockResolvedValue({ data: settings, error: null })
+    vi.mocked(requireSupabase).mockReturnValue({ auth: { getUser }, from, rpc } as unknown as SupabaseClient)
+  })
+
+  it('chama a RPC real com os thresholds salvos e converte by_priority para byPriority', async () => {
+    rpc.mockResolvedValue({ data: rawPreview, error: null })
+
+    await expect(previewOpportunityRecalculation()).resolves.toEqual(preview)
+    expect(rpc).toHaveBeenCalledWith('preview_opportunity_recalculation', { p_thresholds: thresholds })
+  })
+
+  it.each([
+    ['affected', { ...rawPreview, affected: 1.5 }],
+    ['by_priority', { ...rawPreview, by_priority: [] }],
+    ['thresholds', { ...rawPreview, thresholds: { veryHigh: 80, high: 80, medium: 40 } }],
+    ['token', { ...rawPreview, token: 'A'.repeat(64) }],
+  ])('rejeita prévia com %s inválido', async (_field, payload) => {
+    rpc.mockResolvedValue({ data: payload, error: null })
+
+    await expect(previewOpportunityRecalculation()).rejects.toThrow('Prévia de recálculo inválida.')
+  })
+
+  it('confirma usando exatamente thresholds e token da prévia', async () => {
+    rpc.mockResolvedValue({ data: { updated: 3 }, error: null })
+
+    await expect(confirmOpportunityRecalculation(preview)).resolves.toBe(3)
+    expect(rpc).toHaveBeenCalledWith('recalculate_opportunity_priorities', {
+      p_thresholds: preview.thresholds,
+      p_confirmation: `RECALCULAR:${preview.token}`,
+    })
+  })
+
+  it('não chama a escrita quando o token da prévia é inválido', async () => {
+    await expect(confirmOpportunityRecalculation({ ...preview, token: 'invalido' }))
+      .rejects.toThrow('Token da prévia inválido.')
     expect(rpc).not.toHaveBeenCalled()
   })
 })

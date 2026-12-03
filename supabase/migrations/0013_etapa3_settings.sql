@@ -59,7 +59,7 @@
 --       mesma transacao, ou aplicar com `add constraint ... not valid` e
 --       `validate constraint` depois. Nao aplicar com linha inválida sabida.
 --
---   G2  `pg_catalog.normalize(text, NFC)` (usado por preferences_text_trimmed)
+--   G2  `pg_catalog.normalize(text, 'NFC')` (usado por preferences_text_trimmed)
 --       exige PostgreSQL compilado com ICU. Supabase atende; se nao atendesse, o
 --       erro apareceria na primeira chamada, nao na criacao da funcao. Versao
 --       minima: PG 13. Sondagem: `show icu;` / `select pg_catalog.version();`.
@@ -171,7 +171,7 @@ as $$
   -- U+0009-U+000D, U+0020, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F,
   -- U+205F, U+3000, U+FEFF. NFC antes do aparamento, na mesma ordem do TS.
   select pg_catalog.btrim(
-    pg_catalog.normalize(p_value, NFC),
+    pg_catalog.normalize(p_value, 'NFC'),
     pg_catalog.chr(9) || pg_catalog.chr(10) || pg_catalog.chr(11) || pg_catalog.chr(12)
       || pg_catalog.chr(13) || pg_catalog.chr(32) || pg_catalog.chr(160) || pg_catalog.chr(5760)
       || pg_catalog.chr(8192) || pg_catalog.chr(8193) || pg_catalog.chr(8194) || pg_catalog.chr(8195)
@@ -427,13 +427,14 @@ begin
       or jsonb_typeof(v_service -> 'label') <> 'string'
       or not public.preferences_text_valid(v_service ->> 'label', 60, false)
       or not public.jsonb_int_in_range(v_service, 'defaultDays', 1, 365)
-      or case
+      -- Parenteses obrigatorios: sem eles o PL/pgSQL encerra o IF no primeiro THEN do CASE.
+      or (case
         -- JSON null e um valor de referencia valido; nao entra no ramo numerico.
         when v_service -> 'referenceValueCents' = 'null'::jsonb then false
         when jsonb_typeof(v_service -> 'referenceValueCents') = 'number'
           and (v_service ->> 'referenceValueCents') ~ '^[0-9]+$'
           then (v_service ->> 'referenceValueCents')::numeric > 99999999999999
-        else true end then return false;
+        else true end) then return false;
     end if;
   end loop;
   if (select count(distinct value ->> 'code') from jsonb_array_elements(v_company -> 'services') as item(value))
@@ -593,6 +594,7 @@ begin
     if jsonb_typeof(p_value -> v_key) <> 'number' then return false; end if;
     if (p_value ->> v_key) !~ '^[0-9]{1,12}(\.[0-9]{1,2})?$'
       or (p_value ->> v_key)::numeric > 999999999999.99 then return false;
+    end if;
   end loop;
   return true;
 end;
@@ -1018,5 +1020,196 @@ $$;
 
 revoke all on function public.record_payment_with_revenue_category(jsonb) from public, anon, authenticated;
 grant execute on function public.record_payment_with_revenue_category(jsonb) to authenticated;
+
+-- ===========================================================================
+-- Seção 10 -- Recálculo explícito de prioridades (Task 5, Step 5).
+-- Divergência do modelo do plano, mesma regra da ruling T4-1: `leads` é tabela de negócio
+-- pós-0011, então prévia e aplicação são escopadas por `team_id` da equipe ativa, não por
+-- `owner_id`. Os thresholds continuam pessoais (`user_settings`). A equipe entra no token
+-- para que uma prévia feita em uma equipe não seja confirmada em outra.
+-- A aplicação exige a auditoria da 0015; sem ela, recusa com 42501 antes do UPDATE.
+-- ===========================================================================
+create or replace function public.opportunity_thresholds_valid(p_thresholds jsonb)
+returns boolean
+language plpgsql
+immutable
+security invoker
+set search_path = ''
+as $$
+begin
+  if p_thresholds is null or pg_catalog.jsonb_typeof(p_thresholds) <> 'object' then
+    return false;
+  end if;
+  if not public.jsonb_object_has_exact_keys(p_thresholds, array['veryHigh','high','medium']) then
+    return false;
+  end if;
+  if pg_catalog.jsonb_typeof(p_thresholds -> 'veryHigh') <> 'number'
+    or pg_catalog.jsonb_typeof(p_thresholds -> 'high') <> 'number'
+    or pg_catalog.jsonb_typeof(p_thresholds -> 'medium') <> 'number'
+    or (p_thresholds ->> 'veryHigh') !~ '^[0-9]+$'
+    or (p_thresholds ->> 'high') !~ '^[0-9]+$'
+    or (p_thresholds ->> 'medium') !~ '^[0-9]+$' then
+    return false;
+  end if;
+  if (p_thresholds ->> 'veryHigh')::numeric not between 1 and 100
+    or (p_thresholds ->> 'high')::numeric not between 1 and 100
+    or (p_thresholds ->> 'medium')::numeric not between 0 and 100 then
+    return false;
+  end if;
+  if (p_thresholds ->> 'veryHigh')::int <= (p_thresholds ->> 'high')::int
+    or (p_thresholds ->> 'high')::int <= (p_thresholds ->> 'medium')::int then
+    return false;
+  end if;
+  return true;
+end;
+$$;
+
+create or replace function public.opportunity_recalculation_token(
+  p_owner uuid, p_team uuid, p_thresholds jsonb, p_version int
+)
+returns text
+language sql
+immutable
+security invoker
+set search_path = ''
+as $$
+  select pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+    pg_catalog.jsonb_build_object(
+      'owner', p_owner,
+      'team', p_team,
+      'thresholds', p_thresholds,
+      'version', p_version
+    )::text, 'UTF8')), 'hex');
+$$;
+
+create or replace function public.preview_opportunity_recalculation(p_thresholds jsonb)
+returns jsonb
+language plpgsql
+stable
+security invoker
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_team uuid := public.current_user_team_id();
+  v_preferences jsonb;
+  v_saved jsonb;
+  v_canonical jsonb;
+  v_version int;
+  v_affected int;
+  v_by_priority jsonb;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if v_team is null then raise exception 'Equipe não ativa: crie sua equipe ou aceite um convite.' using errcode = '42501'; end if;
+  if not public.opportunity_thresholds_valid(p_thresholds) then
+    raise exception 'Thresholds de recálculo inválidos.' using errcode = '22023';
+  end if;
+  select preferences into v_preferences from public.user_settings where owner_id = v_owner;
+  if not found then raise exception 'Configurações não encontradas.' using errcode = '42501'; end if;
+  v_saved := v_preferences -> 'commercial' -> 'scoringThresholds';
+  if p_thresholds is distinct from v_saved then
+    raise exception 'Thresholds diferem das configurações salvas.' using errcode = '22023';
+  end if;
+  v_version := (v_preferences ->> 'version')::int;
+  v_canonical := pg_catalog.jsonb_build_object(
+    'veryHigh', (p_thresholds ->> 'veryHigh')::int,
+    'high', (p_thresholds ->> 'high')::int,
+    'medium', (p_thresholds ->> 'medium')::int
+  );
+  select count(*)::int, coalesce(pg_catalog.jsonb_object_agg(new_priority, amount), pg_catalog.jsonb_build_object())
+    into v_affected, v_by_priority
+    from (
+      select case
+        when l.score >= (v_canonical ->> 'veryHigh')::int then 'muito_alta'
+        when l.score >= (v_canonical ->> 'high')::int then 'alta'
+        when l.score >= (v_canonical ->> 'medium')::int then 'media'
+        else 'baixa' end as new_priority, count(*) as amount
+      from public.leads l
+      where l.team_id = v_team
+        and l.priority is distinct from case
+          when l.score >= (v_canonical ->> 'veryHigh')::int then 'muito_alta'
+          when l.score >= (v_canonical ->> 'high')::int then 'alta'
+          when l.score >= (v_canonical ->> 'medium')::int then 'media'
+          else 'baixa' end
+      group by 1
+    ) ranked;
+  return pg_catalog.jsonb_build_object(
+    'affected', v_affected, 'by_priority', v_by_priority,
+    'thresholds', v_canonical,
+    'token', public.opportunity_recalculation_token(v_owner, v_team, v_canonical, v_version)
+  );
+end;
+$$;
+
+create or replace function public.recalculate_opportunity_priorities(p_thresholds jsonb, p_confirmation text)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_team uuid := public.current_user_team_id();
+  v_preferences jsonb;
+  v_saved jsonb;
+  v_canonical jsonb;
+  v_version int;
+  v_token text;
+  v_updated int;
+begin
+  if v_owner is null then raise exception 'Sessão autenticada necessária.' using errcode = '42501'; end if;
+  if v_team is null then raise exception 'Equipe não ativa: crie sua equipe ou aceite um convite.' using errcode = '42501'; end if;
+  if not public.opportunity_thresholds_valid(p_thresholds) then
+    raise exception 'Thresholds de recálculo inválidos.' using errcode = '22023';
+  end if;
+  if p_confirmation is null or p_confirmation !~ '^RECALCULAR:[0-9a-f]{64}$' then
+    raise exception 'Confirmação inválida.' using errcode = '22023';
+  end if;
+  select preferences into v_preferences from public.user_settings where owner_id = v_owner for update;
+  if not found then raise exception 'Configurações não encontradas.' using errcode = '42501'; end if;
+  v_saved := v_preferences -> 'commercial' -> 'scoringThresholds';
+  if p_thresholds is distinct from v_saved then
+    raise exception 'Thresholds diferem das configurações salvas.' using errcode = '22023';
+  end if;
+  v_version := (v_preferences ->> 'version')::int;
+  v_canonical := pg_catalog.jsonb_build_object(
+    'veryHigh', (p_thresholds ->> 'veryHigh')::int,
+    'high', (p_thresholds ->> 'high')::int,
+    'medium', (p_thresholds ->> 'medium')::int
+  );
+  v_token := public.opportunity_recalculation_token(v_owner, v_team, v_canonical, v_version);
+  if p_confirmation is distinct from ('RECALCULAR:' || v_token) then
+    raise exception 'Confirmação inválida.' using errcode = '22023';
+  end if;
+  if pg_catalog.to_regprocedure('public.write_audit_event(uuid,uuid,text,text,text,jsonb)') is null then
+    raise exception 'Auditoria 0015 é obrigatória antes do recálculo.' using errcode = '42501';
+  end if;
+  update public.leads set priority = case
+    when score >= (v_canonical ->> 'veryHigh')::int then 'muito_alta'
+    when score >= (v_canonical ->> 'high')::int then 'alta'
+    when score >= (v_canonical ->> 'medium')::int then 'media'
+    else 'baixa' end
+    where team_id = v_team
+      and priority is distinct from case
+        when score >= (v_canonical ->> 'veryHigh')::int then 'muito_alta'
+        when score >= (v_canonical ->> 'high')::int then 'alta'
+        when score >= (v_canonical ->> 'medium')::int then 'media'
+        else 'baixa' end;
+  get diagnostics v_updated = row_count;
+  perform public.write_audit_event(v_owner, v_owner, 'opportunities.recalculated', 'lead', v_owner::text,
+    pg_catalog.jsonb_build_object('count', v_updated, 'version', v_version));
+  return pg_catalog.jsonb_build_object('updated', v_updated);
+end;
+$$;
+
+revoke all on function public.opportunity_thresholds_valid(jsonb) from public, anon, authenticated;
+revoke all on function public.opportunity_recalculation_token(uuid,uuid,jsonb,int) from public, anon, authenticated;
+revoke all on function public.preview_opportunity_recalculation(jsonb) from public, anon, authenticated;
+revoke all on function public.recalculate_opportunity_priorities(jsonb,text) from public, anon, authenticated;
+grant execute on function public.opportunity_thresholds_valid(jsonb) to authenticated;
+grant execute on function public.opportunity_recalculation_token(uuid,uuid,jsonb,int) to authenticated;
+grant execute on function public.preview_opportunity_recalculation(jsonb) to authenticated;
+grant execute on function public.recalculate_opportunity_priorities(jsonb,text) to authenticated;
 
 commit;
