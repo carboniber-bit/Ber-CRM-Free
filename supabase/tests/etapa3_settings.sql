@@ -90,17 +90,35 @@
 --       duplicidade sobe `unique_violation` (divergência deliberada de
 --       `create_expense_category`, que devolve a linha existente) -- inclusive para
 --       `'  CONSULTORIA '` depois de `'Consultoria'`, porque o índice único é
---       `(team_id, lower(btrim(name)))`.
+--       `(team_id, lower(btrim(name)))`. Antes dos dados, t12 assina a estrutura da
+--       seção 8: as três constraints novas, a matriz de grants e o trigger
+--       `revenue_categories_set_updated_at` (row-level, before update) -- sem ele
+--       `archive_revenue_category` deixa o `updated_at` de criação, e isso não é
+--       detectável por comportamento dentro de uma única transação (`now()` é o
+--       timestamp da transação), por isso a asserção é de catálogo.
 --   t13 Isolamento por equipe, não por dono: a equipe B não enxerga nem arquiva a
 --       categoria de A (P0002 com a frase do produto), o mesmo nome é aceito nas
 --       duas equipes, `archive_revenue_category` grava `archived_at` na própria, e
 --       a escrita direta do papel authenticated morre em 42501 porque a tabela é
---       select-only -- a gravação existe só dentro das duas RPCs definer.
+--       select-only -- a gravação existe só dentro das duas RPCs definer. O nome de
+--       uma categoria arquivada continua queimado na equipe (índice único não parcial,
+--       espelhando `expense_categories_team_name_key`), e reusá-lo morre em 23505 com
+--       a frase do produto -- não com o texto cru do Postgres.
 --   t14 `record_payment_with_revenue_category` recusa categoria de outra equipe,
 --       categoria arquivada (23514) e texto que não é uuid (22023) sempre com
---       `'Categoria de receita inválida ou inativa.'`, e a recusa NÃO deixa
---       pagamento órfão: a exceção desfaz o insert que `record_payment` acabou de
---       fazer, porque tudo roda na transação da chamada.
+--       `'Categoria de receita inválida ou inativa.'`. Depois dos três rejects, uma
+--       asserção de ausência de linha confere que nenhuma recusa deixou pagamento
+--       visível -- mas ela prova que o erro **propagou** (não foi engolido) e que o
+--       savepoint do sub-bloco `begin ... exception` desfez o insert, NÃO uma
+--       qualidade do wrapper: PL/pgSQL desfaz o sub-bloco que levanta exceção
+--       independentemente do que a função faça. A atomicidade da chamada real vem do
+--       rollback de statement do PostgREST e só o gate remoto manual a exercita.
+--   t14b Estorno (`type` = `refund`) com categoria morre em 22023 com
+--       `'Categoria de receita só vale para recebimento.'`: a tabela agrega receita
+--       por `type` (0011:2384), então um refund carimbado contaria como receita de
+--       uma categoria que ele não é. O recibo original é estornado de verdade até o
+--       gate, e a asserção de ausência tem o mesmo alcance (e a mesma limitação) de
+--       t14.
 --   t15 Replay do mesmo `idempotency_key` depois de arquivar a categoria devolve a
 --       linha existente (`already_existed` true, mesmo `id`, mesmo
 --       `revenue_category_id`) em vez de um 23514 novo -- é a saída antecipada do
@@ -487,6 +505,26 @@ begin
     raise exception 'Grants de EXECUTE das RPCs novas fora da matriz (revoke all + grant authenticated).';
   end if;
 
+  -- O trigger de `updated_at` é contrato da seção 8, não detalhe de implementação:
+  -- `stamp_team_columns()` carimba `updated_by` mas nunca `updated_at` (0011:1147-1161) e
+  -- `archive_revenue_category` só escreve `archived_at`, então sem ele a linha arquivada
+  -- continua com o `updated_at` de criação -- que é o carimbo a UI de autoria e o backup
+  -- das Tasks 9/10 apresentam como última modificação. Não dá para assinar isso por
+  -- comportamento dentro deste bloco: `now()` é o timestamp da transação, então o
+  -- `updated_at` gravado pelo trigger seria idêntico ao de criação. A asserção é
+  -- estrutural. Bits de `pg_trigger.tgtype` (trigger.h): 1 = row, 8 = before, 64 = update;
+  -- `tgconstraint = 0` exclui trigger de constraint e `tgenabled = 'O'` exclui desabilitado.
+  if (select count(*) from pg_catalog.pg_trigger
+        where tgrelid = 'public.revenue_categories'::regclass
+          and tgname = 'revenue_categories_set_updated_at'
+          and tgconstraint = 0
+          and (tgtype & 1) = 1
+          and (tgtype & 8) <> 0
+          and (tgtype & 64) <> 0
+          and tgenabled = 'O') <> 1 then
+    raise exception 'revenue_categories sem o trigger row-level "before update" revenue_categories_set_updated_at: arquivar categoria deixaria updated_at de criação.';
+  end if;
+
   v_result := public.create_revenue_category(pg_catalog.repeat('x', 61));
   if pg_catalog.char_length(v_result ->> 'name') <> 61 then
     raise exception 'Nome de 61 pontos de código foi recusado ou truncado (Tasks 9/10 tratam 61 como válido).';
@@ -537,6 +575,21 @@ begin
   if (v_result ->> 'archived_at') <> v_text then
     raise exception 'Rearquivar a categoria moveu archived_at (falta o coalesce).';
   end if;
+  -- Nome arquivado continua ocupando a chave: o índice único não é parcial de
+  -- propósito, espelhando expense_categories_team_name_key (0011:5322), porque a
+  -- agregação "receita por categoria" precisa de um id por rótulo -- reusar o nome
+  -- criaria duas linhas 'Assinatura' com históricos diferentes. O que este caso
+  -- exige é a frase de produto: sem o handler de unique_violation na RPC, a UI
+  -- mostraria o texto cru do Postgres (`duplicate key value violates unique
+  -- constraint ...`), ilegível e fora do passthrough de src/lib/db.ts.
+  begin
+    perform public.create_revenue_category('Assinatura');
+    raise exception 'Nome de categoria arquivada foi reusado: o índice único deveria cobrir linhas arquivadas.';
+  exception when unique_violation then
+    if sqlerrm not like 'Já existe uma categoria de receita %' then
+      raise exception 'Duplicidade subiu com a mensagem crua do Postgres em vez da frase do produto: %', sqlerrm;
+    end if;
+  end;
   begin
     perform public.archive_revenue_category(v_consultoria_id);
     raise exception 'archive_revenue_category arquivou categoria de outra equipe.';
@@ -570,10 +623,15 @@ begin
 
   -- -------------------------------------------------------------------------
   -- t14: record_payment_with_revenue_category recusa categoria de outra equipe
-  --      (ativa), da própria equipe arquivada, e texto que não é uuid. A recusa
-  --      não pode deixar pagamento órfão: record_payment roda ANTES da guarda e
-  --      só a transação da chamada desfaz o insert.
+  --      (ativa), da própria equipe arquivada, e texto que não é uuid. As três
+  --      recusas correm dentro de `begin ... exception`, então o `exists` abaixo
+  --      confere que o erro propagou e que o savepoint do sub-bloco desfez o
+  --      insert -- propriedade do PL/pgSQL, não do wrapper (ver cabeçalho t14).
   -- -------------------------------------------------------------------------
+  -- O payload mínimo funciona porque `create_client` (0011:1497) NÃO gera parcelas: sem
+  -- `contract_installments`, a regra "a soma das alocações deve bater" (0011:2669) é
+  -- satisfeita por `'allocations': '[]'`. Quem acrescentar parcelas a esta fixture tem de
+  -- passar a mandar alocações, ou t14..t16 quebram por motivo alheio ao que testam.
   v_result := public.create_client(jsonb_build_object(
     'creation_key', '00000000-0000-4000-8000-000000000300',
     'name', 'Cliente da categoria de receita',
@@ -633,7 +691,7 @@ begin
                '00000000-0000-4000-8000-000000000301',
                '00000000-0000-4000-8000-000000000302',
                '00000000-0000-4000-8000-000000000303')) then
-    raise exception 'A recusa de categoria deixou pagamento órfão: a exceção não desfez o insert de record_payment.';
+    raise exception 'Pagamento recusado ficou visível: o erro não propagou como deveria (o savepoint do sub-bloco teria desfeito o insert).';
   end if;
 
   v_result := public.record_payment_with_revenue_category(jsonb_build_object(
@@ -646,13 +704,49 @@ begin
   ));
   v_payment_id := (v_result ->> 'id')::uuid;
   if (v_result ->> 'already_existed') is distinct from 'false'
-    or (v_result ->> 'revenue_category_id') <> v_consultoria_id::text
-    or jsonb_typeof(v_result -> 'allocations') <> 'array' then
+    or (v_result ->> 'revenue_category_id') is distinct from v_consultoria_id::text
+    or jsonb_typeof(v_result -> 'allocations') is distinct from 'array' then
     raise exception 'O wrapper não devolveu o pagamento no formato de record_payment com a categoria.';
   end if;
   if (select revenue_category_id from public.financial_payments where id = v_payment_id)
        is distinct from v_consultoria_id then
     raise exception 'financial_payments.revenue_category_id não espelha o retorno do wrapper.';
+  end if;
+
+  -- -------------------------------------------------------------------------
+  -- t14b: estorno com categoria é recusado pelo gate de tipo do wrapper. A tabela
+  --      agrega receita como `case when type = 'receipt' then amount else -amount`
+  --      (0011:2384), então um refund carimbado entraria no total com uma
+  --      classificação que ele não é. O recibo 304 existe a esta altura e o estorno
+  --      de 10,00 passa em todas as validações de record_payment (relatório
+  --      existente, saldo suficiente, recebido líquido não negativo), então o erro
+  --      vem do gate novo -- e a subtransação do begin/exception desfaz o insert que
+  --      record_payment acabou de fazer.
+  --
+  --      A frase tem acento ('só'), e o SQL Editor já embaralhou UTF-8 de frase de
+  --      RPC no gate do WP4; por isso o teste casa o prefixo ASCII com o sufixo
+  --      ASCII 'recebimento', que só existe nesta frase -- 'Categoria de receita
+  --      inválida ou inativa.' (o ramo de uuid/exists do wrapper) é o outro 22023 e
+  --      não o contém.
+  -- -------------------------------------------------------------------------
+  begin
+    perform public.record_payment_with_revenue_category(jsonb_build_object(
+      'contract_id', v_contract_id,
+      'idempotency_key', '00000000-0000-4000-8000-000000000307',
+      'type', 'refund', 'amount', '10.00', 'received_at', now(),
+      'payment_method', 'pix', 'notes', 'Estorno com categoria',
+      'related_payment_id', v_payment_id, 'allocations', '[]'::jsonb,
+      'revenue_category_id', v_consultoria_id
+    ));
+    raise exception 'O wrapper aceitou categoria de receita em estorno.';
+  exception when others then
+    if sqlerrm = 'O wrapper aceitou categoria de receita em estorno.' then raise; end if;
+    if sqlstate <> '22023' or sqlerrm not like 'Categoria de receita %'
+       or position('recebimento' in sqlerrm) = 0 then raise; end if;
+  end;
+  if exists (select 1 from public.financial_payments
+             where idempotency_key = '00000000-0000-4000-8000-000000000307') then
+    raise exception 'Estorno recusado ficou visível: o erro não propagou como deveria (o savepoint do sub-bloco teria desfeito o insert).';
   end if;
 
   -- -------------------------------------------------------------------------
@@ -734,7 +828,7 @@ begin
     values (v_owner, v_project_id, 'Tarefa com categoria', pg_catalog.repeat('y', 40));
   if (select category from public.project_tasks
         where project_id = v_project_id and title = 'Tarefa com categoria')
-       <> pg_catalog.repeat('y', 40) then
+       is distinct from pg_catalog.repeat('y', 40) then
     raise exception 'Categoria de tarefa de 40 pontos de código não persistiu.';
   end if;
   begin

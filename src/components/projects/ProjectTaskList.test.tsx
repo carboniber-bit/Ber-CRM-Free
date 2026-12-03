@@ -16,7 +16,11 @@ vi.mock('../../hooks/useToast', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../hooks/useToast')>()
   return { ...actual, useToast: () => ({ toast }) }
 })
+const { getSettings } = vi.hoisted(() => ({ getSettings: vi.fn() }))
+vi.mock('../../services/settingsService', () => ({ getSettings }))
 
+import { DEFAULT_PREFERENCES } from '../../types/settings'
+import { PreferencesProvider } from '../preferences/PreferencesProvider'
 import { ProjectTaskList } from './ProjectTaskList'
 
 function makeTask(
@@ -362,6 +366,27 @@ describe('ProjectTaskList', () => {
     await waitFor(() => expect(updateTask).toHaveBeenCalledWith('t1', expect.objectContaining({
       title: 'Layout', category: '',
     })))
+  })
+
+  it('monta o datalist com as categorias de tarefa preferidas', async () => {
+    const preferences = structuredClone(DEFAULT_PREFERENCES)
+    preferences.projects.taskCategories = ['Layout', 'Homologação', 'Manutenção']
+    getSettings.mockResolvedValue({ preferences })
+    listTasks.mockResolvedValue([])
+    render(
+      <PreferencesProvider>
+        <ProjectTaskList projectId="p1" onChanged={vi.fn()} />
+      </PreferencesProvider>,
+    )
+    await screen.findByText('Nenhuma tarefa cadastrada.')
+    fireEvent.click(screen.getByRole('button', { name: 'Nova tarefa' }))
+    // Sem espera ativa o teste passaria com o default canônico: é a preferência carregada
+    // depois que precisa aparecer no <datalist> para a troca de fonte ter valor.
+    await waitFor(() => expect(document.getElementById('project-task-categories')?.textContent).toContain('Manutenção'))
+    const datalist = document.getElementById('project-task-categories')
+    expect(datalist?.textContent).toContain('Homologação')
+    expect(datalist?.textContent).not.toContain('Design')
+    expect((screen.getByLabelText('Categoria (opcional)') as HTMLInputElement).getAttribute('list')).toBe('project-task-categories')
   })
 })
 

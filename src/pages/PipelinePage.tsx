@@ -6,8 +6,10 @@ import { listLeadClientLinks } from '../services/clientService'
 import { statusFromDragEnd } from '../lib/pipeline'
 import {
   LEAD_STATUSES, NICHES, NICHE_LABELS, PRIORITIES, PRIORITY_LABELS,
-  STATUS_LABELS, type Lead, type LeadFilters, type LeadStatus,
+  type Lead, type LeadFilters, type LeadStatus,
 } from '../types/lead'
+import { commercialStatusLabel } from '../lib/preferences'
+import { usePreferences } from '../components/preferences/PreferencesProvider'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
 import { EmptyState } from '../components/ui/EmptyState'
@@ -40,6 +42,7 @@ function pipelineQueryKey(filters: LeadFilters): string {
 
 export function PipelinePage() {
   const { toast } = useToast()
+  const { preferences } = usePreferences()
   // `filters` alimenta o formulário (tecla a tecla); `queryFilters` é o que foi confirmado para a
   // consulta — os dois só divergem enquanto há digitação em Cidade atrasada.
   const [filters, setFilters] = useState<LeadFilters>({})
@@ -139,6 +142,12 @@ export function PipelinePage() {
   }, [leads])
 
   const mobileLeads = byStatus.get(mobileColumn) ?? []
+  // A ordem das colunas é preferência do usuário, mas `statusOrder` é dado externo:
+  // `LEAD_STATUSES` continua sendo a allowlist que transforma a string em `LeadStatus`.
+  const columns = useMemo(
+    () => preferences.commercial.statusOrder.filter((status): status is LeadStatus => (LEAD_STATUSES as readonly string[]).includes(status)),
+    [preferences.commercial.statusOrder],
+  )
   const hint = windowHint(leads.length, total)
   const hasActiveFilters = Object.values(queryFilters).some((value) => value !== undefined && value !== '')
 
@@ -155,7 +164,7 @@ export function PipelinePage() {
         const updated = await setLeadStatus(leadId, status)
         mutationVersionRef.current += 1
         updateLeads((current) => current.map((l) => (l.id === leadId ? updated : l)))
-        toast(`"${lead.name}" movido para ${STATUS_LABELS[status]}.`)
+        toast(`"${lead.name}" movido para ${commercialStatusLabel(preferences, status)}.`)
       } catch (e) {
         mutationVersionRef.current += 1
         updateLeads((current) => current.map((l) => (
@@ -316,7 +325,7 @@ export function PipelinePage() {
           <div className="hidden md:block">
             <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragEnd={onDragEnd}>
               <div className="flex gap-4 overflow-x-auto pb-4">
-                {LEAD_STATUSES.map((status) => (
+                {columns.map((status) => (
                   <KanbanColumn
                     key={status}
                     status={status}
@@ -336,10 +345,10 @@ export function PipelinePage() {
               label="Coluna"
               value={mobileColumn}
               onChange={(e) => setMobileColumn(e.target.value as LeadStatus)}
-              options={LEAD_STATUSES.map((s) => ({ value: s, label: `${STATUS_LABELS[s]} (${byStatus.get(s)?.length ?? 0})` }))}
+              options={columns.map((s) => ({ value: s, label: `${commercialStatusLabel(preferences, s)} (${byStatus.get(s)?.length ?? 0})` }))}
             />
             {mobileLeads.length > 0 ? (
-              <div role="list" aria-label={`Leads em ${STATUS_LABELS[mobileColumn]}`} className="flex flex-col gap-3">
+              <div role="list" aria-label={`Leads em ${commercialStatusLabel(preferences, mobileColumn)}`} className="flex flex-col gap-3">
                 {mobileLeads.map((lead) => (
                   <div key={lead.id} role="listitem" className="flex flex-col gap-2">
                     <KanbanCardBody
@@ -357,9 +366,11 @@ export function PipelinePage() {
                       placeholder="Escolha o novo status"
                       value=""
                       onChange={(e) => { if (e.target.value) void moveLead(lead.id, e.target.value as LeadStatus) }}
-                      options={LEAD_STATUSES.map((s) => ({
+                      options={columns.map((s) => ({
                         value: s,
-                        label: s === lead.status ? `${STATUS_LABELS[s]} (atual)` : STATUS_LABELS[s],
+                        label: s === lead.status
+                          ? `${commercialStatusLabel(preferences, s)} (atual)`
+                          : commercialStatusLabel(preferences, s),
                       }))}
                     />
                   </div>

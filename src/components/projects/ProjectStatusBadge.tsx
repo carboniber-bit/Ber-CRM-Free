@@ -1,5 +1,10 @@
+import { projectStatusLabel } from '../../lib/preferences'
+import { usePreferences } from '../preferences/PreferencesProvider'
 import type { ProjectStatus } from '../../types/project'
 
+// Continua sendo o mapa canônico de rótulos: `DEFAULT_PREFERENCES.projects.statusLabels`
+// repete exatamente estas strings, então o `?? status` do seletor preserva a mesma queda
+// de braço quando a preferência não cobre um código.
 export const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
   not_started: 'Não iniciado', planning: 'Planejamento', in_development: 'Em desenvolvimento',
   awaiting_client_info: 'Aguardando cliente', in_review: 'Em revisão',
@@ -21,9 +26,10 @@ const STATUS_CLASSES: Record<ProjectStatus, string> = {
 }
 
 export function ProjectStatusBadge({ status }: { status: ProjectStatus }) {
+  const { preferences } = usePreferences()
   return (
     <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${STATUS_CLASSES[status]}`}>
-      {PROJECT_STATUS_LABELS[status]}
+      {projectStatusLabel(preferences, status)}
     </span>
   )
 }

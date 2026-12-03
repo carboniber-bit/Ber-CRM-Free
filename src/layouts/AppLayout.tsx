@@ -7,6 +7,7 @@ import {
 import { useAuth } from '../hooks/useAuth'
 import { countOverdue } from '../services/followupService'
 import { Logo } from '../components/ui/Logo'
+import { usePreferences } from '../components/preferences/PreferencesProvider'
 import { TeamNotice } from '../components/teams/TeamNotice'
 import { cn } from '../utils/cn'
 
@@ -70,6 +71,7 @@ function NavContent({ onNavigate, className }: { onNavigate?: () => void; classN
 
 export function AppLayout() {
   const { user, signOut } = useAuth()
+  const { preferences } = usePreferences()
   const location = useLocation()
   const [drawerOpen, setDrawerOpen] = useState(false)
   // null = ainda sem número confirmado (em trânsito ou consulta falhou): badge só existe com
@@ -185,7 +187,7 @@ export function AppLayout() {
   }, [drawerOpen, closeDrawer])
 
   return (
-    <div className="flex min-h-screen bg-bg">
+    <div data-density={preferences.ui.density} className="flex min-h-screen bg-bg">
       <aside inert={drawerOpen} className="hidden w-60 shrink-0 flex-col border-r border-line bg-surface p-4 lg:flex">
         <Logo className="mb-8 px-2 text-ink" />
         <NavContent />
@@ -256,7 +258,10 @@ export function AppLayout() {
           </div>
         </header>
         <TeamNotice />
-        <main className="dot-grid flex-1 p-4 md:p-8">
+        <main className={cn(
+          'dot-grid flex-1',
+          preferences.ui.density === 'compact' ? 'p-4 text-sm' : 'p-6 text-base',
+        )}>
           <Outlet />
         </main>
       </div>

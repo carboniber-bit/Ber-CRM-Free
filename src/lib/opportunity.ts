@@ -21,14 +21,28 @@ export const MENU_NICHES: readonly Niche[] = [
 
 export const CATALOG_NICHES: readonly Niche[] = [...MENU_NICHES, 'comercio', 'outros']
 
-export function priorityFromScore(score: number): Priority {
-  if (score >= 80) return 'muito_alta'
-  if (score >= 60) return 'alta'
-  if (score >= 40) return 'media'
+export interface ScoringThresholds {
+  veryHigh: number
+  high: number
+  medium: number
+}
+
+const DEFAULT_SCORING_THRESHOLDS: ScoringThresholds = { veryHigh: 80, high: 60, medium: 40 }
+
+export function priorityFromScore(
+  score: number,
+  thresholds: ScoringThresholds = DEFAULT_SCORING_THRESHOLDS,
+): Priority {
+  if (score >= thresholds.veryHigh) return 'muito_alta'
+  if (score >= thresholds.high) return 'alta'
+  if (score >= thresholds.medium) return 'media'
   return 'baixa'
 }
 
-export function computeOpportunity(input: OpportunityInput): OpportunityResult {
+export function computeOpportunity(
+  input: OpportunityInput,
+  thresholds: ScoringThresholds = DEFAULT_SCORING_THRESHOLDS,
+): OpportunityResult {
   let score = 0
   const needs = new Set<Need>()
   const reasons: string[] = []
@@ -93,7 +107,7 @@ export function computeOpportunity(input: OpportunityInput): OpportunityResult {
   }
 
   score = Math.min(100, score)
-  return { score, priority: priorityFromScore(score), needs: [...needs], reasons }
+  return { score, priority: priorityFromScore(score, thresholds), needs: [...needs], reasons }
 }
 
 export function isEligibleOpportunity(lead: Pick<Lead, 'needs' | 'status'>): boolean {

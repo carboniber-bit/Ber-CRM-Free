@@ -6,7 +6,9 @@ import { ProjectForm } from '../components/projects/ProjectForm'
 import { ProjectRevisionList } from '../components/projects/ProjectRevisionList'
 import { ProjectTaskList } from '../components/projects/ProjectTaskList'
 import { PROJECT_PRIORITY_LABELS, ProjectPriorityBadge } from '../components/projects/ProjectPriorityBadge'
-import { PROJECT_STATUS_LABELS, ProjectStatusBadge } from '../components/projects/ProjectStatusBadge'
+import { ProjectStatusBadge } from '../components/projects/ProjectStatusBadge'
+import { projectStatusLabel } from '../lib/preferences'
+import { usePreferences } from '../components/preferences/PreferencesProvider'
 import { formatProjectDate } from '../components/projects/ProjectCard'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
@@ -86,6 +88,7 @@ export function ProjectDetailPage() {
 function ProjectDetailContent({ projectId }: { projectId: string }) {
   const { toast } = useToast()
   const { members } = useTeamContext()
+  const { preferences } = usePreferences()
   const [loadState, setLoadState] = useState<ProjectLoadState>({ status: 'loading' })
   const [loading, setLoading] = useState(true)
   const [tab, setTab] = useState<TabKey>('overview')
@@ -327,7 +330,7 @@ function ProjectDetailContent({ projectId }: { projectId: string }) {
                   <Select
                     label="Status do projeto"
                     value={project.status}
-                    options={PROJECT_MOVE_STATUSES.map((status) => ({ value: status, label: PROJECT_STATUS_LABELS[status] }))}
+                    options={PROJECT_MOVE_STATUSES.map((status) => ({ value: status, label: projectStatusLabel(preferences, status) }))}
                     disabled={savingStatus}
                     onChange={(event) => {
                       if (isMoveStatus(event.target.value) && event.target.value !== project.status) {
@@ -426,7 +429,7 @@ function ProjectDetailContent({ projectId }: { projectId: string }) {
       <ConfirmDialog
         open={Boolean(pendingStatus)}
         title="Confirmar status"
-        description={pendingStatus ? `Alterar o status para “${PROJECT_STATUS_LABELS[pendingStatus]}”? Esta ação não modifica contrato, pagamento ou receita.` : ''}
+        description={pendingStatus ? `Alterar o status para “${projectStatusLabel(preferences, pendingStatus)}”? Esta ação não modifica contrato, pagamento ou receita.` : ''}
         confirmLabel="Confirmar status"
         loading={savingStatus}
         onConfirm={() => void confirmStatus()}

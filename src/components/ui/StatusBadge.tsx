@@ -1,5 +1,7 @@
 // StatusBadge.tsx
-import { STATUS_LABELS, type LeadStatus } from '../../types/lead'
+import { commercialStatusLabel } from '../../lib/preferences'
+import { type LeadStatus } from '../../types/lead'
+import { usePreferences } from '../preferences/PreferencesProvider'
 import { cn } from '../../utils/cn'
 
 const styles: Record<LeadStatus, string> = {
@@ -17,9 +19,11 @@ const styles: Record<LeadStatus, string> = {
 }
 
 export function StatusBadge({ status }: { status: LeadStatus }) {
+  const { preferences } = usePreferences()
+  const label = commercialStatusLabel(preferences, status)
   return (
     <span className={cn('inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium', styles[status])}>
-      {STATUS_LABELS[status]}
+      {label}
     </span>
   )
 }

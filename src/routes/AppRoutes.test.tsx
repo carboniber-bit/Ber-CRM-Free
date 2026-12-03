@@ -1,6 +1,7 @@
 // src/routes/AppRoutes.test.tsx
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from './AppRoutes'
@@ -29,6 +30,12 @@ vi.mock('../layouts/AuthLayout', async () => {
   const { Outlet } = await import('react-router-dom')
   return { AuthLayout: () => <><p>Layout de autenticação</p><Outlet /></> }
 })
+
+vi.mock('../components/preferences/PreferencesProvider', () => ({
+  PreferencesProvider: ({ children }: { children: ReactNode }) => (
+    <div data-testid="preferences-provider">{children}</div>
+  ),
+}))
 
 vi.mock('../pages/LoginPage', () => ({ LoginPage: () => <h1>Login</h1> }))
 vi.mock('../pages/StatusPage', () => ({ StatusPage: () => <h1>Status do Supabase</h1> }))
@@ -109,6 +116,7 @@ describe('AppRoutes', () => {
 
     expect(screen.getByText('Rota protegida')).toBeTruthy()
     expect(screen.getByText('Layout do aplicativo')).toBeTruthy()
+    expect(screen.getByTestId('preferences-provider')).toBeTruthy()
     expect(screen.getByRole('heading', { name: heading })).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Módulo clientes' })).toBeNull()
   })

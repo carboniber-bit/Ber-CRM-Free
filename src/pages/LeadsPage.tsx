@@ -11,6 +11,7 @@ import { EmptyState } from '../components/ui/EmptyState'
 import { ScoreBar } from '../components/ui/ScoreBar'
 import { Skeleton } from '../components/ui/Skeleton'
 import { StatusBadge } from '../components/ui/StatusBadge'
+import { usePreferences } from '../components/preferences/PreferencesProvider'
 import { LeadFiltersBar } from '../components/leads/LeadFiltersBar'
 import { CsvImportModal } from '../components/leads/CsvImportModal'
 import { useToast } from '../hooks/useToast'
@@ -19,14 +20,16 @@ import { useTeamContext } from '../hooks/useTeamContext'
 import { formatBRL, formatDate } from '../lib/format'
 import { leadsToCsv } from '../lib/csv'
 
-const PAGE_SIZE = 20
-
 export function LeadsPage() {
   const navigate = useNavigate()
   const { toast } = useToast()
   const { members } = useTeamContext()
+  const { preferences } = usePreferences()
+  // Sem provedor montado o contexto default entrega `itemsPerPage: 20` e
+  // `defaultLeadSort: 'created_desc'`, então a página continua no comportamento atual.
+  const pageSize = preferences.ui.itemsPerPage
   const [filters, setFilters] = useState<LeadFilters>({})
-  const [sort, setSort] = useState<LeadSort>('created_desc')
+  const [sort, setSort] = useState<LeadSort>(preferences.ui.defaultLeadSort as LeadSort)
   const [page, setPage] = useState(0)
   const [leads, setLeads] = useState<Lead[]>([])
   const [total, setTotal] = useState(0)
@@ -51,7 +54,7 @@ export function LeadsPage() {
 
   useEffect(() => {
     let active = true
-    void listLeads(filters, sort, page, PAGE_SIZE).then(
+    void listLeads(filters, sort, page, pageSize).then(
       (result) => {
         if (!active) return
         setLeads(result.leads)
@@ -66,7 +69,7 @@ export function LeadsPage() {
       },
     )
     return () => { active = false }
-  }, [filters, sort, page, refreshKey])
+  }, [filters, sort, page, pageSize, refreshKey])
 
   const startLoading = () => {
     setLoading(true)
@@ -150,7 +153,7 @@ export function LeadsPage() {
       toast('Lead excluído.', 'success')
       setDeleting(null)
       startLoading()
-      const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+      const totalPages = Math.max(1, Math.ceil(total / pageSize))
       if (page > 0 && leads.length === 1 && page + 1 >= totalPages) {
         setPage((currentPage) => Math.max(0, currentPage - 1))
       } else {
@@ -163,7 +166,7 @@ export function LeadsPage() {
     }
   }
 
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const hasActiveFilters = Object.values(filters).some((value) => value !== undefined && value !== '')
 
   return (

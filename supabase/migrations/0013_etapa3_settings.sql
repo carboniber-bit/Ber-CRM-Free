@@ -764,16 +764,21 @@ revoke insert, update, delete on public.user_settings from authenticated;
 -- estado original dela em 0009:4-19.
 --
 -- `owner_id` continua presente e preenchido: e a autoria que a UI de TeamProvider
--- mostra ("criado por"), e o backup/restore da Task 9+ transporta a coluna
--- (plano:4621), entao `team_id` precisa de default para o insert do restore.
+-- mostra ("criado por"), e o backup/restore da Task 9+ transporta a coluna -- o
+-- registro de tabelas (plano:7426-7450) poe `owner_id` em toda tabela de negocio e
+-- o insert dinamico do restore (plano:9012) sai exatamente dessas colunas. Nenhuma
+-- linha do registro nomeia `team_id`, entao e o default da coluna que coloca a
+-- linha na equipe certa. Esse descompasso registro x `plano:28` esta declarado no
+-- plano como fila de correcao das Tasks 7-10, nao como escolha desta secao.
 --
 -- Nomes novos, todos livres (conferido em 0001..0013; `revenue_categor` nao casa
 -- nada fora deste arquivo e do plano):
 --   revenue_categories, revenue_categories_team_id_id_key,
 --   revenue_categories_team_name_key, revenue_categories_team_active_idx,
 --   revenue_categories_team_select, revenue_categories_00_stamp_team,
---   revenue_categories_01_guard_team, create_revenue_category,
---   archive_revenue_category, financial_payments_team_revenue_category_fk,
+--   revenue_categories_01_guard_team, revenue_categories_set_updated_at,
+--   create_revenue_category, archive_revenue_category,
+--   financial_payments_team_revenue_category_fk,
 --   financial_payments_team_revenue_category_idx, project_tasks_category_check.
 -- `add column` de `financial_payments.revenue_category_id` e `add constraint` da
 -- FK recaem sobre uma coluna toda-NULA recem-criada, entao nao ha linha a validar
@@ -793,6 +798,14 @@ create table if not exists public.revenue_categories (
   constraint revenue_categories_team_id_id_key unique (team_id, id)
 );
 
+-- Os dois indices reproduzem a decisao documentada de 0011:5309-5318 para
+-- expense_categories e nao sao descuido. (1) O unico NAO e parcial: nome arquivado fica
+-- queimado na equipe, porque a agregacao "receita por categoria" -- a razao de a tabela
+-- existir -- precisa de um id por rotulo; reusar o nome criaria duas linhas "Consultoria"
+-- com historicos diferentes e o relatorio passaria a soma-las ou dividi-las. O custo cai na
+-- frase de create_revenue_category, nao no schema. (2) O de consulta usa lower(name) sem
+-- btrim de proposito: ele atende um filtro parcial e nao precisa coincidir com a chave,
+-- enquanto a chave de identidade nao pode ser derrotada por espaco em branco.
 create unique index if not exists revenue_categories_team_name_key
   on public.revenue_categories (team_id, pg_catalog.lower(pg_catalog.btrim(name)));
 create index if not exists revenue_categories_team_active_idx
@@ -809,6 +822,13 @@ create trigger revenue_categories_00_stamp_team before insert or update on publi
 drop trigger if exists revenue_categories_01_guard_team on public.revenue_categories;
 create trigger revenue_categories_01_guard_team before update on public.revenue_categories
   for each row execute function public.guard_team_immutable();
+-- `stamp_team_columns()` carimba `updated_by` mas nunca `updated_at` (0011:1147-1161); sem este
+-- trigger o `archive_revenue_category` deixaria a linha com `updated_at` de criacao, que e o que a
+-- UI de autoria e o backup da Task 9+ leem como ultima modificacao. `expense_categories` tem o
+-- mesmo par (0009:173-175), e e esse estado final que a secao 8 promete espelhar.
+drop trigger if exists revenue_categories_set_updated_at on public.revenue_categories;
+create trigger revenue_categories_set_updated_at before update on public.revenue_categories
+  for each row execute function public.set_updated_at();
 
 -- Escrita direta do papel authenticated morre nos revokes abaixo: a gravacao
 -- acontece so dentro das duas RPCs definer, do mesmo jeito que
@@ -836,14 +856,24 @@ begin
   end if;
   -- DIVERGENCIA deliberada de create_expense_category (0011:2825), que e
   -- idempotente por nome e devolve a linha existente: aqui a duplicidade sobe
-  -- unique_violation, porque o contrato da Task 4 (harness t12) e a UI precisam
+  -- erro, porque o contrato da Task 4 (harness t12) e a UI precisam
   -- distinguishing "criei" de "ja existia" em vez de receber uma linha arquivada
   -- calada. O teto de comprimento fica no mesmo lugar que em expense_categories:
   -- nenhum, so o btrim nao-vazio -- os Tasks 9 e 10 tratam nome de 61 caracteres
   -- como VALIDO (plano:5726, 5756, 6810), entao um cap de 60 aqui romperia o
   -- pacote de backup.
-  insert into public.revenue_categories (owner_id, name) values (v_owner, v_name)
-  returning * into v_row;
+  -- O handler nao suaviza o contrato, so o texto: o 23505 e relancado com a mesma
+  -- classe de erro, entao "ja existia" continua distinguivel de "criei". Sem ele, a
+  -- UI mostraria o texto cru do Postgres (`duplicate key value violates unique
+  -- constraint "revenue_categories_team_name_key"`), que alem de ilegivel nao passa
+  -- no passthrough de src/lib/db.ts e viraria mensagem generica.
+  begin
+    insert into public.revenue_categories (owner_id, name) values (v_owner, v_name)
+    returning * into v_row;
+  exception when unique_violation then
+    raise exception 'Já existe uma categoria de receita com esse nome. Escolha outro.'
+      using errcode = '23505';
+  end;
   return to_jsonb(v_row);
 end;
 $$;
@@ -894,6 +924,9 @@ create index if not exists financial_payments_team_revenue_category_idx
 -- (src/types/settings.ts:97 e CHECK da 0013 Seção 4), entao o datalist da UI e a
 -- constraint nunca discordam. Declara e amarra separado porque
 -- `add column ... check` inline ganharia nome de sistema a cada reaplicacao.
+-- `pg_catalog.length(text)` conta pontos de codigo, nao bytes: `length('ção')` = 3
+-- (UTF-8 seriam 5 bytes), entao o teto de 40 e identico ao `category.length` do
+-- validador JS e aceita acentos sem reduzir a cota visivel ao usuario.
 alter table public.project_tasks
   add column if not exists category text;
 alter table public.project_tasks
@@ -943,6 +976,13 @@ begin
 
   v_payment_id := (v_result ->> 'id')::uuid;
   v_category_text := nullif(pg_catalog.btrim(p_payload ->> 'revenue_category_id'), '');
+  -- Categoria de receita so faz sentido em recebimento: `financial_payments` agrega receita como
+  -- `case when type = 'receipt' then amount else -amount` (0011:2384), entao um estorno categoryzado
+  -- entraria no total com o carimbo de uma categoria que ele nao e. `record_payment` ja validou
+  -- `type in ('receipt','refund')` (0011:2588), entao aqui so falta recusar o par refund+categoria.
+  if v_category_text is not null and p_payload ->> 'type' <> 'receipt' then
+    raise exception 'Categoria de receita só vale para recebimento.' using errcode = '22023';
+  end if;
   -- O cast `::uuid` cru levantaria 22P02 com a frase do Postgres; a regex entrega
   -- a frase do produto, igual à guarda de `idempotency_key` em record_payment
   -- (0011:2552).
@@ -959,9 +999,20 @@ begin
   update public.financial_payments set revenue_category_id = v_category_id
     where id = v_payment_id and team_id = v_team
     returning * into v_payment;
+  -- Salvaguarda nao testavel: `v_payment_id` acabou de nascer nesta transacao com o
+  -- `team_id` carimbado pelo trigger (0011:1147-1161), entao `not found` e inalcacavel e
+  -- nenhum caso do harness o exerce. Ela nao e a guarda de "paguei em outra equipe" -- essa
+  -- morre antes, no `where id = v_contract_id and team_id = v_team` de record_payment (0011:2632).
   if not found then raise exception 'Pagamento não encontrado ou acesso negado.' using errcode = '42501'; end if;
-  return to_jsonb(v_payment) || jsonb_build_object(
-    'allocations', v_result -> 'allocations', 'already_existed', false);
+  -- Merge por chave com a LINHA por cima: `v_result` e a resposta de record_payment (linha +
+  -- `allocations` + `already_existed`), e so `to_jsonb(v_payment)` carries a categoria recem
+  -- gravada. Construir o objeto com duas chaves fixas -- `to_jsonb(v_payment) ||
+  -- jsonb_build_object('allocations', ..., 'already_existed', false)` -- funciona hoje, mas
+  -- faria qualquer chave que uma migration futura acrescentar a resposta canonica sumir
+  -- silenciosamente SO no caminho com categoria. Nenhuma coluna de financial_payments se chama
+  -- `allocations` nem `already_existed` (0009:40-62), entao a linha vencer nao pode apagar as
+  -- duas chaves da camada.
+  return v_result || to_jsonb(v_payment);
 end;
 $$;
 

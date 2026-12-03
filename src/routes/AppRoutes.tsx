@@ -25,6 +25,7 @@ import { NotFoundPage } from '../pages/NotFoundPage'
 import { TeamPage } from '../pages/TeamPage'
 import { SignupPage } from '../pages/SignupPage'
 import { TeamInvitationPage } from '../pages/TeamInvitationPage'
+import { PreferencesProvider } from '../components/preferences/PreferencesProvider'
 
 const ReportsPage = lazy(() => import('../pages/ReportsPage').then((module) => ({ default: module.ReportsPage })))
 
@@ -38,7 +39,7 @@ export function AppRoutes() {
       </Route>
       <Route path="/status" element={<StatusPage />} />
       <Route element={<ProtectedRoute />}>
-        <Route element={<AppLayout />}>
+        <Route element={<PreferencesProvider><AppLayout /></PreferencesProvider>}>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/leads" element={<LeadsPage />} />
           <Route path="/oportunidades" element={<OpportunitiesPage />} />

@@ -1,14 +1,15 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core'
 import { GripVertical } from 'lucide-react'
+import { projectStatusLabel } from '../../lib/preferences'
 import {
   PROJECT_MOVE_STATUSES,
   type ProjectListItem,
   type ProjectMoveStatus,
   type ProjectStatus,
 } from '../../types/project'
+import { usePreferences } from '../preferences/PreferencesProvider'
 import { Select } from '../ui/Select'
 import { ProjectCard } from './ProjectCard'
-import { PROJECT_STATUS_LABELS } from './ProjectStatusBadge'
 
 interface ProjectKanbanColumnProps {
   status: ProjectStatus
@@ -28,13 +29,14 @@ function ProjectStatusControl({
   pending: boolean
   onMove: ProjectKanbanColumnProps['onMove']
 }) {
+  const { preferences } = usePreferences()
   if (project.status === 'delivered') return null
   return (
     <Select
       label={`Status do projeto ${project.name}`}
       value={project.status}
       options={PROJECT_MOVE_STATUSES.map((status) => ({
-        value: status, label: PROJECT_STATUS_LABELS[status],
+        value: status, label: projectStatusLabel(preferences, status),
       }))}
       disabled={pending}
       onChange={(event) => {
@@ -47,10 +49,11 @@ function ProjectStatusControl({
 }
 
 function ReadOnlyColumn({ status, projects, pendingIds }: Omit<ProjectKanbanColumnProps, 'onMove'>) {
+  const { preferences } = usePreferences()
   return (
-    <section className="w-[300px] shrink-0 rounded-2xl border border-line bg-surface p-3" aria-label={PROJECT_STATUS_LABELS[status]} role="group">
+    <section className="w-[300px] shrink-0 rounded-2xl border border-line bg-surface p-3" aria-label={projectStatusLabel(preferences, status)} role="group">
       <header className="mb-3 flex items-center justify-between px-1">
-        <h2 className="font-display text-sm font-bold text-ink">{PROJECT_STATUS_LABELS[status]}</h2>
+        <h2 className="font-display text-sm font-bold text-ink">{projectStatusLabel(preferences, status)}</h2>
         <span className="text-xs text-muted">{projects.length}</span>
       </header>
       <div className="flex flex-col gap-3">
@@ -68,16 +71,17 @@ function ReadOnlyColumn({ status, projects, pendingIds }: Omit<ProjectKanbanColu
 }
 
 function MovableColumn({ status, projects, pendingIds, onMove }: ProjectKanbanColumnProps) {
+  const { preferences } = usePreferences()
   const { setNodeRef, isOver } = useDroppable({ id: `column:${status}` })
   return (
     <section
       ref={setNodeRef}
       className={`w-[300px] shrink-0 rounded-2xl border p-3 ${isOver ? 'border-primary bg-primary/5' : 'border-line bg-surface'}`}
-      aria-label={PROJECT_STATUS_LABELS[status]}
+      aria-label={projectStatusLabel(preferences, status)}
       role="group"
     >
       <header className="mb-3 flex items-center justify-between px-1">
-        <h2 className="font-display text-sm font-bold text-ink">{PROJECT_STATUS_LABELS[status]}</h2>
+        <h2 className="font-display text-sm font-bold text-ink">{projectStatusLabel(preferences, status)}</h2>
         <span className="text-xs text-muted">{projects.length}</span>
       </header>
       <div className="flex flex-col gap-3">

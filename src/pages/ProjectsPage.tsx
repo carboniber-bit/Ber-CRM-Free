@@ -25,7 +25,9 @@ import { Skeleton } from '../components/ui/Skeleton'
 import { ProjectCard, formatProjectDate } from '../components/projects/ProjectCard'
 import { ProjectKanbanColumn } from '../components/projects/ProjectKanbanColumn'
 import { PROJECT_PRIORITY_LABELS, ProjectPriorityBadge } from '../components/projects/ProjectPriorityBadge'
-import { PROJECT_STATUS_LABELS, ProjectStatusBadge } from '../components/projects/ProjectStatusBadge'
+import { ProjectStatusBadge } from '../components/projects/ProjectStatusBadge'
+import { projectStatusLabel } from '../lib/preferences'
+import { usePreferences } from '../components/preferences/PreferencesProvider'
 
 type ViewMode = 'cards' | 'list' | 'kanban'
 interface FilterDraft {
@@ -77,6 +79,7 @@ function ProjectEmptyState() {
 export function ProjectsPage() {
   const { toast } = useToast()
   const { members } = useTeamContext()
+  const { preferences } = usePreferences()
   const [view, setView] = useState<ViewMode>('cards')
   const [draftFilters, setDraftFilters] = useState(EMPTY_FILTERS)
   const [filters, setFilters] = useState<ProjectFilters>({})
@@ -265,7 +268,7 @@ export function ProjectsPage() {
             <Select
               label="Status"
               value={draftFilters.status}
-              options={[{ value: '', label: 'Todos os status' }, ...PROJECT_STATUSES.map((status) => ({ value: status, label: PROJECT_STATUS_LABELS[status] }))]}
+              options={[{ value: '', label: 'Todos os status' }, ...PROJECT_STATUSES.map((status) => ({ value: status, label: projectStatusLabel(preferences, status) }))]}
               onChange={(event) => setDraftFilters((current) => ({ ...current, status: event.target.value }))}
             />
             <Select

@@ -1,7 +1,9 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { AtSign, Globe, MessageCircle, Phone, Target } from 'lucide-react'
-import { NEED_LABELS, NICHE_LABELS, type Lead, type Niche } from '../../types/lead'
+import { NICHE_LABELS, type Lead, type Niche } from '../../types/lead'
+import { needLabel } from '../../lib/preferences'
 import { formatBRL, formatPhone } from '../../lib/format'
+import { usePreferences } from '../preferences/PreferencesProvider'
 import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
 import { PriorityBadge } from '../ui/PriorityBadge'
@@ -10,6 +12,7 @@ import { StatusBadge } from '../ui/StatusBadge'
 
 export function OpportunityCard({ lead, onWhatsApp }: { lead: Lead; onWhatsApp: (lead: Lead) => void }) {
   const navigate = useNavigate()
+  const { preferences } = usePreferences()
   return (
     // Sem padding próprio: o Card já traz o p-5 do kit (cn concatena, não resolve conflito).
     <Card className="flex flex-col gap-3">
@@ -28,7 +31,7 @@ export function OpportunityCard({ lead, onWhatsApp }: { lead: Lead; onWhatsApp: 
 
       <div className="flex flex-wrap gap-1.5">
         {lead.needs.map((need) => (
-          <span key={need} className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">{NEED_LABELS[need]}</span>
+          <span key={need} className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">{needLabel(preferences, need)}</span>
         ))}
       </div>
 

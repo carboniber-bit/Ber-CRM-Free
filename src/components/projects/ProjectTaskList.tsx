@@ -8,7 +8,7 @@ import {
 import {
   TASK_STATUSES, type ProjectPriority, type ProjectTask, type ProjectTaskWrite, type TaskStatus,
 } from '../../types/project'
-import { DEFAULT_PREFERENCES } from '../../types/settings'
+import { usePreferences } from '../preferences/PreferencesProvider'
 import { Button } from '../ui/Button'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { EmptyState } from '../ui/EmptyState'
@@ -115,6 +115,7 @@ function isTaskStatus(value: string): value is TaskStatus {
 
 export function ProjectTaskList({ projectId, onChanged, disabled = false }: ProjectTaskListProps) {
   const { toast } = useToast()
+  const { preferences } = usePreferences()
   const [loadState, setLoadState] = useState<TaskLoadState>({ status: 'loading', projectId })
   const [formOpen, setFormOpen] = useState(false)
   const [editingTask, setEditingTask] = useState<ProjectTask | null>(null)
@@ -400,7 +401,7 @@ export function ProjectTaskList({ projectId, onChanged, disabled = false }: Proj
           <Input label="Responsável" value={draft.responsibleName} disabled={actionsDisabled} onChange={(event) => setField('responsibleName', event.target.value)} />
           <Input label="Categoria (opcional)" value={draft.category} maxLength={40} list="project-task-categories" disabled={actionsDisabled} onChange={(event) => setField('category', event.target.value)} />
           <datalist id="project-task-categories">
-            {DEFAULT_PREFERENCES.projects.taskCategories.map((category) => (
+            {preferences.projects.taskCategories.map((category) => (
               <option key={category} value={category}>{category}</option>
             ))}
           </datalist>

@@ -1,10 +1,13 @@
 import { Lightbulb } from 'lucide-react'
-import { NEED_LABELS, PRESENCE_FIELDS, PRIORITY_LABELS, type Lead } from '../../types/lead'
+import { PRESENCE_FIELDS, PRIORITY_LABELS, type Lead } from '../../types/lead'
+import { needLabel } from '../../lib/preferences'
+import { usePreferences } from '../preferences/PreferencesProvider'
 import { Card } from '../ui/Card'
 import { PriorityBadge } from '../ui/PriorityBadge'
 import { ScoreBar } from '../ui/ScoreBar'
 
 export function OpportunityPanel({ lead }: { lead: Lead }) {
+  const { preferences } = usePreferences()
   const hasUnverifiedPresence = PRESENCE_FIELDS.some((field) => lead[field] === 'unverified')
 
   return (
@@ -20,7 +23,7 @@ export function OpportunityPanel({ lead }: { lead: Lead }) {
           <div className="flex flex-wrap gap-1.5">
             {lead.needs.map((need) => (
               <span key={need} className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
-                {NEED_LABELS[need]}
+                {needLabel(preferences, need)}
               </span>
             ))}
           </div>

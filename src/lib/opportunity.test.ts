@@ -125,3 +125,22 @@ describe('computeOpportunity', () => {
     expect(r.reasons).toEqual(['Não possui site (ausência confirmada).'])
   })
 })
+
+it('aplica thresholds injetados sem mudar o cálculo do score', () => {
+  const base = {
+    niche: 'restaurante' as const, has_website: 'no' as const, has_instagram: 'yes' as const,
+    has_facebook: 'unverified' as const, has_digital_menu: 'no' as const,
+    has_digital_catalog: 'unverified' as const, has_landing_page: 'unverified' as const,
+    has_business_whatsapp: 'unverified' as const, phone: null, whatsapp: null, email: null,
+  }
+  const standard = computeOpportunity(base)
+  const custom = computeOpportunity(base, { veryHigh: 75, high: 60, medium: 40 })
+  expect(priorityFromScore(70, { veryHigh: 75, high: 60, medium: 40 })).toBe('alta')
+  // Sem esta linha o caso passa também com a assinatura antiga: o threshold ignorado devolveria
+  // 'alta' (default veryHigh 80), então só aqui o argumento injetado tem efeito observável.
+  expect(priorityFromScore(70, { veryHigh: 65, high: 60, medium: 40 })).toBe('muito_alta')
+  expect(priorityFromScore(70)).toBe('alta')
+  expect(custom.score).toBe(standard.score)
+  expect(custom.needs).toEqual(standard.needs)
+  expect(custom.priority).toBe('alta')
+})

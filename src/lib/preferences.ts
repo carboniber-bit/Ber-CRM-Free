@@ -215,3 +215,15 @@ export function applyServicePriceReferences(
 export function defaultPreferences(): UserPreferences {
   return structuredClone(DEFAULT_PREFERENCES)
 }
+
+export function commercialStatusLabel(preferences: UserPreferences, status: string): string {
+  return preferences.commercial.statusLabels[status] ?? status
+}
+
+export function projectStatusLabel(preferences: UserPreferences, status: string): string {
+  return preferences.projects.statusLabels[status] ?? status
+}
+
+export function needLabel(preferences: UserPreferences, need: string): string {
+  return preferences.opportunities.needLabels[need] ?? need
+}
