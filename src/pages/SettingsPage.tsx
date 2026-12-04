@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Save, UsersRound } from 'lucide-react'
+import { HardDriveDownload, Save, UsersRound } from 'lucide-react'
 import { getProfileName, getSettings, saveConfiguration } from '../services/settingsService'
+import { exportBackup } from '../services/backupService'
 import {
   DEFAULT_PREFERENCES, DEFAULT_SETTINGS, SERVICE_LABELS,
   type ServicePrices, type UserPreferences,
@@ -39,6 +40,27 @@ export function SettingsPage() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [saving, setSaving] = useState(false)
+  const [writesPausedConfirmed, setWritesPausedConfirmed] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [backupError, setBackupError] = useState('')
+  const [backupMessage, setBackupMessage] = useState('')
+  const mountedRef = useRef(false)
+  const exportingRef = useRef(false)
+  const exportRequestRef = useRef(0)
+  const activeExportIdRef = useRef<number | null>(null)
+  const backupScopeRef = useRef<string | null>(null)
+
+  const currentBackupScope = user?.id && team?.id ? `${user.id}:${team.id}` : null
+
+  useEffect(() => {
+    mountedRef.current = true
+    backupScopeRef.current = currentBackupScope
+    exportRequestRef.current += 1
+    return () => {
+      mountedRef.current = false
+      exportRequestRef.current += 1
+    }
+  }, [currentBackupScope])
 
   useEffect(() => {
     let active = true
@@ -89,6 +111,50 @@ export function SettingsPage() {
     } finally {
       savingRef.current = false
       setSaving(false)
+    }
+  }
+
+  const exportTeamBackup = async () => {
+    const scope = backupScopeRef.current
+    if (!scope || !team || !writesPausedConfirmed || exportingRef.current || savingRef.current) return
+    const requestId = ++exportRequestRef.current
+    const isCurrent = () => mountedRef.current && backupScopeRef.current === scope && exportRequestRef.current === requestId
+    activeExportIdRef.current = requestId
+    exportingRef.current = true
+    setExporting(true)
+    setBackupError('')
+    setBackupMessage('')
+    try {
+      const blob = await exportBackup(true)
+      if (!isCurrent()) return
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `ber-crm-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.zip`
+      document.body.appendChild(anchor)
+      try {
+        anchor.click()
+      } finally {
+        anchor.remove()
+        URL.revokeObjectURL(url)
+      }
+      setWritesPausedConfirmed(false)
+      setBackupMessage('Backup ZIP gerado localmente. Guarde o arquivo em local seguro e mantenha a pausa até o navegador concluir o download.')
+      toast('Backup ZIP exportado.')
+    } catch (cause) {
+      if (isCurrent()) {
+        const message = cause instanceof Error && cause.message
+          ? cause.message
+          : 'Não foi possível exportar o backup.'
+        setBackupError(message)
+        toast(message, 'error')
+      }
+    } finally {
+      if (mountedRef.current && activeExportIdRef.current === requestId) {
+        activeExportIdRef.current = null
+        exportingRef.current = false
+        setExporting(false)
+      }
     }
   }
 
@@ -309,6 +375,44 @@ export function SettingsPage() {
         <p className="mt-2 text-xs text-muted">
           O CRM nunca envia mensagens automaticamente. Você revisa e envia manualmente no WhatsApp.
         </p>
+      </Card>
+
+      <Card title="Backup" dot="mint" className="space-y-3">
+        <p className="text-sm text-muted">
+          O backup manual não substitui o backup gerenciado do banco. Planos gratuitos têm limites de retenção e tamanho.
+        </p>
+        <p className="text-sm text-muted">
+          Este arquivo ainda não pode ser restaurado pelo CRM. Guarde o ZIP apenas como cópia local de segurança.
+        </p>
+        <p className="text-xs text-muted">
+          A coleta usa consultas independentes (snapshot lógico multi-query), sem consistência transacional entre tabelas. Sem pausa real de todas as sessões, membros da equipe e jobs escritores, as consultas podem refletir instantes diferentes.
+        </p>
+        {!team && (
+          <p className="text-sm text-muted">Crie ou entre em uma equipe para exportar o backup.</p>
+        )}
+        <label className="flex items-start gap-2 text-sm text-ink">
+          <input
+            type="checkbox"
+            checked={writesPausedConfirmed}
+            disabled={!team || exporting}
+            onChange={(event) => setWritesPausedConfirmed(event.target.checked)}
+          />
+          Confirmo que as alterações no CRM estão pausadas em todas as sessões até o término da exportação.
+        </label>
+        <div>
+          <Button
+            type="button"
+            variant="outline"
+            loading={exporting}
+            disabled={!team || !writesPausedConfirmed || saving}
+            onClick={() => void exportTeamBackup()}
+          >
+            <HardDriveDownload className="h-4 w-4" aria-hidden="true" />
+            Exportar backup
+          </Button>
+        </div>
+        {backupMessage && <p role="status" className="text-sm text-mint">{backupMessage}</p>}
+        {backupError && <p role="alert" className="text-sm text-danger">{backupError}</p>}
       </Card>
 
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}

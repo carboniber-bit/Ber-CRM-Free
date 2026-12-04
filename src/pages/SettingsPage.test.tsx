@@ -7,6 +7,7 @@ import { AuthContext } from '../components/auth/authContext'
 import { TeamContext, type TeamContextValue } from '../components/teams/teamContext'
 import { ToastContext } from '../hooks/useToast'
 import { getProfileName, getSettings, saveConfiguration } from '../services/settingsService'
+import { exportBackup } from '../services/backupService'
 import { applyServicePriceReferences } from '../lib/preferences'
 import { DEFAULT_PREFERENCES, type UserSettings } from '../types/settings'
 import { SettingsPage } from './SettingsPage'
@@ -18,6 +19,9 @@ vi.mock('../services/settingsService', () => ({
   saveConfiguration: vi.fn(),
   previewOpportunityRecalculation: vi.fn(),
   confirmOpportunityRecalculation: vi.fn(),
+}))
+vi.mock('../services/backupService', () => ({
+  exportBackup: vi.fn(),
 }))
 vi.mock('../components/preferences/PreferencesProvider', () => ({
   usePreferences: () => ({ refresh }),
@@ -127,11 +131,13 @@ beforeEach(() => {
     ...settings,
     preferences: applyServicePriceReferences(settings.preferences, settings.service_prices),
   })
+  vi.mocked(exportBackup).mockResolvedValue(new Blob(['zip'], { type: 'application/zip' }))
   refresh.mockResolvedValue(undefined)
 })
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   expect(consoleError).not.toHaveBeenCalled()
   expect(consoleWarn).not.toHaveBeenCalled()
   consoleError.mockRestore()
@@ -503,5 +509,146 @@ describe('SettingsPage digitação em campos derivados', () => {
     }
     fireEvent.blur(site)
     expect(site.value).toBe('10.05')
+  })
+})
+
+describe('SettingsPage exportação de backup', () => {
+  function mockObjectUrl() {
+    const createObjectURL = vi.fn(() => 'blob:backup-settings')
+    const revokeObjectURL = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: createObjectURL })
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: revokeObjectURL })
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    return { createObjectURL, revokeObjectURL, clickSpy }
+  }
+
+  it('exibe avisos obrigatórios e bloqueia a exportação sem confirmação de pausa ou sem equipe ativa', async () => {
+    await renderLoaded()
+
+    expect(screen.getByRole('heading', { name: 'Backup' })).toBeTruthy()
+    expect(screen.getByText(/ainda não pode ser restaurado/i)).toBeTruthy()
+    expect(screen.getByText(/não substitui o backup.*banco/i)).toBeTruthy()
+    expect(screen.getByText(/snapshot lógico multi-query/i)).toBeTruthy()
+
+    const checkbox = screen.getByRole('checkbox', { name: /alterações no CRM estão pausadas/i }) as HTMLInputElement
+    const exportButton = screen.getByRole('button', { name: 'Exportar backup' }) as HTMLButtonElement
+    expect(checkbox.disabled).toBe(true)
+    expect(exportButton.disabled).toBe(true)
+    expect(screen.getByText(/Crie ou entre em uma equipe para exportar o backup/i)).toBeTruthy()
+
+    cleanup()
+    await renderLoaded(teamValue)
+
+    const teamCheckbox = screen.getByRole('checkbox', { name: /alterações no CRM estão pausadas/i }) as HTMLInputElement
+    const teamExportButton = screen.getByRole('button', { name: 'Exportar backup' }) as HTMLButtonElement
+    expect(teamCheckbox.disabled).toBe(false)
+    expect(teamCheckbox.checked).toBe(false)
+    expect(teamExportButton.disabled).toBe(true)
+    expect(exportBackup).not.toHaveBeenCalled()
+  })
+
+  it('exporta backup ZIP da equipe ativa após confirmação e reseta o checkbox', async () => {
+    const { createObjectURL, revokeObjectURL, clickSpy } = mockObjectUrl()
+    await renderLoaded(teamValue)
+
+    const checkbox = screen.getByRole('checkbox', { name: /alterações no CRM estão pausadas/i }) as HTMLInputElement
+    const exportButton = screen.getByRole('button', { name: 'Exportar backup' }) as HTMLButtonElement
+    fireEvent.click(checkbox)
+    expect(exportButton.disabled).toBe(false)
+
+    fireEvent.click(exportButton)
+
+    await waitFor(() => expect(exportBackup).toHaveBeenCalledWith(true))
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1))
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:backup-settings')
+    expect((await screen.findByRole('status')).textContent).toContain('Backup ZIP gerado localmente')
+    expect(toast).toHaveBeenCalledWith('Backup ZIP exportado.')
+    expect(checkbox.checked).toBe(false)
+    expect(exportButton.disabled).toBe(true)
+  })
+
+  it('evita cliques duplicados enquanto exporta e exibe erro quando falha', async () => {
+    const { createObjectURL } = mockObjectUrl()
+    const pending = deferred<Blob>()
+    vi.mocked(exportBackup).mockReturnValueOnce(pending.promise)
+    await renderLoaded(teamValue)
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /alterações no CRM estão pausadas/i }))
+    const exportButton = screen.getByRole('button', { name: 'Exportar backup' }) as HTMLButtonElement
+    fireEvent.click(exportButton)
+    fireEvent.click(exportButton)
+
+    expect(exportBackup).toHaveBeenCalledTimes(1)
+    expect(exportButton.disabled).toBe(true)
+
+    await act(async () => {
+      pending.reject(new Error('Falha ao coletar snapshot.'))
+      await Promise.allSettled([pending.promise])
+    })
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Falha ao coletar snapshot.')
+    expect(toast).toHaveBeenCalledWith('Falha ao coletar snapshot.', 'error')
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(exportButton.disabled).toBe(false)
+  })
+
+  it('não baixa nem atualiza estado se desmontar antes da exportação concluir', async () => {
+    const { createObjectURL } = mockObjectUrl()
+    const pending = deferred<Blob>()
+    vi.mocked(exportBackup).mockReturnValueOnce(pending.promise)
+    const { unmount } = renderPage(teamValue)
+    await screen.findByRole('heading', { name: 'Configurações' })
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /alterações no CRM estão pausadas/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Exportar backup' }))
+    unmount()
+
+    await act(async () => {
+      pending.resolve(new Blob(['zip'], { type: 'application/zip' }))
+      await Promise.resolve()
+    })
+
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(toast).not.toHaveBeenCalled()
+  })
+
+  it('ignora resposta e destrava o botão se a equipe mudar durante a exportação', async () => {
+    const { createObjectURL } = mockObjectUrl()
+    const pending = deferred<Blob>()
+    vi.mocked(exportBackup).mockReturnValueOnce(pending.promise)
+    const { rerender } = renderPage(teamValue)
+    await screen.findByRole('heading', { name: 'Configurações' })
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /alterações no CRM estão pausadas/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Exportar backup' }))
+
+    const otherTeamValue: TeamContextValue = {
+      ...teamValue,
+      team: { ...teamValue.team!, id: 'team-2', name: 'Outra Equipe' },
+      snapshot: { ...teamValue.snapshot!, team: { ...teamValue.team!, id: 'team-2', name: 'Outra Equipe' } },
+    }
+    rerender(
+      <MemoryRouter initialEntries={['/configuracoes']}>
+        <AuthContext.Provider value={{ session: null, user, loading: false, signOut }}>
+          <TeamContext.Provider value={otherTeamValue}>
+            <ToastContext.Provider value={{ toast }}>
+              <Routes>
+                <Route path="/configuracoes" element={<SettingsPage />} />
+              </Routes>
+            </ToastContext.Provider>
+          </TeamContext.Provider>
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    )
+
+    await act(async () => {
+      pending.resolve(new Blob(['zip'], { type: 'application/zip' }))
+      await Promise.resolve()
+    })
+
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(toast).not.toHaveBeenCalled()
+    expect((screen.getByRole('button', { name: 'Exportar backup' }) as HTMLButtonElement).disabled).toBe(false)
   })
 })
