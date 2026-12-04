@@ -4904,6 +4904,8 @@ Esperado no GREEN: uma única RPC atômica, `refresh()` do provider após o suce
 
 ### Task 7: Contratos e formato local do backup
 
+> **Registro de execução (03/12/2026).** Implementada. Divergências do código abaixo: `fflate` não exporta `concatU8` (concatenação local); o CSV é decodificado preservando o BOM; hash inválido tem mensagem própria; `csvText` é indexado pelo nome do arquivo (`'leads.csv'`, como no SQL das Tasks 9/10), não pelo nome curto usado nos testes. Pendente antes da Task 8: o registry não inclui `team_id`/`updated_by` e o plano das Tasks 8–10 é anterior às equipes.
+
 **Files:**
 
 - Modify: `package.json`
