@@ -23,6 +23,8 @@ export interface BackupManifest {
   version: 1
   createdAt: string
   ownerId: string
+  /** Equipe cujos registros foram coletados; o pacote só é aceito nela. */
+  teamId: string
   /** Coleta lógica multi-query; não é snapshot transacional do PostgreSQL. */
   snapshotMode: 'logical_multi_query'
   /** Afirmativa operacional do exportador após confirmação da pausa de escritas. */

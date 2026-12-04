@@ -5682,6 +5682,8 @@ Esperado: round-trip preserva valores e os marcadores `\N`, a proteção consome
 
 ### Task 8: Exportar snapshot lógico paginado do proprietário
 
+> **Registro de execução (03/12/2026).** Implementada com decisão do dono do projeto: o backup é da **equipe ativa** (tabelas de negócio por `team_id`; `user_settings` só de quem exporta). O manifesto ganhou `teamId`, `parseBackupArchive` exige a equipe esperada e a exportação aborta se a equipe mudar durante a coleta. O teste de paginação do código abaixo não gerava uma página cheia; corrigido. **Tasks 9/10 devem seguir o mesmo escopo:** exigir `manifest.teamId`, linhas com `owner_id` de membros diferentes e `team_id` atribuído pelo servidor.
+
 A exportação é uma coleta lógica multi-query (`snapshotMode: 'logical_multi_query'`), não um backup ponto-no-tempo do PostgreSQL e não uma coleção com consistência transacional entre consultas. A interface deve exigir confirmação de pausa de escritas antes de chamar o serviço; o operador precisa pausar todas as sessões, clientes e jobs escritores e manter a pausa até a coleta e o download terminarem. Essa confirmação é operacional e declarativa: o navegador não cria lock transacional nem impede escritas de outros clients. Sem pausa real, as consultas podem refletir instantes diferentes. O manifesto registra `writesPaused: true` e um `collectedAt` por tabela; `writesPaused` é uma declaração do operador, não prova de lock transacional. A interface e a documentação devem avisar que o arquivo não substitui backup gerenciado do banco.
 
 **Files:**

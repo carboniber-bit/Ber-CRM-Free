@@ -10,6 +10,7 @@ import { protectCsvCell } from '../lib/csv'
 import type { BackupPackage } from '../types/backup'
 
 const OWNER = '11111111-1111-4111-8111-111111111111'
+const TEAM = '99999999-9999-4999-8999-999999999999'
 
 function tables() {
   const value = emptyBackupTables()
@@ -97,12 +98,12 @@ describe('backupFormat', () => {
     expect(fromCsvCell(maxProtected)).toBe(`=${'x'.repeat(BACKUP_LIMITS.fieldBytes - 1)}`)
     expect(() => fromCsvCell(`'${'x'.repeat(BACKUP_LIMITS.fieldBytes)}`)).toThrow('1 MiB')
 
-    const pkg = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z')
+    const pkg = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z', TEAM)
     expect(pkg.csvText['leads.csv']).toContain('Maps url')
     expect(pkg.csvText['leads.csv'].endsWith('\n')).toBe(true)
     expect(pkg.csvText['checks.csv'].endsWith('\n')).toBe(true)
     const bytes = await createBackupArchive(pkg)
-    const parsed = await parseBackupArchive(bytes, OWNER)
+    const parsed = await parseBackupArchive(bytes, OWNER, TEAM)
     expect(parsed.tables.leads[0].name).toBe('=COMANDO()')
     expect(parsed.tables.leads[0].notes).toBe('linha 1\nlinha 2')
     expect(parsed.tables.leads[0].needs).toEqual([])
@@ -138,64 +139,64 @@ describe('backupFormat', () => {
       { ...base, id: '\uE000', name: 'primeiro' },
     ]
     const originalIds = input.leads.map((row) => row.id)
-    const pkg = await createBackupPackage(input, OWNER, '2026-11-26T12:00:00.000Z')
+    const pkg = await createBackupPackage(input, OWNER, '2026-11-26T12:00:00.000Z', TEAM)
     expect(input.leads.map((row) => row.id)).toEqual(originalIds)
     expect(pkg.csvText['leads.csv'].indexOf('"primeiro"')).toBeLessThan(pkg.csvText['leads.csv'].indexOf('"segundo"'))
 
     const absent = tables()
     absent.leads[0].id = undefined
-    await expect(createBackupPackage(absent, OWNER, '2026-11-26T12:00:00.000Z'))
+    await expect(createBackupPackage(absent, OWNER, '2026-11-26T12:00:00.000Z', TEAM))
       .rejects.toThrow('Chave textual ausente')
     const nonTextual = tables()
     nonTextual.leads[0].id = 123
-    await expect(createBackupPackage(nonTextual, OWNER, '2026-11-26T12:00:00.000Z'))
+    await expect(createBackupPackage(nonTextual, OWNER, '2026-11-26T12:00:00.000Z', TEAM))
       .rejects.toThrow('Chave textual ausente')
   })
 
   it('rejeita CSV alterado sem recalcular o hash do manifesto', async () => {
-    const pkg = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z')
+    const pkg = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z', TEAM)
     pkg.csvText['leads.csv'] = pkg.csvText['leads.csv'].replace("'=COMANDO()", "'=OUTRO()")
-    await expect(parseBackupArchive(await createBackupArchive(pkg), OWNER)).rejects.toThrow('Hash do arquivo')
+    await expect(parseBackupArchive(await createBackupArchive(pkg), OWNER, TEAM)).rejects.toThrow('Hash do arquivo')
   })
 
   it('rejeita manifest de outro proprietário e chave de credencial', async () => {
     await expect(parseBackupArchive(
-      await createBackupArchive(await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z')),
-      '33333333-3333-4333-8333-333333333333',
+      await createBackupArchive(await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z', TEAM)),
+      '33333333-3333-4333-8333-333333333333', TEAM,
     )).rejects.toThrow('proprietário')
 
-    const malicious = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z')
+    const malicious = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z', TEAM)
     malicious.manifest.files[0].columns = ['access_token']
-    await expect(parseBackupArchive(zipSync(archiveEntries(malicious)), OWNER)).rejects.toThrow('Colunas')
+    await expect(parseBackupArchive(zipSync(archiveEntries(malicious)), OWNER, TEAM)).rejects.toThrow('Colunas')
   })
 
   it('rejeita ZIP acima do limite e hash zerado', async () => {
-    await expect(parseBackupArchive(new Uint8Array(BACKUP_LIMITS.zipBytes + 1), OWNER))
+    await expect(parseBackupArchive(new Uint8Array(BACKUP_LIMITS.zipBytes + 1), OWNER, TEAM))
       .rejects.toThrow('ZIP')
 
-    const pkg = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z')
+    const pkg = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z', TEAM)
     pkg.manifest.files[0].sha256 = '0'.repeat(64)
-    await expect(parseBackupArchive(zipSync(archiveEntries(pkg)), OWNER)).rejects.toThrow('Hash')
+    await expect(parseBackupArchive(zipSync(archiveEntries(pkg)), OWNER, TEAM)).rejects.toThrow('Hash')
   })
 
   it('limita a expansão real e rejeita tamanhos descompactados forjados', async () => {
-    const pkg = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z')
+    const pkg = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z', TEAM)
     pkg.csvText['leads.csv'] = pkg.csvText['leads.csv'].replace('linha 1\nlinha 2', 'x'.repeat(BACKUP_LIMITS.uncompressedBytes))
     pkg.manifest.files.find((file) => file.name === 'leads.csv')!.sha256 =
       await sha256Hex(strToU8(pkg.csvText['leads.csv']))
     const bomb = zipSync(archiveEntries(pkg), { level: 6 })
     expect(bomb.byteLength).toBeLessThanOrEqual(BACKUP_LIMITS.zipBytes)
-    await expect(parseBackupArchive(bomb, OWNER)).rejects.toThrow('ZIP excede o limite descompactado')
+    await expect(parseBackupArchive(bomb, OWNER, TEAM)).rejects.toThrow('ZIP excede o limite descompactado')
 
     const forged = forgeUncompressedSize(bomb, 'leads.csv', 1)
-    await expect(parseBackupArchive(forged, OWNER)).rejects.toThrow('Tamanho descompactado divergente no ZIP')
+    await expect(parseBackupArchive(forged, OWNER, TEAM)).rejects.toThrow('Tamanho descompactado divergente no ZIP')
   }, 30_000)
 
   it('rejeita arquivo ausente, ordem divergente e conteúdo não canônico mesmo com hash atualizado', async () => {
-    const pkg = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z')
+    const pkg = await createBackupPackage(tables(), OWNER, '2026-11-26T12:00:00.000Z', TEAM)
     const missing = archiveEntries(pkg)
     delete missing['checks.csv']
-    await expect(parseBackupArchive(zipSync(missing), OWNER)).rejects.toThrow('somente o manifesto')
+    await expect(parseBackupArchive(zipSync(missing), OWNER, TEAM)).rejects.toThrow('somente o manifesto')
 
     const leadId = String(pkg.tables.leads[0].id)
     pkg.tables.lead_digital_checks = [
@@ -204,25 +205,25 @@ describe('backupFormat', () => {
       { id: '55555555-5555-4555-8555-555555555555', lead_id: leadId, owner_id: OWNER,
         item: 'website', verified: true, verified_at: '2026-11-26T01:00:00Z', created_at: '2026-11-26T00:00:00Z' },
     ]
-    const ordered = await createBackupPackage(pkg.tables, OWNER, '2026-11-26T12:00:00.000Z')
+    const ordered = await createBackupPackage(pkg.tables, OWNER, '2026-11-26T12:00:00.000Z', TEAM)
     const lines = ordered.csvText['checks.csv'].split('\n').filter((line, index) => index === 0 || line.length > 0)
     ordered.csvText['checks.csv'] = [lines[0], lines[2], lines[1]].join('\n') + '\n'
     ordered.manifest.files.find((file) => file.name === 'checks.csv')!.sha256 =
       await sha256Hex(strToU8(ordered.csvText['checks.csv']))
-    await expect(parseBackupArchive(zipSync(archiveEntries(ordered)), OWNER))
+    await expect(parseBackupArchive(zipSync(archiveEntries(ordered)), OWNER, TEAM))
       .rejects.toThrow('Ordem ou conteúdo canônico')
 
-    const noncanonical = await createBackupPackage(pkg.tables, OWNER, '2026-11-26T12:00:00.000Z')
+    const noncanonical = await createBackupPackage(pkg.tables, OWNER, '2026-11-26T12:00:00.000Z', TEAM)
     noncanonical.csvText['leads.csv'] = noncanonical.csvText['leads.csv'].replace('\uFEFF"ID"', '\uFEFF" ID"')
     expect(noncanonical.csvText['leads.csv']).toContain('" ID"')
     noncanonical.manifest.files.find((file) => file.name === 'leads.csv')!.sha256 =
       await sha256Hex(strToU8(noncanonical.csvText['leads.csv']))
-    await expect(parseBackupArchive(zipSync(archiveEntries(noncanonical)), OWNER))
+    await expect(parseBackupArchive(zipSync(archiveEntries(noncanonical)), OWNER, TEAM))
       .rejects.toThrow('Ordem ou conteúdo canônico')
   })
 
   it('aplica a métrica canônica de bytes no limite exato de 50 MiB descompactados', async () => {
-    const pkg = await createBackupPackage(emptyBackupTables(), OWNER, '2026-11-26T12:00:00.000Z')
+    const pkg = await createBackupPackage(emptyBackupTables(), OWNER, '2026-11-26T12:00:00.000Z', TEAM)
     pkg.csvText['leads.csv'] = ''
     const padding = BACKUP_LIMITS.uncompressedBytes - backupUncompressedBytes(pkg.manifest, pkg.csvText)
     pkg.csvText['leads.csv'] = 'x'.repeat(padding)
@@ -234,10 +235,15 @@ describe('backupFormat', () => {
   }, 30_000)
 
   it('mede o pacote enviado à RPC em bytes UTF-8 do JSON canônico', async () => {
-    const pkg = await createBackupPackage(emptyBackupTables(), OWNER, '2026-11-26T12:00:00.000Z')
+    const pkg = await createBackupPackage(emptyBackupTables(), OWNER, '2026-11-26T12:00:00.000Z', TEAM)
     const base = backupRpcBytes(pkg)
     pkg.csvText['leads.csv'] += 'á'
     expect(backupRpcBytes(pkg)).toBe(base + 2)
+  })
+
+  it('rejeita backup de outra equipe', async () => {
+    const pkg = await createBackupPackage(emptyBackupTables(), OWNER, '2026-11-26T12:00:00.000Z', TEAM)
+    await expect(parseBackupArchive(await createBackupArchive(pkg), OWNER, 'outra')).rejects.toThrow('outra equipe')
   })
 
   it('calcula SHA-256 hexadecimal', async () => {

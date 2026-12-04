@@ -308,6 +308,7 @@ export async function createBackupPackage(
   tables: Record<string, Array<Record<string, unknown>>>,
   ownerId: string,
   createdAt: string,
+  teamId: string,
   collectedAtByTable: Record<string, string> = Object.fromEntries(
     BACKUP_TABLES.map((definition) => [definition.table, createdAt]),
   ),
@@ -328,7 +329,7 @@ export async function createBackupPackage(
     csvText[definition.file] = encoded.text
   }
   const manifest: BackupManifest = {
-    format: 'ber-crm-backup', version: 1, createdAt, ownerId,
+    format: 'ber-crm-backup', version: 1, createdAt, ownerId, teamId,
     snapshotMode: 'logical_multi_query', writesPaused: true, files, totalRows,
   }
   if (backupUncompressedBytes(manifest, csvText) > BACKUP_LIMITS.uncompressedBytes) {
@@ -376,7 +377,7 @@ function parseCsv(bytes: Uint8Array, definition: BackupTableDefinition): Array<R
   })
 }
 
-export async function parseBackupArchive(bytes: Uint8Array, expectedOwnerId: string): Promise<BackupPackage> {
+export async function parseBackupArchive(bytes: Uint8Array, expectedOwnerId: string, expectedTeamId: string): Promise<BackupPackage> {
   if (bytes.byteLength > BACKUP_LIMITS.zipBytes) throw new Error('ZIP excede o limite de 25 MiB.')
   const directory = zipDirectory(bytes)
   const expectedNames = new Set(['manifest.json', ...BACKUP_TABLES.map((definition) => definition.file)])
@@ -393,6 +394,7 @@ export async function parseBackupArchive(bytes: Uint8Array, expectedOwnerId: str
     || !Array.isArray(manifest.files) || manifest.files.length !== BACKUP_TABLES.length) {
     throw new Error('Manifesto inválido ou de outro proprietário.')
   }
+  if (manifest.teamId !== expectedTeamId) throw new Error('Este backup é de outra equipe.')
   const tables = emptyBackupTables()
   const csvText: Record<string, string> = {}
   const seen = new Set<string>()
